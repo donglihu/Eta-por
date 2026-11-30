@@ -157,6 +157,43 @@ internal fun SubagentActivityRow(
     }
 }
 
+/**
+ * 输入框父子胶囊点开的「子 Agent 会话窗口」：复用时间线节点行同一份注册表快照与
+ * [SubagentInspectorContent]，不另起一套会话状态。快照每秒跟随注册表刷新，
+ * 面板开着也能看到新步骤；子代理结束（unregister）后保留最后一份快照供回看。
+ */
+@Composable
+internal fun SubagentConversationSheet(
+    subagentId: String,
+    onDismiss: () -> Unit,
+) {
+    var snapshotJson by rememberSaveable(subagentId) {
+        mutableStateOf(SubagentRunRegistry.latestSnapshot(subagentId))
+    }
+    LaunchedEffect(subagentId) {
+        while (true) {
+            SubagentRunRegistry.latestSnapshot(subagentId)?.let { snapshotJson = it }
+            delay(1_000)
+        }
+    }
+    val snapshot = snapshotJson?.let { SubagentActivitySnapshot.decode(it) }
+        ?: SubagentActivitySnapshot(subagentId = subagentId)
+    val running = snapshot.status == SubagentActivitySnapshot.STATUS_RUNNING
+    val failed = snapshot.status == SubagentActivitySnapshot.STATUS_FAILED
+    val title = snapshot.description.ifBlank { "Subagent" }
+    OverlayBottomSheet(
+        show = true,
+        title = title,
+        onDismissRequest = onDismiss,
+    ) {
+        SubagentInspectorContent(
+            snapshot = snapshot,
+            running = running,
+            failed = failed,
+        )
+    }
+}
+
 @Composable
 private fun SubagentTypeBadge(
     type: String,

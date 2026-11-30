@@ -437,6 +437,10 @@ internal object AgentLiveCoordinator {
      * 两条都失败也不影响交还本身。
      */
     fun endTakeover(context: Context) {
+        // 接管卡所属会话 key = 灵屏那次 run 绑定的会话（RunControl.bindRun 的同一套 id）。
+        // 带上它定向投递，service 只会投给同会话的 run；拿不到 key 时不回投父运行，
+        // 否则插话会按「唯一在跑 run」兜底落进非灵屏会话（2026-11-28 泄漏修复）。
+        val takeoverConversationKey = store?.state?.value?.conversationKey.orEmpty()
         store?.let { current ->
             current.dispatch(DashboardEvent.HandBackRequested)
             current.dispatch(DashboardEvent.HandBackCompleted)
@@ -453,9 +457,10 @@ internal object AgentLiveCoordinator {
             val deliveredToSubagent = runCatching {
                 io.github.mangi.eta.agent.subagent.SubagentRunRegistry.steerScreenOwner(notice)
             }.getOrDefault(false)
-            if (!deliveredToSubagent) {
+            if (!deliveredToSubagent && takeoverConversationKey.isNotBlank()) {
                 runCatching {
-                    AgentRuntimeClient(app, io.github.mangi.eta.core.AndroidAgentLogger).steerByConversation(notice)
+                    AgentRuntimeClient(app, io.github.mangi.eta.core.AndroidAgentLogger)
+                        .steerByConversation(notice, takeoverConversationKey)
                 }
             }
         }

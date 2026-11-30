@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -621,13 +619,15 @@ private fun ToolCommandBlock(
                 .background(MiuixTheme.colorScheme.outline.copy(alpha = 0.45f)),
         )
         SelectionContainer {
+            // 展开后的完整命令按容器宽度自动换行（对齐 aicode 卡片）；横向滚动只会把
+            // 超宽部分藏到视口外。收起态的单行截断由上方 subtitle(maxLines=1) 负责，互不影响。
             Text(
                 text = command,
                 style = MiuixTheme.textStyles.footnote2.copy(fontFamily = FontFamily.Monospace),
                 color = MiuixTheme.colorScheme.onSurface,
+                softWrap = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             )
         }

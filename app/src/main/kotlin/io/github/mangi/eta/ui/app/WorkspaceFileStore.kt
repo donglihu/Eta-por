@@ -44,8 +44,18 @@ internal class WorkspaceFileStore(
      */
     private val backend: FileToolBackend by lazy { backendFor(root) }
 
-    /** 写操作内核（自 aicode 移植）：删除走 .trash、写文件原子落位，路径校验与读侧同一套防线。 */
-    private val ops = WorkspaceFileOps(root)
+    /**
+     * 写操作内核（自 aicode 移植）：删除走 .trash、写文件原子落位，路径校验与读侧同一套防线。
+     * 写操作经 root shell 执行：工作区根是 root:root 755，App 进程的 java.io 无写权限，
+     * 直接写全部 EACCES（2026-11-28 实测：新建/删除/重命名/粘贴全挂）。校验与命令拼装在 JVM 侧。
+     */
+    private val ops = WorkspaceFileOps(root) { command -> runRootCommand(command) }
+
+    private val rootShellSupervisor by lazy { ShellProcessSupervisor() }
+
+    private fun runRootCommand(command: String): Boolean = runCatching {
+        runOneShotShell(rootShellSupervisor, "root", command, timeoutSeconds = 15).exitCode == 0
+    }.getOrDefault(false)
 
     /**
      * 列目录。走 [java.io.File] API，不经 [io.github.mangi.eta.agent.terminal.FileToolBackend]。
@@ -123,7 +133,15 @@ internal class WorkspaceFileStore(
 
     /** 新建/覆盖写文本文件；文件树「新建文件」用 overwrite=false 防覆盖。 */
     suspend fun writeText(path: String, content: String, overwrite: Boolean = true) = withContext(Dispatchers.IO) {
-        ops.writeText(path, content, overwrite)
+        val stagingDir = File(appContext.cacheDir, "workspace_write")
+        val staged = File(stagingDir, "w-${System.nanoTime()}")
+        try {
+            stagingDir.mkdirs()
+            staged.writeText(content, Charsets.UTF_8)
+            ops.writeText(path, content, overwrite, staged)
+        } finally {
+            staged.delete()
+        }
     }
 
     /** 新建文件夹（含父目录）。 */

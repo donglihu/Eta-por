@@ -23,7 +23,16 @@ import java.security.MessageDigest
  *   清空 .trash 仍走工作区巡检/人工确认，不在 UI 链路里物理删除；
  * - 写文件统一原子写（同目录临时文件 + ATOMIC_MOVE），失败不留半截文件。
  */
-internal class WorkspaceFileOps(private val root: File) {
+internal class WorkspaceFileOps(
+    private val root: File,
+    /**
+     * 非 null 时所有变更经该执行器（root shell）落盘。
+     * 背景：App 进程对工作区根（TerminalRuntime.ROOT_WORKSPACE_PATH）只有读权限（root:root 755），
+     * 纯 java.io 写全部 EACCES。
+     * 命名/越界/冲突校验仍在 JVM 侧完成，shell 只执行 mkdir/mv/cat/cp，语义与纯文件路径一致。
+     */
+    private val shellExecutor: ((command: String) -> Boolean)? = null,
+) {
 
     val trashDir: File = File(root, ".trash")
 
@@ -49,9 +58,19 @@ internal class WorkspaceFileOps(private val root: File) {
      * 写文本文件。父目录自动创建；[overwrite] 为 false 且目标已存在时抛 [FileAlreadyExistsException]。
      * 原子写：先写同目录临时文件（保证与目标同一文件系统，rename 才是原子的），再 ATOMIC_MOVE 落位。
      */
-    fun writeText(path: String, content: String, overwrite: Boolean = true) {
+    fun writeText(path: String, content: String, overwrite: Boolean = true, staged: File? = null) {
         val target = resolve(path)
         if (target.exists() && !overwrite) throw java.nio.file.FileAlreadyExistsException(target.path)
+        val executor = shellExecutor
+        if (executor != null) {
+            checkNotNull(staged) { "WORKSPACE_SHELL_MODE_REQUIRES_STAGING" }
+            val tmp = File(target.parentFile, ".${target.name}.tmp-${System.nanoTime()}")
+            val cmd = "mkdir -p ${q(target.parentFile!!.path)}" +
+                " && cat ${q(staged.path)} > ${q(tmp.path)}" +
+                " && mv -f ${q(tmp.path)} ${q(target.path)}"
+            if (!executor(cmd)) throw IOException("WORKSPACE_WRITE_FAILED: $path")
+            return
+        }
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, ".${target.name}.tmp-${System.nanoTime()}")
         try {
@@ -71,6 +90,11 @@ internal class WorkspaceFileOps(private val root: File) {
         val target = resolve(path)
         if (target.isDirectory) return
         if (target.exists()) throw java.nio.file.FileAlreadyExistsException(target.path)
+        val executor = shellExecutor
+        if (executor != null) {
+            if (!executor("mkdir -p ${q(target.path)}")) throw IOException("WORKSPACE_MKDIR_FAILED: $path")
+            return
+        }
         if (!target.mkdirs()) throw IOException("WORKSPACE_MKDIR_FAILED: $path")
     }
 
@@ -84,6 +108,11 @@ internal class WorkspaceFileOps(private val root: File) {
         if (!source.exists()) throw NoSuchFileException(source)
         val target = File(source.parentFile, newName.trim())
         if (target.exists()) throw java.nio.file.FileAlreadyExistsException(target.path)
+        val executor = shellExecutor
+        if (executor != null) {
+            if (!executor("mv ${q(source.path)} ${q(target.path)}")) throw IOException("WORKSPACE_RENAME_FAILED: $path")
+            return target.relativeTo(root).path
+        }
         if (!source.renameTo(target)) throw IOException("WORKSPACE_RENAME_FAILED: $path")
         return target.relativeTo(root).path
     }
@@ -99,9 +128,15 @@ internal class WorkspaceFileOps(private val root: File) {
             throw IOException("WORKSPACE_DELETE_TRASH_DENIED")
         }
         if (!source.exists()) throw NoSuchFileException(source)
-        if (!trashDir.isDirectory && !trashDir.mkdirs()) throw IOException("WORKSPACE_TRASH_UNAVAILABLE")
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS").format(java.util.Date())
         val destination = File(trashDir, "$stamp-${source.name}")
+        val executor = shellExecutor
+        if (executor != null) {
+            val cmd = "mkdir -p ${q(trashDir.path)} && mv ${q(source.path)} ${q(destination.path)}"
+            if (!executor(cmd)) throw IOException("WORKSPACE_DELETE_MOVE_FAILED: $path")
+            return destination
+        }
+        if (!trashDir.isDirectory && !trashDir.mkdirs()) throw IOException("WORKSPACE_TRASH_UNAVAILABLE")
         if (!source.renameTo(destination)) {
             // rename 跨目录在同一文件系统内应成功；失败（如权限）时抛错，不做递归复制兜底，避免误伤不可恢复。
             throw IOException("WORKSPACE_DELETE_MOVE_FAILED: $path")
@@ -116,6 +151,21 @@ internal class WorkspaceFileOps(private val root: File) {
         if (target.toPath().startsWith(source.toPath())) throw IOException("WORKSPACE_COPY_INTO_SELF")
         if (!source.exists()) throw NoSuchFileException(source)
         if (target.exists() && !overwrite) throw java.nio.file.FileAlreadyExistsException(target.path)
+        val executor = shellExecutor
+        if (executor != null) {
+            if (source.isDirectory) {
+                val cmd = if (target.exists() && overwrite) {
+                    "rm -rf ${q(target.path)} && mkdir -p ${q(target.parentFile!!.path)} && cp -r ${q(source.path)} ${q(target.path)}"
+                } else {
+                    "mkdir -p ${q(target.parentFile!!.path)} && cp -r ${q(source.path)} ${q(target.path)}"
+                }
+                if (!executor(cmd)) throw IOException("WORKSPACE_COPY_FAILED: $path")
+            } else {
+                val cmd = "mkdir -p ${q(target.parentFile!!.path)} && cat ${q(source.path)} > ${q(target.path)}"
+                if (!executor(cmd)) throw IOException("WORKSPACE_COPY_FAILED: $path")
+            }
+            return
+        }
         if (source.isDirectory) {
             // 基准必须是 source 本身而不是它的父目录：否则整棵树会多套一层源目录名落在目标下面。
             source.walkBottomUp().forEach { item ->
@@ -152,6 +202,9 @@ internal class WorkspaceFileOps(private val root: File) {
             }
         }
     }
+
+    /** shell 单引号转义（root shell 模式拼命令用）。 */
+    private fun q(path: String): String = "'" + path.replace("'", "'\''") + "'"
 
     private companion object {
         private const val HEX = "0123456789abcdef"

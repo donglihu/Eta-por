@@ -235,6 +235,10 @@ internal fun AgentChatInputBar(
     }
     val typedText by remember { derivedStateOf { textFieldState.text.toString() } }
     val commandMatches = remember(typedText, commands) { filterAgentCommands(typedText, commands) }
+    // 胶囊点开的「子 Agent 会话窗口」；null 表示停在父会话。展示复用
+    // SubagentConversationSheet（注册表快照），发送目标仍由 selectedSubagent 决定。
+    // 放在函数顶层声明：Column lambda 里的胶囊点击与收尾的窗口展示都要可见。
+    var inspectorSubagentId by remember { mutableStateOf<String?>(null) }
     val prefixEntries = remember(commandMatches) { commandPaletteEntries(commandMatches) }
     val paletteEntries = pinnedPalette?.entries ?: prefixEntries
     val paletteVisible = !suppressPalette && (
@@ -591,7 +595,12 @@ internal fun AgentChatInputBar(
                                             MiuixTheme.colorScheme.surfaceContainerHigh
                                         },
                                     )
-                                    .clickable { selectedSubagent = id }
+                                    .clickable {
+                                        selectedSubagent = id
+                                        // 点子 Agent 胶囊即切到它的会话窗口；点「父 Agent」（id==null）
+                                        // 关掉窗口回到父会话，发送目标也随 selectedSubagent 回到父对话流。
+                                        inspectorSubagentId = id
+                                    }
                                     .padding(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 Text(
@@ -938,6 +947,13 @@ internal fun AgentChatInputBar(
         }
     }
 
+    // 父子胶囊点开的子 Agent 会话窗口：与时间线节点行共用同一份快照与检视内容。
+    inspectorSubagentId?.let { id ->
+        SubagentConversationSheet(
+            subagentId = id,
+            onDismiss = { inspectorSubagentId = null },
+        )
+    }
 }
 
 /**

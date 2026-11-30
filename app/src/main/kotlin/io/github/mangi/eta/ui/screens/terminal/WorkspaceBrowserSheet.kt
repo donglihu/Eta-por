@@ -9,6 +9,7 @@ import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.heightIn
@@ -96,6 +97,7 @@ import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
@@ -418,52 +420,40 @@ internal fun WorkspaceBrowserSheet(
             title = node.entry.name,
             onDismissRequest = { menuNode = null },
         ) {
-            // 加入会话引用（原长按行为保留）
-            EtaTextButton(
-                text = attachActionLabel,
-                onClick = {
-                    menuNode = null
-                    val attach = onAttachReference ?: return@EtaTextButton
-                    val absolute = runCatching { store.absolutePath(node.path) }.getOrNull()
-                    if (absolute != null) {
-                        attach(absolute)
-                    } else {
-                        Toast.makeText(context, context.getString(R.string.workspace_attach_reference_failed), Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            MenuAction(text = attachActionLabel) {
+                menuNode = null
+                val attach = onAttachReference ?: return@MenuAction
+                val absolute = runCatching { store.absolutePath(node.path) }.getOrNull()
+                if (absolute != null) {
+                    attach(absolute)
+                } else {
+                    Toast.makeText(context, context.getString(R.string.workspace_attach_reference_failed), Toast.LENGTH_SHORT).show()
+                }
+            }
             if (node.entry.directory) {
-                EtaTextButton(text = "新建文件", onClick = { menuNode = null; pendingCreate = CreateKind.FILE to node.path }, modifier = Modifier.fillMaxWidth())
-                EtaTextButton(text = "新建文件夹", onClick = { menuNode = null; pendingCreate = CreateKind.FOLDER to node.path }, modifier = Modifier.fillMaxWidth())
-                EtaTextButton(
+                MenuDivider()
+                MenuAction(text = "新建文件") { menuNode = null; pendingCreate = CreateKind.FILE to node.path }
+                MenuDivider()
+                MenuAction(text = "新建文件夹") { menuNode = null; pendingCreate = CreateKind.FOLDER to node.path }
+                MenuDivider()
+                MenuAction(
                     text = if (clipboard != null) "粘贴到此处" else "粘贴（剪贴板为空）",
                     enabled = clipboard != null,
-                    onClick = {
-                        menuNode = null
-                        treeState.paste(node.path) { success -> if (!success && treeState.pasteConflict.value == null) message = "粘贴失败" }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                ) {
+                    menuNode = null
+                    treeState.paste(node.path) { success -> if (!success && treeState.pasteConflict.value == null) message = "粘贴失败" }
+                }
             }
             if (!node.entry.directory) {
-                EtaTextButton(
-                    text = "复制",
-                    onClick = { menuNode = null; treeState.copyEntry(node.path, node.entry.name) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                EtaTextButton(
-                    text = "剪切",
-                    onClick = { menuNode = null; treeState.cutEntry(node.path, node.entry.name) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                MenuDivider()
+                MenuAction(text = "复制") { menuNode = null; treeState.copyEntry(node.path, node.entry.name) }
+                MenuDivider()
+                MenuAction(text = "剪切") { menuNode = null; treeState.cutEntry(node.path, node.entry.name) }
             }
-            EtaTextButton(text = "重命名", onClick = { menuNode = null; pendingRename = node.path }, modifier = Modifier.fillMaxWidth())
-            EtaTextButton(
-                text = "删除（移入回收站）",
-                onClick = { menuNode = null; pendingDelete = node.path },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            MenuDivider()
+            MenuAction(text = "重命名") { menuNode = null; pendingRename = node.path }
+            MenuDivider()
+            MenuAction(text = "删除（移入回收站）", destructive = true) { menuNode = null; pendingDelete = node.path }
         }
     }
 
@@ -475,14 +465,9 @@ internal fun WorkspaceBrowserSheet(
             summary = if (parent == WorkspaceTreeState.ROOT) "位置：工作区根目录" else "位置：$parent",
             onDismissRequest = { pendingCreate = null },
         ) {
-            BasicTextField(
+            TextField(
                 value = name,
                 onValueChange = { name = it },
-                singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    color = MiuixTheme.colorScheme.onSurface,
-                    fontSize = MiuixTheme.textStyles.body1.fontSize,
-                ),
                 modifier = Modifier.fillMaxWidth(),
             )
             MiuixDialogActions(
@@ -508,14 +493,9 @@ internal fun WorkspaceBrowserSheet(
             summary = path,
             onDismissRequest = { pendingRename = null },
         ) {
-            BasicTextField(
+            TextField(
                 value = name,
                 onValueChange = { name = it },
-                singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    color = MiuixTheme.colorScheme.onSurface,
-                    fontSize = MiuixTheme.textStyles.body1.fontSize,
-                ),
                 modifier = Modifier.fillMaxWidth(),
             )
             MiuixDialogActions(
@@ -915,4 +895,45 @@ private fun openWithOptions(context: Context): List<OpenWithOption> {
         }
     }
     return out
+}
+
+
+/** 文件操作菜单的一行：48dp 最小高、左对齐文本，替代之前叠药丸的按钮组。 */
+@Composable
+private fun MenuAction(
+    text: String,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            style = MiuixTheme.textStyles.body1,
+            color = when {
+                !enabled -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                destructive -> Color(0xFFE5484D)
+                else -> MiuixTheme.colorScheme.onSurface
+            },
+        )
+    }
+}
+
+/** 菜单项之间的细分隔线。 */
+@Composable
+private fun MenuDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .height(0.5.dp)
+            .background(MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.25f)),
+    )
 }
