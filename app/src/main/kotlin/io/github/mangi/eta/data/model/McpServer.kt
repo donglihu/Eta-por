@@ -58,6 +58,11 @@ internal data class McpServerSetting(
     val activeTools: List<McpToolDefinition>
         get() = if (!enabled) {
             emptyList()
+        } else if (enabledToolNames.isEmpty()) {
+            // 空白名单=继承全量：discover 不会回填 enabledToolNames，用户没逐个勾选时
+            // 这里若按字面过滤会把注册数清零，所有 MCP 调用永远 UNKNOWN_TOOL——
+            // 与专家工具白名单「空=全量」同一语义；想全关就关掉整个服务器（enabled=false）。
+            tools
         } else {
             tools.filter { it.name in enabledToolNames }
         }

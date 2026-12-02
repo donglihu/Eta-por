@@ -21,7 +21,7 @@ class SpeechSettingsRepositoryTest {
         val context = RuntimeEnvironment.getApplication()
         SettingsDataStore.init(context)
         val before = SettingsDataStore.settings()
-        val speech = SpeechSettings(asr = AsrProvider.QWEN_FLASH, tts = TtsProvider.DOUBAO,
+        val speech = SpeechSettings(asr = AsrProvider.MIMO, tts = TtsProvider.MIMO,
             autoSpeak = true, recognitionEnabled = false)
         SpeechSettingsRepository.save(speech)
         assertEquals(speech, SpeechSettingsRepository.settings())

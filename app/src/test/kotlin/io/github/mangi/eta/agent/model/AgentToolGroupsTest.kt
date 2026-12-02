@@ -109,6 +109,22 @@ class AgentToolGroupsTest {
     }
 
     @Test
+    fun openedGroupToolsBecomeNativeInsteadOfHeld() {
+        val held = LinkedHashMap<String, JSONObject>()
+        val names = AgentToolDirectory.holdDeferredGroups(
+            fullDirectory(),
+            held,
+            openedGroups = setOf("terminal"),
+        ).names()
+        // 已打开的组：工具转正为原生下发（在 names 里），且不再进 heldSchemas。
+        assertTrue("terminal 组已打开应原生下发", "terminal" in names)
+        assertNull("terminal 不应再被 hold", held["terminal"])
+        // 未打开的组照旧 hold。
+        assertFalse("screen 未打开仍应被摘", "tap" in names)
+        assertNotNull("tap 应进 heldSchemas", held["tap"])
+    }
+
+    @Test
     fun holdNeverTouchesMcpOrHostTools() {
         val extra = JSONArray().put(toolSchema("mcp_server_search_012345"))
         val full = directory(additionalTools = extra)
@@ -262,10 +278,281 @@ class AgentToolGroupsTest {
         )
     }
 
+    @Test
+    fun missingToolFieldRequestsAnExplicitRetryWithoutChoosingATool() {
+        listOf("""{"command":"fixture","cwd":"/"}""", """{"name":"tap","x":1}""", "{}").forEach { payload ->
+            val rejected = AgentToolGroupCatalog.resolve(
+                toolCall(AgentToolGroupCatalog.CALL, payload),
+                openedGroups = setOf("terminal", "file", "screen"),
+            ) as AgentToolGroupCatalog.EffectiveCall.Rejected
+            assertEquals("INVALID_TOOL_ARGUMENTS", rejected.code)
+            assertTrue(rejected.message.contains("缺少 tool 字段"))
+            assertTrue(rejected.message.contains(AgentToolGroupCatalog.SEARCH))
+            assertTrue(rejected.message.contains("工具完整名"))
+            assertFalse(rejected.message.contains("terminal"))
+        }
+    }
+
+    @Test
+    fun toolNameAliasesAreTolerated() {
+        // 兼容明确的旧选择器；name 仅在有参数封装时不是业务字段。
+        listOf("tool_name", "function", "name").forEach { alias ->
+            val resolved = AgentToolGroupCatalog.resolve(
+                toolCall(AgentToolGroupCatalog.CALL, """{"$alias":"tap","arguments":"{\"x\":1}"}"""),
+                openedGroups = setOf("screen"),
+            )
+            assertTrue(
+                "$alias 作为工具名别名应被接受：$resolved",
+                resolved is AgentToolGroupCatalog.EffectiveCall.Forwarded,
+            )
+            resolved as AgentToolGroupCatalog.EffectiveCall.Forwarded
+            assertEquals("tap", resolved.inner.name)
+            assertEquals("""{"x":1}""", resolved.inner.argumentsJson)
+        }
+    }
+
+    @Test
+    fun nestedFunctionRecoversTargetAndArgumentsFromTheSameCall() {
+        val call = toolCall(
+            AgentToolGroupCatalog.CALL,
+            """{"function":{"name":"device_ping","arguments":{"label":"fixture"}}}""",
+        )
+        val forwarded = AgentToolGroupCatalog.resolve(
+            call, openedGroups = setOf("mcp:a8c4c85c"), view = mcpView(),
+        ) as AgentToolGroupCatalog.EffectiveCall.Forwarded
+        assertEquals(call, forwarded.outer)
+        assertEquals(call.id, forwarded.inner.id)
+        assertEquals("mcp_a8c4c85c_device_ping_ab12cd34", forwarded.inner.name)
+        assertEquals("fixture", JSONObject(forwarded.inner.argumentsJson).getString("label"))
+    }
+
+    @Test
+    fun explicitToolPreservesFlatBusinessFieldsNamedNameAndFunction() {
+        val forwarded = AgentToolGroupCatalog.resolve(
+            toolCall(AgentToolGroupCatalog.CALL,
+                """{"tool":"device_ping","name":"fixture","function":{"name":"business","arguments":[1]}}"""),
+            openedGroups = setOf("mcp:a8c4c85c"), view = mcpView(),
+        ) as AgentToolGroupCatalog.EffectiveCall.Forwarded
+        val args = JSONObject(forwarded.inner.argumentsJson)
+        assertEquals("mcp_a8c4c85c_device_ping_ab12cd34", forwarded.inner.name)
+        assertEquals("fixture", args.getString("name"))
+        assertEquals("business", args.getJSONObject("function").getString("name"))
+        assertFalse(args.has("tool"))
+    }
+
+    @Test
+    fun rejectsConflictingSelectorsArgumentsAndUnsupportedTypes() {
+        listOf(
+            """{"tool_name":"tap","function":{"name":"swipe","arguments":{}}}""",
+            """{"function":{"name":"tap","arguments":{}},"arguments":{}}""",
+            """{"tool":17,"tool_name":"tap","arguments":{}}""",
+            """{"tool":{"name":"tap"},"arguments":{}}""",
+            """{"function":{"name":17,"arguments":{}}}""",
+            """{"function":{"name":"tap","arguments":[1]}}""",
+        ).forEach { payload ->
+            val result = AgentToolGroupCatalog.resolve(
+                toolCall(AgentToolGroupCatalog.CALL, payload), openedGroups = setOf("screen"),
+            )
+            assertTrue(payload, result is AgentToolGroupCatalog.EffectiveCall.Rejected)
+            assertEquals(payload, "INVALID_TOOL_ARGUMENTS", (result as AgentToolGroupCatalog.EffectiveCall.Rejected).code)
+        }
+    }
+
+    @Test
+    fun flattenedInnerArgumentsAreRecovered() {
+        // tool 在、arguments 缺，其余键平铺在外层：剩余键当作内层参数，而不是丢掉变 {}。
+        val resolved = AgentToolGroupCatalog.resolve(
+            toolCall(AgentToolGroupCatalog.CALL, """{"tool":"terminal","command":"ls","cwd":"/"}"""),
+            openedGroups = setOf("terminal"),
+        )
+        assertTrue(resolved is AgentToolGroupCatalog.EffectiveCall.Forwarded)
+        val inner = JSONObject((resolved as AgentToolGroupCatalog.EffectiveCall.Forwarded).inner.argumentsJson)
+        assertEquals("ls", inner.getString("command"))
+        assertEquals("/", inner.getString("cwd"))
+        assertFalse(inner.has("tool"))
+    }
+
+    @Test
+    fun mcpAliasResolutionAcceptsOnlyAUniqueMatchInTheRequestedServer() {
+        val view = mcpView()
+        val canonical = "mcp_a8c4c85c_device_ping_ab12cd34"
+        val registered = AgentToolGroupView.McpMatch.Registered(canonical)
+        listOf(canonical, "device_ping", "Device_Ping", "mcp_a8c4c85c_device_ping", canonical.uppercase()).forEach { alias ->
+            assertEquals(alias, registered, view.matchMcpName(alias))
+        }
+        assertEquals(
+            AgentToolGroupView.McpMatch.Registered("mcp_a8c4c85c_script_run_ef56ab78"),
+            view.matchMcpName("script/run/original_action_name_longer_than_thirty_chars"),
+        )
+        listOf("mcp_a8c4c85c_device_ping_00000000", "mcp_other_device_ping", "make_coffee").forEach { alias ->
+            assertNull(alias, view.matchMcpName(alias))
+        }
+        assertNull(AgentToolGroupView.static().matchMcpName("device_ping"))
+    }
+
+    @Test
+    fun ambiguousMcpAliasCannotFallBackToTheOnlyOpenGroupOrTheOnlyRegisteredTool() {
+        val first = "mcp_alpha_echo_01234567"
+        val second = "mcp_beta_echo_12345678"
+        listOf(false, true).forEach { secondOmitted ->
+            val view = AgentToolGroupView.of(
+                serverGroups = if (secondOmitted) mapOf("mcp:alpha" to setOf(first))
+                    else mapOf("mcp:alpha" to setOf(first), "mcp:beta" to setOf(second)),
+                summaries = emptyMap(),
+                originalMcpNames = if (secondOmitted) mapOf(first to "echo") else mapOf(first to "echo", second to "echo"),
+                omittedMcpNames = if (secondOmitted) mapOf(second to "echo") else emptyMap(),
+            )
+            fun dispatch(target: String) = AgentToolGroupCatalog.resolve(
+                toolCall(AgentToolGroupCatalog.CALL, JSONObject().put("tool", target).toString()),
+                openedGroups = setOf("mcp:alpha"), view = view,
+            )
+            val ambiguous = dispatch("echo") as AgentToolGroupCatalog.EffectiveCall.Rejected
+            assertEquals("AMBIGUOUS_MCP_TOOL", ambiguous.code)
+            assertFalse(ambiguous.message.contains(second))
+            val exact = dispatch(first) as AgentToolGroupCatalog.EffectiveCall.Forwarded
+            assertEquals(first, exact.inner.name)
+            val other = dispatch("mcp_beta_echo") as AgentToolGroupCatalog.EffectiveCall.Rejected
+            assertEquals(if (secondOmitted) "MCP_TOOL_LIMIT_REACHED" else "TOOL_GROUP_NOT_OPEN", other.code)
+        }
+    }
+
+    @Test
+    fun nativeMcpAliasStillRequiresDeclarationAndTheCanonicalAccessChecks() {
+        val canonical = "mcp_a8c4c85c_device_ping_ab12cd34"
+        val alias = "mcp_a8c4c85c_device_ping"
+        val session = AgentToolGroupSession(view = mcpView())
+        fun route(name: String = alias, declared: Set<String> = emptySet(), disabled: Set<String> = emptySet(),
+            allow: ((String) -> Boolean)? = null) = AgentToolGroupCatalog.resolveRoundEntry(
+            name, declared, disabledTools = disabled, expertAllowed = allow, session = session,
+        )
+        assertEquals("TOOL_GROUP_NOT_OPEN", route().rejection?.code)
+        assertNull(session.open("mcp:a8c4c85c"))
+        val held = route()
+        assertEquals(canonical, held.name)
+        assertEquals("TOOL_NOT_AVAILABLE", held.rejection?.code)
+        assertTrue(held.rejection!!.message.contains(AgentToolGroupCatalog.CALL))
+        assertEquals("TOOL_DISABLED", route(disabled = setOf(canonical)).rejection?.code)
+        assertEquals("TOOL_NOT_ALLOWED_BY_EXPERT", route(allow = { it != canonical }).rejection?.code)
+        assertEquals(AgentToolGroupCatalog.RoundEntry(canonical), route(declared = setOf(canonical)))
+        assertEquals("TOOL_NOT_AVAILABLE", route(name = "device_ping", declared = setOf(canonical)).rejection?.code)
+        assertEquals("UNKNOWN_TOOL", route(name = "mcp_other_device_ping", declared = setOf(canonical)).rejection?.code)
+        assertEquals("UNKNOWN_TOOL", route(name = "${alias}_00000000", declared = setOf(canonical)).rejection?.code)
+        assertEquals("TOOL_NOT_AVAILABLE", AgentToolGroupCatalog.resolveRoundEntry(alias, setOf(canonical)).rejection?.code)
+    }
+
+    @Test
+    fun forwardedMcpCallWithRawNameResolvesToTheReceiptName() {
+        val resolved = AgentToolGroupCatalog.resolve(
+            toolCall(AgentToolGroupCatalog.CALL, """{"tool":"device_ping","arguments":"{}"}"""),
+            openedGroups = setOf("mcp:a8c4c85c"),
+            view = mcpView(),
+        )
+        assertTrue(resolved is AgentToolGroupCatalog.EffectiveCall.Forwarded)
+        resolved as AgentToolGroupCatalog.EffectiveCall.Forwarded
+        assertEquals("mcp_a8c4c85c_device_ping_ab12cd34", resolved.inner.name)
+        assertEquals("mcp:a8c4c85c", resolved.group)
+    }
+
+    @Test
+    fun closedMcpGroupForwardWithRawNameTellsWhichGroupToOpen() {
+        val resolved = AgentToolGroupCatalog.resolve(
+            toolCall(AgentToolGroupCatalog.CALL, """{"tool":"device_ping","arguments":"{}"}"""),
+            openedGroups = emptySet(),
+            view = mcpView(),
+        )
+        assertTrue(resolved is AgentToolGroupCatalog.EffectiveCall.Rejected)
+        val rejected = resolved as AgentToolGroupCatalog.EffectiveCall.Rejected
+        assertEquals("TOOL_GROUP_NOT_OPEN", rejected.code)
+        assertTrue(rejected.message.contains("mcp:a8c4c85c"))
+        assertTrue(rejected.message.contains("mcp_a8c4c85c_device_ping_ab12cd34"))
+    }
+
+    @Test
+    fun unknownMcpToolMessageListsTheServersRealNames() {
+        val resolved = AgentToolGroupCatalog.resolve(
+            toolCall(
+                AgentToolGroupCatalog.CALL,
+                """{"tool":"mcp_a8c4c85c_device_pang_deadbeef","arguments":"{}"}""",
+            ),
+            openedGroups = setOf("mcp:a8c4c85c"),
+            view = mcpView(),
+        )
+        assertTrue(resolved is AgentToolGroupCatalog.EffectiveCall.Rejected)
+        val rejected = resolved as AgentToolGroupCatalog.EffectiveCall.Rejected
+        assertEquals("UNKNOWN_TOOL", rejected.code)
+        // 纠正文案列出该 server 登记的真名，模型可以直接照抄。
+        assertTrue(rejected.message.contains("mcp_a8c4c85c_device_ping_ab12cd34"))
+        assertTrue(rejected.message.contains("mcp_a8c4c85c_script_run_ef56ab78"))
+    }
+
+    @Test
+    fun unknownLocalToolMessageStaysGeneric() {
+        val resolved = AgentToolGroupCatalog.resolve(
+            toolCall(AgentToolGroupCatalog.CALL, """{"tool":"make_coffee","arguments":"{}"}"""),
+            openedGroups = setOf("screen"),
+        )
+        assertTrue(resolved is AgentToolGroupCatalog.EffectiveCall.Rejected)
+        val rejected = resolved as AgentToolGroupCatalog.EffectiveCall.Rejected
+        assertEquals("UNKNOWN_TOOL", rejected.code)
+        assertEquals("未知工具：make_coffee", rejected.message)
+    }
+
+    @Test
+    fun callSchemaTeachesReceiptNamesAndMcpFullName() {
+        val tools = JSONArray()
+        AgentToolGroupCatalog.appendSchemas(
+            tools,
+            includeUseGroup = false,
+            includeCall = true,
+            includeSearch = false,
+        )
+        val description = tools.getJSONObject(0).getJSONObject("function").getString("description")
+        assertTrue("必须教「名字取自回执」：$description", description.contains("回执 tools 列表"))
+        assertTrue("必须教 MCP 完整名口径：$description", description.contains("mcp_ 前缀"))
+        assertTrue("必须给出 MCP 完整名示例：$description", description.contains("mcp_a8c4c85c_device_ping_ab12cd34"))
+    }
+
+    @Test
+    fun openedMcpGroupsPromoteSchemasAndClosedOnesStayHeld() {
+        val local = toolSchema("terminal")
+        val ping = toolSchema("mcp_a8c4c85c_device_ping_ab12cd34")
+        val script = toolSchema("mcp_a8c4c85c_script_run_ef56ab78")
+        val other = toolSchema("mcp_1234abcd_other_tool_00112233")
+        val additional = JSONArray().put(local).put(ping).put(script).put(other)
+
+        val merged = AgentToolDirectory.appendOpenedMcpTools(
+            JSONArray().put(local), additional, setOf("mcp:a8c4c85c"),
+        )
+        val names = merged.names()
+        assertTrue("已开组的 MCP 工具必须转正下发", "mcp_a8c4c85c_device_ping_ab12cd34" in names)
+        assertTrue("mcp_a8c4c85c_script_run_ef56ab78" in names)
+        assertTrue("本地工具照旧保留", "terminal" in names)
+        assertFalse("未开 server 的工具不得随之下发", "mcp_1234abcd_other_tool_00112233" in names)
+
+        // 未开任何 MCP 组：一个字节都不动（OFF/冷启动口径）。
+        val untouched = AgentToolDirectory.appendOpenedMcpTools(
+            JSONArray().put(local), additional, emptySet(),
+        )
+        assertEquals(setOf("terminal"), untouched.names())
+    }
+
+    @Test
+    fun openedMcpPromotionHonorsPerToolSwitch() {
+        val ping = toolSchema("mcp_a8c4c85c_device_ping_ab12cd34")
+        val script = toolSchema("mcp_a8c4c85c_script_run_ef56ab78")
+        val additional = JSONArray().put(ping).put(script)
+        val merged = AgentToolDirectory.appendOpenedMcpTools(
+            JSONArray(), additional, setOf("mcp:a8c4c85c"),
+            disabledTools = setOf("mcp_a8c4c85c_script_run_ef56ab78"),
+        )
+        assertTrue("mcp_a8c4c85c_device_ping_ab12cd34" in merged.names())
+        assertFalse("能力页关掉的 MCP 工具不得转正", "mcp_a8c4c85c_script_run_ef56ab78" in merged.names())
+    }
+
     // —— 开组状态 ——
 
     @Test
-    fun openingIsIdempotentAndCappedPerRun() {
+    fun openingIsIdempotentAndUncappedPerRun() {
         val session = AgentToolGroupSession()
         assertNull(session.open("screen"))
         assertNull("重复打开同一组幂等，不占配额", session.open("screen"))
@@ -273,10 +560,14 @@ class AgentToolGroupsTest {
         assertNull(session.open("terminal"))
         assertTrue(session.openedGroups().containsAll(setOf("screen", "file", "terminal")))
 
-        val over = session.open("device")
-        assertNotNull(over)
-        assertTrue(over!!.contains("TOOL_GROUP_OPEN_LIMIT"))
-        assertEquals("超限的组不能被悄悄记成已打开", setOf("screen", "file", "terminal"), session.openedGroups())
+        // P0-1：run 级开组上限已移除（对齐 expressive）。开多少组由模型按需决定，
+        // 准入由组开关／专家白名单／逐工具开关把关；同一 run 里第 4 组起照常打开。
+        assertNull(session.open("device"))
+        assertNull(session.open("browser"))
+        assertTrue(
+            "开组不再受写死上限约束",
+            session.openedGroups().containsAll(setOf("screen", "file", "terminal", "device", "browser")),
+        )
     }
 
     @Test
@@ -355,6 +646,21 @@ class AgentToolGroupsTest {
     }
 
     private fun JSONArray.toStringList(): List<String> = (0 until length()).map { optString(it) }
+
+    /** 单测用的 MCP 动态组视图：一个 server、两个工具（名字含 8 位十六进制摘要，与 modelToolName 同形）。 */
+    private fun mcpView() = AgentToolGroupView.of(
+        serverGroups = mapOf(
+            "mcp:a8c4c85c" to setOf(
+                "mcp_a8c4c85c_device_ping_ab12cd34",
+                "mcp_a8c4c85c_script_run_ef56ab78",
+            ),
+        ),
+        summaries = mapOf("mcp:a8c4c85c" to "MCP 服务器「dev」：device_ping、script_run"),
+        originalMcpNames = mapOf(
+            "mcp_a8c4c85c_device_ping_ab12cd34" to "device_ping",
+            "mcp_a8c4c85c_script_run_ef56ab78" to "script/run/original_action_name_longer_than_thirty_chars",
+        ),
+    )
 
     private fun toolCall(name: String, arguments: String) = AgentModelClient.ToolCall(
         id = "call-$name",

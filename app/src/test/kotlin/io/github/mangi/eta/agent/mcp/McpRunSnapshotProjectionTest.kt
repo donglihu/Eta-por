@@ -1,9 +1,11 @@
 package io.github.mangi.eta.agent.mcp
 
+import io.github.mangi.eta.agent.model.AgentToolGroupView
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -130,6 +132,39 @@ class McpRunSnapshotProjectionTest {
         assertTrue(notice!!.contains("alpha"))
         assertTrue(notice.contains("3"))
         assertTrue(notice.contains("；"))
+    }
+
+    @Test
+    fun projectRegistersExactly64AcrossServersAndKeepsThe65thForDiagnosticsOnly() {
+        fun definition(name: String) = McpToolDefinition(name = name, inputSchemaJson = """{"type":"object"}""")
+        val alpha = server("alpha", "Alpha").copy(tools = (1..63).map { definition("fixture_$it") })
+        val beta = server("beta", "Beta").copy(tools = listOf(definition("last_registered"), definition("first_omitted")))
+        val snapshot = McpRunSnapshot.project(listOf(alpha to null, beta to null))
+        val omitted = snapshot.omittedToolNames.keys.single()
+        assertEquals(64, snapshot.tools.size)
+        assertEquals("last_registered", snapshot.tools.last().definition.name)
+        val last = snapshot.tools.last().modelName
+        assertNotNull(snapshot.resolve(last))
+        assertEquals("last_registered", snapshot.originalToolNames()[last])
+        assertEquals("first_omitted", snapshot.omittedToolNames[omitted])
+        assertEquals(mapOf("beta" to 1), snapshot.omittedToolsByServer)
+        assertNull(snapshot.resolve(omitted))
+        assertFalse(omitted in snapshot.originalToolNames())
+        assertEquals(setOf(last), snapshot.serverGroups()["mcp:beta"])
+        val all = JSONArray()
+        snapshot.appendModelTools(all)
+        assertEquals(64, names(all).size)
+        assertFalse(omitted in names(all))
+        val opened = JSONArray()
+        snapshot.appendModelTools(opened, openedGroupIds = setOf("mcp:beta"))
+        assertEquals(listOf(last), names(opened))
+        val view = AgentToolGroupView.of(
+            snapshot.serverGroups(), snapshot.serverGroupSummaries(), snapshot.truncationNotice(),
+            snapshot.originalToolNames(), snapshot.omittedToolNames,
+        )
+        assertNull(view.groupOf(omitted))
+        assertEquals(AgentToolGroupView.McpMatch.OmittedByLimit, view.matchMcpName(omitted))
+        assertEquals(AgentToolGroupView.McpMatch.OmittedByLimit, view.matchMcpName("first_omitted"))
     }
 
     @Test

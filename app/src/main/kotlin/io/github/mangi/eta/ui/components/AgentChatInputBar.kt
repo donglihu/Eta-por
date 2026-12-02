@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -130,10 +132,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.window.WindowListPopup
 
-private val SendButtonVisualSize = ChatInputActionIconSize
 private val SendIconSize = 16.dp
 private val StopIconSize = 10.dp
-private val ThinkingIconSize = 21.dp
 private val InputContainerShape = RoundedCornerShape(20.dp)
 
 /** 速度胶囊低于这个宽度就整枚收起，宁可没有，也不去挤右边的发送按钮。 */
@@ -750,26 +750,40 @@ internal fun AgentChatInputBar(
                     )
                 }
 
-                Row(
+                ChatInputActionRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    // 估算只关心入口数量与固定尺寸：编辑态左侧只剩取消按钮。
+                    leftIconButtonCount = if (isEditingMessage) {
+                        1
+                    } else {
+                        1 + if (availableReasoningEfforts.isNotEmpty()) 1 else 0
+                    },
+                    hasPlanChip = !isEditingMessage,
+                    rightButtonCount = (if (showContextUsage) 1 else 0) +
+                        (if (recognitionEnabled) 1 else 0) +
+                        1 +
+                        (if (isStreaming) 2 else 1) +
+                        1,
                 ) {
+                    // 档位由 ChatInputActionRow 按实测宽度选定，内部每枚按钮读同一份尺寸。
+                    val metrics = LocalChatInputActionMetrics.current
                     // 左侧组：附件、输出速度、思考档位。整组只吃「右侧组排完之后剩下的」宽度，
                     // 于是右侧的上下文环 / 模型 / 暂停 / 停止 / 发送永远守得住自己的位置。
                     Row(
                         modifier = Modifier.weight(1f, fill = true),
+                        horizontalArrangement = Arrangement.spacedBy(metrics.gap),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (isEditingMessage) {
                             IconButton(
                                 onClick = onCancelMessageEdit,
-                                minWidth = ChatInputActionSize,
-                                minHeight = ChatInputActionSize,
+                                minWidth = metrics.touchSize,
+                                minHeight = metrics.touchSize,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.ui_cancel_edit_c698df),
-                                    modifier = Modifier.size(ChatInputActionIconSize),
+                                    modifier = Modifier.size(metrics.iconSize),
                                     tint = MiuixTheme.colorScheme.onSurface,
                                 )
                             }
@@ -847,8 +861,8 @@ internal fun AgentChatInputBar(
                             // 运行中一变三：暂停/恢复、停止、插话发送；插话走 steering，不打断当前运行。
                             IconButton(
                                 onClick = if (isPaused) onResume else onPause,
-                                minWidth = ChatInputActionSize,
-                                minHeight = ChatInputActionSize,
+                                minWidth = metrics.touchSize,
+                                minHeight = metrics.touchSize,
                             ) {
                                 Icon(
                                     imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
@@ -857,25 +871,25 @@ internal fun AgentChatInputBar(
                                     } else {
                                         stringResource(R.string.overlay_pause)
                                     },
-                                    modifier = Modifier.size(ChatInputActionIconSize),
+                                    modifier = Modifier.size(metrics.iconSize),
                                     tint = MiuixTheme.colorScheme.onSurface,
                                 )
                             }
                             IconButton(
                                 onClick = onStop,
-                                minWidth = ChatInputActionSize,
-                                minHeight = ChatInputActionSize,
+                                minWidth = metrics.touchSize,
+                                minHeight = metrics.touchSize,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Stop,
                                     contentDescription = stringResource(R.string.chat_stop),
-                                    modifier = Modifier.size(ChatInputActionIconSize),
+                                    modifier = Modifier.size(metrics.iconSize),
                                     tint = MiuixTheme.colorScheme.error,
                                 )
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(ChatInputActionSize)
+                                    .size(metrics.touchSize)
                                     .combinedClickable(
                                         enabled = canSend,
                                         onClick = {
@@ -899,7 +913,7 @@ internal fun AgentChatInputBar(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(SendButtonVisualSize)
+                                        .size(metrics.iconSize)
                                         .clip(CircleShape)
                                         .background(if (canSend) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceContainerHigh),
                                     contentAlignment = Alignment.Center,
@@ -923,12 +937,12 @@ internal fun AgentChatInputBar(
                                     }
                                 },
                                 enabled = canSend,
-                                minWidth = ChatInputActionSize,
-                                minHeight = ChatInputActionSize,
+                                minWidth = metrics.touchSize,
+                                minHeight = metrics.touchSize,
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(SendButtonVisualSize)
+                                        .size(metrics.iconSize)
                                         .clip(CircleShape)
                                         .background(MiuixTheme.colorScheme.primary),
                                     contentAlignment = Alignment.Center,
@@ -985,16 +999,17 @@ private fun ThinkingEffortChip(
         label = "thinking_content",
     )
     Box(modifier = modifier) {
+        val metrics = LocalChatInputActionMetrics.current
         IconButton(
             onClick = { showSheet = true },
             enabled = menuEnabled,
-            minWidth = ChatInputActionSize,
-            minHeight = ChatInputActionSize,
+            minWidth = metrics.touchSize,
+            minHeight = metrics.touchSize,
         ) {
             Icon(
                 imageVector = Icons.Rounded.Bolt,
                 contentDescription = stringResource(R.string.chat_reasoning_effort, effort.displayName),
-                modifier = Modifier.size(ThinkingIconSize),
+                modifier = Modifier.size(metrics.thinkingIconSize),
                 tint = contentColor,
             )
         }
@@ -1204,16 +1219,26 @@ private fun PlanModeChip(
         animationSpec = tween(durationMillis = 160),
         label = "plan_chip_border",
     )
+    val metrics = LocalChatInputActionMetrics.current
     Text(
         text = stringResource(R.string.chat_plan_mode_chip),
         style = MiuixTheme.textStyles.footnote1,
         color = content,
         maxLines = 1,
         modifier = modifier
-            .squircleBorder(width = 1.dp, color = border, cornerRadius = 14.dp)
+            .then(
+                if (metrics.chipHasBorder) {
+                    Modifier.squircleBorder(width = 1.dp, color = border, cornerRadius = 14.dp)
+                } else {
+                    Modifier
+                },
+            )
             .squircleSurface(color = container, cornerRadius = 14.dp)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(
+                horizontal = metrics.chipHorizontalPadding,
+                vertical = metrics.chipVerticalPadding,
+            ),
     )
 }
 
@@ -1312,3 +1337,42 @@ private fun ReferenceChip(reference: MessageReferenceUi, onRemove: () -> Unit) {
 
 /** 命令面板的高度上限：约 4 条（标题 + 两行描述），配合收起状态行后输入框始终可完整显示。 */
 private val CommandPaletteHeightLimit = 200.dp
+
+/**
+ * 输入栏底部操作行：先按实测可用宽度选档位，再把档位提供给内部所有按钮。
+ *
+ * 为什么要多包这一层：Row 在空间不足时既不换行也不收缩子项，而是把已经被压缩的 maxWidth
+ * 继续传给子项；Miuix IconButton 的 minWidth 只是期望值、Modifier.size 也会被父约束截断，
+ * 于是运行中多出「暂停 / 停止」后就表现为图标变椭圆、计划胶囊被切掉半截。这里在测量阶段选出
+ * 常规档或紧凑档，让每枚入口都拿到自己需要的宽度——宁可变小，也不变形。
+ */
+@Composable
+private fun ChatInputActionRow(
+    leftIconButtonCount: Int,
+    hasPlanChip: Boolean,
+    rightButtonCount: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val metrics = if (
+            estimateChatInputActionRowWidth(
+                metrics = RegularChatInputActionMetrics,
+                leftIconButtonCount = leftIconButtonCount,
+                hasPlanChip = hasPlanChip,
+                rightButtonCount = rightButtonCount,
+            ) > maxWidth
+        ) {
+            CompactChatInputActionMetrics
+        } else {
+            RegularChatInputActionMetrics
+        }
+        CompositionLocalProvider(LocalChatInputActionMetrics provides metrics) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content,
+            )
+        }
+    }
+}

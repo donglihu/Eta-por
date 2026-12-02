@@ -215,7 +215,7 @@ internal object RootDisplayCommandMain {
             val allowOff = setup.optBoolean("allowScreenOff", false)
             mainScreenLockedHint = setup.optBoolean("mainScreenLocked", false)
             val idleTimer = VirtualScreenIdleTimer(setup.optInt("idleTimeoutMinutes", 20),
-                SystemClock::elapsedRealtime, setup.optBoolean("activeRun"))
+                SystemClock::elapsedRealtime, setup.optBoolean("activeRun"), setup.optBoolean("watched"))
             var frameIntervalMs = setup.optInt("frameIntervalMs", 16).coerceIn(4, 200)
             var jpegQuality = setup.optInt("jpegQuality", 100).coerceIn(40, 100)
             /**
@@ -579,7 +579,11 @@ internal object RootDisplayCommandMain {
                                 .put("info", info)
                         }
                         "lifecycle" -> {
-                            idleTimer.update(request.optInt("idleTimeoutMinutes", 20), request.optBoolean("activeRun"))
+                            idleTimer.update(
+                                request.optInt("idleTimeoutMinutes", 20),
+                                request.optBoolean("activeRun"),
+                                request.optBoolean("watched"),
+                            )
                             // Android 17 上 helper 自己问不到锁屏状态，由 App 主进程顺带下发。
                             if (request.has("mainScreenLocked")) {
                                 mainScreenLockedHint = request.optBoolean("mainScreenLocked")

@@ -89,6 +89,20 @@ internal class TakeoverActivity : ComponentActivity() {
 
     @Volatile
     private var lastTouchAt: Long = SystemClock.elapsedRealtime()
+
+    /**
+     * 用户点了 ↗ 跳到真机继续操作。
+     *
+     * 跳真机后本页只 onPause/onStop，不销毁：lifecycleScope 里的 exitWatcher 继续跑，
+     * 但 lastTouchAt 不再更新，100 秒后就会按「静默」兜底 finish() → onDestroy 撤掉
+     * 「回到灵屏」常驻通知 —— 通知最多活 100 秒，用户在真机上做完事就再也回不来。
+     * 置位期间跳过 idle 兜底；从通知/最近任务回到本页时在 onResume 复位并撤通知。
+     */
+    @Volatile
+    private var jumpedToPhysical = false
+
+    /** idle 兜底被「已跳真机」抑制时只留一行日志，避免 700ms 一轮刷屏。 */
+    private var idleSuppressedLogged = false
     private var phase by mutableStateOf("人在操作")
     /** 接管页的键盘输入面板。 */
     private var showKeyboard by mutableStateOf(false)
@@ -120,7 +134,8 @@ internal class TakeoverActivity : ComponentActivity() {
         window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        AgentLiveCoordinator.beginTakeover(this)
+        // 只暂停**本屏绑定的 run**：传 owner 下去，并发时不会连带暂停别的会话。
+        AgentLiveCoordinator.beginTakeover(this, display.owner)
         // 接管页在前台 = 人眼在看：帧率对齐真机屏幕刷新率（q90），退出时在 onDestroy 释放。
         VirtualScreenSession.setWatchProfile("takeover", VirtualScreenSession.WatchProfile.TAKEOVER)
         baselinePackage = display.focusedPackage
@@ -263,6 +278,8 @@ internal class TakeoverActivity : ComponentActivity() {
                                 .background(ComposeColor(0x99000000))
                                 .clickable {
                                     exitReason = "done"
+                                    // 用户主动结束接管：复位，onDestroy 照常撤常驻通知。
+                                    jumpedToPhysical = false
                                     AgentLiveCoordinator.endTakeover(this@TakeoverActivity)
                                     VirtualScreenFloatWindow.resumeAfterTakeover()
                                     finish()
@@ -360,9 +377,15 @@ internal class TakeoverActivity : ComponentActivity() {
             return
         }
         intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { startActivity(intent) }
+        val launched = runCatching { startActivity(intent) }
             .onFailure { VscrDiag.line("跳真机 启动失败 pkg=$pkg err=" + it) }
             .onSuccess { VscrDiag.line("跳真机 已启动 pkg=$pkg") }
+            .isSuccess
+        if (!launched) return
+        // 只在真机真的拉起来了才进入「已跳真机」态：否则本页仍在前台，
+        // 抑制 idle 兜底会让接管页永远不退。
+        jumpedToPhysical = true
+        idleSuppressedLogged = false
         VirtualScreenNotification.showReturnToLingscreen(this, pkg)
     }
 
@@ -402,6 +425,7 @@ internal class TakeoverActivity : ComponentActivity() {
                 val current = VirtualScreenSession.state.value.display
                 if (current == null) {
                     exitReason = "session_lost"
+                    jumpedToPhysical = false
                     finish()
                     return@launch
                 }
@@ -418,8 +442,22 @@ internal class TakeoverActivity : ComponentActivity() {
                 }
                 val moved = elapsed > 10_000L && movedStreak >= 2
                 val idleMs = SystemClock.elapsedRealtime() - lastTouchAt
-                if (moved || idleMs > 100_000L) {
-                    exitReason = if (moved) "package_changed" else "idle"
+                /*
+                 * 已跳真机时不做 idle 兜底：人在真机上操作，灵屏这边当然没有触摸，
+                 * 按「静默 100 秒」把人踢出接管会连带撤掉「回到灵屏」常驻通知。
+                 * session_lost 与 package_changed 两条仍然照常生效（那是真的该结束）。
+                 */
+                val idleExit = idleMs > IDLE_EXIT_MS
+                val reason = takeoverExitReason(moved, idleExit, jumpedToPhysical)
+                if (reason == null) {
+                    if (idleExit && jumpedToPhysical && !idleSuppressedLogged) {
+                        idleSuppressedLogged = true
+                        VscrDiag.line("接管页 已跳真机，跳过 idle 兜底 idleMs=" + idleMs)
+                    }
+                } else {
+                    exitReason = reason
+                    // 真退出接管：显式复位，保证 onDestroy 一定撤掉常驻通知。
+                    jumpedToPhysical = false
                     phase = "正在交还"
                     delay(220)
                     AgentLiveCoordinator.endTakeover(this@TakeoverActivity)
@@ -496,6 +534,35 @@ internal class TakeoverActivity : ComponentActivity() {
         }.getOrDefault(true)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 查看页在前台：小窗降到半速出帧，避免两份整帧解码互抢 CPU。
+        // 该字段早前只有读取点、没有写入点，半速逻辑从未生效。
+        VirtualScreenFrameGate.viewerForeground = true
+        /*
+         * 从真机回到本页（点通知 / 最近任务）：人已经在灵屏里了，
+         * 复位「已跳真机」态，让 idle 兜底与 onDestroy 的撤通知恢复原语义。
+         */
+        if (jumpedToPhysical) {
+            jumpedToPhysical = false
+            idleSuppressedLogged = false
+            lastTouchAt = SystemClock.elapsedRealtime()
+            VscrDiag.line("接管页 回到灵屏，复位「已跳真机」态")
+        }
+        /*
+         * 「回到灵屏」通知在这里无条件撤：本页在前台就说明用户已经在灵屏里，
+         * 这条通知完成了使命。无条件（而不是只在 jumpedToPhysical 时）是为了覆盖
+         * 「跳真机后被系统回收，用户点通知重建本页」——那时字段是默认值 false，
+         * 只按字段判断会把通知永久留在通知栏。真跳真机时 showReturnToLingscreen 会重新挂。
+         */
+        VirtualScreenNotification.cancelReturn(this)
+    }
+
+    override fun onPause() {
+        VirtualScreenFrameGate.viewerForeground = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
         VscrDiag.line(
             "接管页 存活 " + (SystemClock.elapsedRealtime() - enteredAt) + "ms" +
@@ -506,7 +573,30 @@ internal class TakeoverActivity : ComponentActivity() {
         frameJob?.cancel()
         frameJob = null
         VirtualScreenSession.setWatchProfile("takeover", null)
-        surfaceView?.let { VirtualScreenHostSurfaces.attach("takeover", null) }
+        // 必须按 owner 清槽：创建时用的是 currentOwner()（见 onHostSurface 回调），
+        // 早前这里走旧签名 attach("takeover", null) → attach("", "takeover", null)，
+        // 清的是 ""|takeover 这个空槽，真实槽 owner|takeover 一直留着 Surface 引用。
+        surfaceView?.let {
+            VirtualScreenHostSurfaces.attach(
+                VirtualScreenSession.currentOwner().orEmpty(), "takeover", null,
+            )
+        }
+        /*
+         * 「回到灵屏」是 ongoing 通知：真正退出接管必须撤掉，否则永久挂在通知栏。
+         * 但「已跳真机」导致的销毁不能撤 —— 那条通知正是用户回到灵屏的唯一入口。
+         */
+        if (!jumpedToPhysical) VirtualScreenNotification.cancelReturn(this)
+        /*
+         * 兜底开门：正常交还走 endTakeover → HandBackCompleted → OpenInjectionGate（已按 run 定向）。
+         * 但接管页可能在浮窗不在时进入（store 为空、或进程重建），那条链路发不出 effect，
+         * 被封的 run 就会一直返回 USER_TAKEOVER。这里按本屏 run 再开一次，幂等。
+         */
+        runCatching {
+            val bound = VirtualScreenSession.runIdForOwner(VirtualScreenSession.currentOwner().orEmpty())
+            if (!bound.isNullOrBlank()) {
+                io.github.mangi.eta.agent.display.dashboard.AgentInjectionGate.open(bound)
+            }
+        }
         // 退出接管 = 撤掉直通：通知 helper 把输出面切回采集面，
         // 否则灵屏画面会停在最后一个直通帧上（浮窗也会显示冻结画面）。
         runCatching {
@@ -520,6 +610,9 @@ internal class TakeoverActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_TAKEOVER = "eta.takeover"
+
+        /** 静默兜底阈值：连续这么久没有任何人工触摸就自动交还（已跳真机时跳过）。 */
+        private const val IDLE_EXIT_MS = 100_000L
 
         fun launch(context: Context) {
             runCatching {
@@ -594,3 +687,22 @@ private fun NeonBorder(rect: Rect, cornerRadiusPx: Float, modifier: Modifier = M
         )
     }
 }
+
+/**
+ * 退出接管的判据（纯函数，便于单测钉住语义）。
+ *
+ * 返回 null 表示本轮不退出。三条路径：
+ * - `package_changed`：灵屏前台包变了，用户做完了事；
+ * - `idle`：静默超阈值，人离开或忘了退出；
+ * - 已跳真机（[jumpedToPhysical]）时的 idle **不**兜底 —— 人在真机上操作，灵屏这边本来
+ *   就没有触摸，按静默把人踢出接管会连带撤掉「回到灵屏」常驻通知。
+ *
+ * 注意 package_changed 优先：即使已跳真机，前台包真的变了也照样结束。
+ */
+internal fun takeoverExitReason(moved: Boolean, idleExit: Boolean, jumpedToPhysical: Boolean): String? =
+    when {
+        moved -> "package_changed"
+        idleExit && jumpedToPhysical -> null
+        idleExit -> "idle"
+        else -> null
+    }

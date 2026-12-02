@@ -45,8 +45,12 @@ internal class AgentLoop(
     private val groupSession: AgentToolGroupSession? = null,
     /** 被目录摘下的延迟工具参数 schema（工具名 → parameters）。 */
     private val deferredSchemas: Map<String, JSONObject> = emptyMap(),
+    /** tools_search 语料：本轮目录裁剪后仍可搜索的延迟工具（见 [AgentToolSearch.Candidate]）。 */
+    private val toolSearchCorpus: List<AgentToolSearch.Candidate> = emptyList(),
     /** 工具能力页关掉的工具名：转发时按同一个错误码拒绝，与 OFF 档直调口径一致。 */
     private val disabledToolNames: Set<String> = emptySet(),
+    /** 专家白名单裁剪判定：返回 false 的工具视为不在当前专家工具集内；null 表示无专家限制。 */
+    private val expertAllowed: ((String) -> Boolean)? = null,
     private val modelRetry: AgentModelRetry = AgentModelRetry(),
     private val sessionId: String = java.util.UUID.randomUUID().toString(),
     /**
@@ -482,23 +486,18 @@ internal class AgentLoop(
 
     private fun executeTool(
         round: Int,
-        toolCall: AgentModelClient.ToolCall,
+        requestedCall: AgentModelClient.ToolCall,
     ): ToolOutcome {
         runController.throwIfCancelled()
-        if (toolCall.name !in availableToolNames) {
-            // 按需加载档下，模型最常见的错是「知道工具名就直接调」。这里给出组名与两条命令，
-            // 而不是笼统的「未提供」——后者会让它换工具硬凑。
-            val (code, message) = if (groupSession != null) {
-                AgentToolGroupCatalog.notAvailableMessage(toolCall.name, groupSession.view)
-            } else {
-                "TOOL_NOT_AVAILABLE" to "工具未在本轮能力目录中提供，请使用当前可用工具"
+        val entry = AgentToolGroupCatalog.resolveRoundEntry(
+            requestedCall.name, availableToolNames, disabledToolNames, expertAllowed, groupSession,
+        )
+        val toolCall = if (entry.name == requestedCall.name) requestedCall else requestedCall.copy(name = entry.name)
+        entry.rejection?.let { rejection ->
+            if (requestedCall.name.startsWith("mcp_", ignoreCase = true)) {
+                EtaTrace.log("tool.route", "entry=native_mcp code=${rejection.code}")
             }
-            return rejectedToolOutcome(
-                round = round,
-                toolCall = toolCall,
-                code = code,
-                message = message,
-            )
+            return rejectedToolOutcome(round, toolCall, rejection.code, rejection.message)
         }
         val roundCall = if (toolCall.round == round) toolCall else toolCall.copy(round = round)
         // 按需加载：`tool_call` 必须在进入任何闸门之前还原成真实工具调用。
@@ -511,16 +510,17 @@ internal class AgentLoop(
             if (roundCall.name == AgentToolGroupCatalog.USE_GROUP) {
                 return openGroupOutcome(round, roundCall, session)
             }
+            if (roundCall.name == AgentToolGroupCatalog.SEARCH) {
+                return searchOutcome(round, roundCall, session)
+            }
             AgentToolGroupCatalog.resolve(roundCall, session.openedGroups(), disabledToolNames, session.view)
         } ?: AgentToolGroupCatalog.EffectiveCall.Direct(roundCall)
         val effective = when (resolved) {
             is AgentToolGroupCatalog.EffectiveCall.Direct -> roundCall
-            is AgentToolGroupCatalog.EffectiveCall.Rejected -> return rejectedToolOutcome(
-                round = round,
-                toolCall = roundCall,
-                code = resolved.code,
-                message = resolved.message,
-            )
+            is AgentToolGroupCatalog.EffectiveCall.Rejected -> {
+                EtaTrace.log("tool.route", "entry=forward code=${resolved.code} ${AgentToolGroupCatalog.forwardArgumentShape(roundCall)}")
+                return rejectedToolOutcome(round, roundCall, resolved.code, resolved.message)
+            }
             is AgentToolGroupCatalog.EffectiveCall.Forwarded -> {
                 EtaTrace.log(
                     "perf.tool.forwarded",
@@ -648,16 +648,109 @@ internal class AgentLoop(
                     session.view.deferredGroups.joinToString("、") { it.id },
             )
         }
+        // 先按真实目录口径预判成员：全空时不开组、不占开组配额（组存在且非常驻才判，
+        // 未知/常驻组仍交给 session.open 给出原本的拒绝口径）。
+        val knownGroup = session.view.group(groupId)
+        if (knownGroup != null && !knownGroup.resident) {
+            val precheck = knownGroup.toolNames
+                .filterNot { it in disabledToolNames }
+                .filter { expertAllowed?.invoke(it) ?: true }
+            if (precheck.isEmpty()) {
+                return completedOutcome(
+                    round = round,
+                    call = call,
+                    result = AgentModelClient.ToolResult(
+                        AgentToolGroupCatalog.rejection(
+                            "TOOL_GROUP_EMPTY",
+                            "组 $groupId 没有可调用的工具：成员已被工具能力页开关/专家白名单裁剪",
+                        ),
+                    ),
+                )
+            }
+        }
         val rejection = session.open(groupId)
         if (rejection != null) {
             return completedOutcome(round, call, AgentModelClient.ToolResult(rejection))
         }
+        // 开组回执成员按同一口径裁剪：被逐工具开关或专家白名单裁掉的成员不进回执，
+        // 否则模型会按回执直调并拿到 TOOL_GROUP_NOT_OPEN（组其实已开），形成死循环。
         val members = session.view.members(groupId).orEmpty()
+            .filterNot { it in disabledToolNames }
+            .filter { expertAllowed?.invoke(it) ?: true }
+            .toSet()
         EtaTrace.log("perf.tools.group_open", "group=$groupId tools=${members.size} round=$round")
+        // P0-4：回执带上成员参数 schema。语料是本轮目录裁剪后的候选，开组当轮尚未转正的
+        // 本地工具与尚未并入目录的 MCP 工具都在里面；语料缺失（极端时序）时 tool_docs 为空，
+        // 文案仍指向下一轮转正后的直调路径。
+        val schemas = toolSearchCorpus.associate { it.name to it.parameters }
         return completedOutcome(
             round = round,
             call = call,
-            result = AgentModelClient.ToolResult(AgentToolGroupCatalog.openedReceipt(groupId, members)),
+            result = AgentModelClient.ToolResult(
+                AgentToolGroupCatalog.openedReceipt(groupId, members, schemas),
+            ),
+        )
+    }
+
+    /**
+     * `tools_search` 的执行体（P1-2）：只做本地匹配与开组，不碰设备、不碰文件。
+     *
+     * 命中即解锁所属组（与 tools_use_group 同一套 [AgentToolGroupSession] 状态）；
+     * 回执按组分节列出命中工具与参数 schema（tool_docs），模型当轮即可经 `tool_call`
+     * 调用、下一轮起按全名转正直调。语料来自 [toolSearchCorpus]——目录裁剪后的候选，
+     * 被逐工具开关/专家白名单裁掉的工具搜不到，也不会被命中解锁。
+     */
+    private fun searchOutcome(
+        round: Int,
+        call: AgentModelClient.ToolCall,
+        session: AgentToolGroupSession,
+    ): ToolOutcome {
+        val args = runCatching { JSONObject(call.argumentsJson.ifBlank { "{}" }) }.getOrNull()
+        val query = args?.optString("query")?.trim().orEmpty()
+        if (query.isEmpty()) {
+            return completedOutcome(round, call, AgentModelClient.ToolResult(AgentToolSearchCatalog.invalidQuery()))
+        }
+        val maxResults = (args?.optInt("max_results", AgentToolSearch.DEFAULT_RESULTS)
+            ?: AgentToolSearch.DEFAULT_RESULTS).coerceIn(1, 20)
+        val hits = AgentToolSearch.search(query, toolSearchCorpus, maxResults)
+        if (hits.isEmpty()) {
+            return completedOutcome(
+                round = round,
+                call = call,
+                result = AgentModelClient.ToolResult(
+                    AgentToolSearchCatalog.noMatches(query, session.view.deferredGroups.map { it.id }),
+                ),
+            )
+        }
+        val unlocked = linkedSetOf<String>()
+        val alreadyOpen = linkedSetOf<String>()
+        val unavailable = linkedMapOf<String, String>()
+        hits.map { it.groupId }.distinct().forEach { groupId ->
+            val group = session.view.group(groupId)
+            if (group == null || group.resident) {
+                unavailable[groupId] = "组不存在或为常驻组，无需开组"
+                return@forEach
+            }
+            if (groupId in session.openedGroups()) {
+                alreadyOpen += groupId
+                return@forEach
+            }
+            val rejection = session.open(groupId)
+            if (rejection == null) unlocked += groupId else unavailable[groupId] = rejection
+        }
+        val byName = toolSearchCorpus.associateBy { it.name }
+        val docs = hits.mapNotNull { byName[it.name] }.map { it.name to it.parameters }
+        val labels = session.view.deferredGroups.associate { it.id to it.summary }
+        EtaTrace.log(
+            "perf.tools.search",
+            "query=${query.take(60)} hits=${hits.size} unlocked=${unlocked.size} round=$round",
+        )
+        return completedOutcome(
+            round = round,
+            call = call,
+            result = AgentModelClient.ToolResult(
+                AgentToolSearchCatalog.result(query, hits, labels, docs, unlocked, alreadyOpen, unavailable),
+            ),
         )
     }
 

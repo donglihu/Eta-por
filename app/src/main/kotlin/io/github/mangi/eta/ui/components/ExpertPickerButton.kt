@@ -105,13 +105,14 @@ internal fun ExpertPickerButton(
     val description = activeExpert?.let { "当前专家：${it.title}" } ?: "召唤专家"
 
     Box(modifier = modifier) {
+        val metrics = LocalChatInputActionMetrics.current
         IconButton(
             onClick = { showPopup = true },
-            minWidth = ChatInputActionSize,
-            minHeight = ChatInputActionSize,
+            minWidth = metrics.touchSize,
+            minHeight = metrics.touchSize,
             modifier = Modifier.semantics { contentDescription = description },
         ) {
-            OverlappingExpertIcon(size = ChatInputActionIconSize, tint = tint)
+            OverlappingExpertIcon(size = metrics.iconSize, tint = tint)
         }
 
         OverlayListPopup(

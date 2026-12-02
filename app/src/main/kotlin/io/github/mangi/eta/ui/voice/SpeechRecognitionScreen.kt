@@ -18,13 +18,10 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.voice.validateSpeechSettings
 import io.github.mangi.eta.data.model.AsrProvider
 import io.github.mangi.eta.data.model.SpeechSettings
-import io.github.mangi.eta.ui.components.EtaArrowPreference
 import io.github.mangi.eta.ui.components.EtaOverlayDropdownPreference
 import io.github.mangi.eta.ui.components.EtaPreference
-import io.github.mangi.eta.ui.components.EtaPreferenceColors
 import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
-import io.github.mangi.eta.ui.components.EtaPreferenceIcon
 import io.github.mangi.eta.ui.components.EtaSwitchPreference
 import io.github.mangi.eta.ui.components.EtaTextButton
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
@@ -33,7 +30,7 @@ import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun SpeechRecognitionScreen(onBack: () -> Unit, onOpenOss: () -> Unit) {
+internal fun SpeechRecognitionScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { SpeechSettingsStore(context, scope) }
@@ -79,30 +76,15 @@ internal fun SpeechRecognitionScreen(onBack: () -> Unit, onOpenOss: () -> Unit) 
                         stringResource(
                             when (settings.asr) {
                                 AsrProvider.SYSTEM -> R.string.speech_asr_note_system
-                                AsrProvider.QWEN_REALTIME, AsrProvider.DOUBAO -> R.string.speech_asr_note_streaming
-                                AsrProvider.QWEN_FLASH -> R.string.speech_asr_note_flash
-                                AsrProvider.QWEN_FILE -> R.string.speech_asr_note_file
+                                AsrProvider.MIMO -> R.string.speech_asr_note_mimo
                             },
                         ),
                     )
                 }
             }
-            if (settings.asr != AsrProvider.SYSTEM) {
+            if (settings.asr == AsrProvider.MIMO) {
                 item(key = "connection") {
-                    SpeechConnectionSection(store, synthesis = false)
-                }
-            }
-            if (settings.asr != AsrProvider.SYSTEM && settings.asr != AsrProvider.DOUBAO) {
-                item(key = "language") {
-                    EtaPreferenceGroup {
-                        SpeechFieldColumn {
-                            SpeechField(
-                                label = stringResource(R.string.speech_language_hint),
-                                value = settings.language,
-                                onChange = { store.edit(settings.copy(language = it.trim())) },
-                            )
-                        }
-                    }
+                    MimoAsrConnectionSection(store)
                 }
             }
             item(key = "result_title") {
@@ -110,20 +92,6 @@ internal fun SpeechRecognitionScreen(onBack: () -> Unit, onOpenOss: () -> Unit) 
             }
             item(key = "result") {
                 SpeechResultSection(store)
-            }
-            if (settings.asr == AsrProvider.QWEN_FILE) {
-                item(key = "oss") {
-                    EtaPreferenceGroup {
-                        EtaArrowPreference(
-                            title = stringResource(R.string.speech_oss_title),
-                            summary = settings.oss.bucket.ifBlank { stringResource(R.string.speech_oss_configure) },
-                            startAction = {
-                                EtaPreferenceIcon(icon = Icons.Rounded.CloudUpload, tint = EtaPreferenceColors.Blue)
-                            },
-                            onClick = onOpenOss,
-                        )
-                    }
-                }
             }
             item(key = "test") {
                 SpeechRecognitionTestSection(store)
@@ -141,11 +109,11 @@ internal fun SpeechRecognitionScreen(onBack: () -> Unit, onOpenOss: () -> Unit) 
     }
 }
 
-/** 短音频与文件转写只在录音结束后识别，没有停顿判定，因此只对流式与系统识别提供自动发送。 */
+/** 本机引擎有停顿判定，MIMO 只会在录音结束后整段识别，因此自动发送只在系统识别下出现。 */
 @Composable
 private fun SpeechResultSection(store: SpeechSettingsStore) {
     val settings = store.settings
-    val streaming = settings.asr != AsrProvider.QWEN_FLASH && settings.asr != AsrProvider.QWEN_FILE
+    val streaming = settings.asr == AsrProvider.SYSTEM
     val options = SpeechSettings.AUTO_SEND_SILENCE_OPTIONS
     Column {
         EtaPreferenceGroup {

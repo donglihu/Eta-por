@@ -110,15 +110,16 @@ internal fun AgentAttachmentPickerButton(
     }
 
     Box(modifier = modifier) {
+        val metrics = LocalChatInputActionMetrics.current
         IconButton(
             onClick = { showPopup = true },
-            minWidth = ChatInputActionSize,
-            minHeight = ChatInputActionSize,
+            minWidth = metrics.touchSize,
+            minHeight = metrics.touchSize,
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = stringResource(R.string.ui_add_attachment_dba9e8),
-                modifier = Modifier.size(ChatInputActionIconSize),
+                modifier = Modifier.size(metrics.iconSize),
                 tint = MiuixTheme.colorScheme.onSurface,
             )
         }

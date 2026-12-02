@@ -1,9 +1,7 @@
 package io.github.mangi.eta.agent.voice
 
 import io.github.mangi.eta.agent.model.AgentHttpClient
-import io.github.mangi.eta.data.model.DoubaoSpeechConfig
 import java.io.IOException
-import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -65,14 +63,4 @@ internal object SpeechHttp {
     }
 
     const val MAX_JSON_BYTES = 2L * 1024 * 1024
-}
-
-internal fun Request.Builder.doubaoHeaders(config: DoubaoSpeechConfig, key: String, resource: String): Request.Builder {
-    if (config.legacyAuth) {
-        header("X-Api-App-Key", config.appId.trim())
-        header("X-Api-Access-Key", key.trim())
-    } else header("X-Api-Key", key.trim())
-    return header("X-Api-Resource-Id", config.resourceId.trim().ifEmpty { resource })
-        .header("X-Api-Request-Id", UUID.randomUUID().toString())
-        .header("X-Api-Connect-Id", UUID.randomUUID().toString())
 }

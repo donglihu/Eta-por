@@ -1,11 +1,10 @@
 package io.github.mangi.eta.agent.model
 
-import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 「工具按需加载」的两个入口、run 级开组状态与转发解包。
+ * 「工具按需加载」的三个入口、run 级开组状态与转发解包。
  *
  * 与 `docs/TOOL_GROUP_LOADING.md` 的关键差异（有意为之，理由都在这里）：
  *
@@ -13,12 +12,10 @@ import org.json.JSONObject
  *    之后五道闸（计划模式、专家白名单、工具白名单、复盘白名单、能力码）、资源域键、审批卡、
  *    逐工具开关看到的都是真名。[AgentLocalTools] 内递归展开会让所有闸门只看到 `tool_call`，
  *    等于给被禁工具开一条通用后门。
- * 2. **不做 nativeGroups（组转正）**：`openedGroups` 只影响「允许转发哪些真名」，
- *    **不改变请求里的 tools 数组**。因此一次 run 内 tools 前缀从第一轮到最后轮字节不变，
- *    开组不产生任何重付；代价是组内工具始终要走 `tool_call` 的双层 JSON。
- *    方案原文用「已开组下一轮转成原生 schema」换掉这一点，代价是每次开组都要整体重写前缀，
- *    两害相权取「前缀恒定」。弱模型写不对 `arguments` 的风险由 schema 内的完整示例
- *    与 `INVALID_TOOL_ARGUMENTS` 回灌兜住。
+ * 2. **nativeGroups（组转正）**：已打开的组在下一轮由 [AgentToolDirectory.holdDeferredGroups]
+ *    把组内工具按全名转正并入目录，tools 前缀随开组变化，由 `toolsForRound` 每轮重算。
+ *    转发解包（[resolve]）仍保留：未开组的组内调用与转正前的首轮都要经过它，解包点依旧唯一。
+ *    弱模型写不对 `arguments` 的风险由 schema 内的完整示例与 `INVALID_TOOL_ARGUMENTS` 回灌兜住。
  * 3. **不做关键词预开组**：命中率靠猜，猜错就是白付一组 schema 或反复开组。
  */
 internal object AgentToolGroupCatalog {
@@ -29,8 +26,11 @@ internal object AgentToolGroupCatalog {
     /** 转发到组内工具。 */
     const val CALL = "tool_call"
 
-    /** 两个入口自身：任何模式下都要在目录里，否则机制不可用。 */
-    val entryToolNames: Set<String> = setOf(USE_GROUP, CALL)
+    /** 按关键词搜索延迟工具（命中解锁所属组）。 */
+    const val SEARCH = "tools_search"
+
+    /** 三个入口自身：任何模式下都要在目录里，否则机制不可用。 */
+    val entryToolNames: Set<String> = setOf(USE_GROUP, CALL, SEARCH)
 
     /**
      * 把两个入口追加到目录末尾。
@@ -42,9 +42,11 @@ internal object AgentToolGroupCatalog {
         tools: JSONArray,
         includeUseGroup: Boolean = true,
         includeCall: Boolean = true,
+        includeSearch: Boolean = true,
     ) {
         if (includeUseGroup) tools.put(useGroupSchema())
         if (includeCall) tools.put(callSchema())
+        if (includeSearch) tools.put(searchSchema())
     }
 
     private fun useGroupSchema(): JSONObject = AgentToolSchema.function(
@@ -74,9 +76,9 @@ internal object AgentToolGroupCatalog {
 
     private fun callSchema(): JSONObject = AgentToolSchema.function(
         name = CALL,
-        description = "调用延迟加载组里的工具。tool 填真实工具名，arguments 填该工具参数的 JSON 对象" +
+        description = "调用延迟加载组里的工具。必须同时提供 tool 与 arguments 两个字段（缺一会被拒绝）：tool 必须取自最近一次 $USE_GROUP / $SEARCH 回执 tools 列表，一字不差——本地工具用真名（如 tap、terminal），MCP 工具必须用完整全名（mcp_ 前缀、含末尾摘要，不要自行缩写或改写大小写）。arguments 填该工具参数的 JSON 对象" +
             "（字符串形式，不是嵌套结构）。示例：tool=\"tap\", arguments=\"{\\\"x\\\":500,\\\"y\\\":800," +
-            "\\\"coordinate_space\\\":\\\"normalized\\\"}\"。常驻组（basic）的工具可直接调用，不要经本工具转发。",
+            "\\\"coordinate_space\\\":\\\"normalized\\\"}\"。常驻组（basic）的工具可直接调用，不要经本工具转发。MCP 示例：tool=\"mcp_a8c4c85c_device_ping_ab12cd34\", arguments=\"{}\"。",
         parameters = JSONObject()
             .put("type", "object")
             .put(
@@ -86,7 +88,7 @@ internal object AgentToolGroupCatalog {
                         "tool",
                         JSONObject()
                             .put("type", "string")
-                            .put("description", "要调用的真实工具名，例如 tap、terminal、read_file。"),
+                            .put("description", "要调用的工具名：取自最近一次 tools_use_group / tools_search 回执 tools 列表；本地工具用真名，MCP 工具用 mcp_ 前缀的完整全名（含末尾摘要）。"),
                     )
                     .put(
                         "arguments",
@@ -100,6 +102,33 @@ internal object AgentToolGroupCatalog {
                     ),
             )
             .put("required", JSONArray().put("tool").put("arguments")),
+    )
+
+    private fun searchSchema(): JSONObject = AgentToolSchema.function(
+        name = SEARCH,
+        description = "按关键词搜索延迟加载的工具，命中的工具所属组自动打开（与 $USE_GROUP 相同的开组语义），" +
+            "回执列出命中工具与参数，当轮即可经 $CALL 调用。只需要一两个工具时用本工具，不必打开整组。" +
+            "查询语法：\"select:工具名1,工具名2\" 精确选择；空格分隔关键词（须全部命中）；" +
+            "\"+词\" 表示该词必须出现在工具名或描述里。不支持正则。",
+        parameters = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject()
+                    .put(
+                        "query",
+                        JSONObject()
+                            .put("type", "string")
+                            .put("description", "关键词、\"+词\" 必含词，或 \"select:名字1,名字2\"。用组索引摘要里的词。"),
+                    )
+                    .put(
+                        "max_results",
+                        JSONObject()
+                            .put("type", "integer")
+                            .put("description", "最多返回的命中数（默认 5，最大 20）。"),
+                    ),
+            )
+            .put("required", JSONArray().put("query")),
     )
 
     // —— 解包（纯函数，可单测，不碰 Android） ——
@@ -142,34 +171,78 @@ internal object AgentToolGroupCatalog {
                 "INVALID_TOOL_ARGUMENTS",
                 "$CALL.arguments 必须是 JSON 对象字符串，例如 {\"tool\":\"tap\",\"arguments\":\"{}\"}",
             )
-        val tool = args.optString("tool").trim()
-        if (tool.isEmpty()) {
+        // tool 是标准选择器；一旦给了它，其他平铺键可以是目标工具自己的参数。
+        val explicitTool = args.opt("tool")
+        if (args.has("tool") && explicitTool !is String) {
+            return EffectiveCall.Rejected("INVALID_TOOL_ARGUMENTS", "$CALL.tool 必须是工具真名字符串")
+        }
+        val canonical = (explicitTool as? String)?.trim().orEmpty()
+        val nestedFunction = args.optJSONObject("function")
+        val alias = args.stringField("tool_name")
+        val functionName = nestedFunction?.stringField("name") ?: args.stringField("function")
+        if (canonical.isEmpty() && alias.isNotEmpty() && functionName.isNotEmpty() && alias != functionName) {
             return EffectiveCall.Rejected(
-                "INVALID_TOOL_ARGUMENTS",
-                "$CALL 缺少 tool 字段；示例：{\"tool\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}",
+                "INVALID_TOOL_ARGUMENTS", "$CALL 内的目标字段互相冲突；请只使用 tool 字段指定一个工具",
             )
         }
-        val group = view.groupOf(tool)
+        val targetKey = when {
+            canonical.isNotEmpty() -> "tool"
+            functionName.isNotEmpty() -> "function"
+            alias.isNotEmpty() -> "tool_name"
+            hasLegacyNamedEnvelope(args) -> "name"
+            else -> return EffectiveCall.Rejected(
+                "INVALID_TOOL_ARGUMENTS",
+                "$CALL 缺少 tool 字段（本次没有明确目标，未执行）；从 $SEARCH 或开组回执取得完整名后重发。" +
+                    "格式：{\"tool\":\"工具完整名\",\"arguments\":\"{}\"}",
+            )
+        }
+        val tool = when (targetKey) {
+            "tool" -> canonical
+            "function" -> functionName
+            else -> args.stringField(targetKey)
+        }
+        val mcpMatch = if (view.groupOf(tool) == null) view.matchMcpName(tool) else null
+        mcpTargetProblem(mcpMatch)?.let { (code, message) -> return EffectiveCall.Rejected(code, message) }
+        val resolvedTool = (mcpMatch as? AgentToolGroupView.McpMatch.Registered)?.modelName ?: tool
+        val group = view.groupOf(resolvedTool)
         val deferred = group != null && group != AgentToolGroups.BASIC
         return when {
-            group == null -> EffectiveCall.Rejected("UNKNOWN_TOOL", "未知工具：$tool")
+            group == null -> EffectiveCall.Rejected(
+                "UNKNOWN_TOOL",
+                unknownToolMessage(resolvedTool, view),
+            )
             !deferred -> EffectiveCall.Rejected(
                 "TOOL_NOT_DEFERRED",
-                "$tool 属于常驻组，直接调用即可，不要经 $CALL 转发",
+                "$resolvedTool 属于常驻组，直接调用即可，不要经 $CALL 转发",
             )
             group !in openedGroups -> EffectiveCall.Rejected(
                 "TOOL_GROUP_NOT_OPEN",
-                "组 $group 未打开：先调用 $USE_GROUP(group=\"$group\")，再用 $CALL 调用 $tool",
+                "组 $group 未打开：先调用 $USE_GROUP(group=\"$group\")，再用 $CALL 调用 $resolvedTool",
             )
             // 与 OFF 档的执行侧拒绝同一个码（AgentToolGuard.CODE_TOOL_DISABLED）。
-            tool in disabledTools -> EffectiveCall.Rejected(
+            resolvedTool in disabledTools -> EffectiveCall.Rejected(
                 "TOOL_DISABLED",
-                "$tool 已在工具能力页关闭，本次未执行；需要时先在该页重新打开，下一轮生效",
+                "$resolvedTool 已在工具能力页关闭，本次未执行；需要时先在该页重新打开，下一轮生效",
             )
             else -> {
-                // 内层参数允许三种写法：字符串（推荐，schema 里就是这么教的）、
-                // 直接给 JSON 对象（部分模型会把双层编码拍平）、缺省（无参工具）。
-                val raw = args.opt("arguments")
+                val functionEnvelope = nestedFunction.takeIf { targetKey == "function" }
+                val outerArguments = args.has("arguments")
+                val nestedArguments = functionEnvelope?.has("arguments") == true
+                if (outerArguments && nestedArguments) {
+                    return EffectiveCall.Rejected(
+                        "INVALID_TOOL_ARGUMENTS", "$CALL 同时收到两份参数；请只保留一份 arguments",
+                    )
+                }
+                // 没有封装参数时，保留平铺业务键，只移除实际充当选择器的键。
+                val raw = when {
+                    outerArguments -> args.opt("arguments")
+                    nestedArguments -> functionEnvelope?.opt("arguments")
+                    else -> JSONObject(args.toString()).apply {
+                        remove(targetKey)
+                        if (targetKey == "function" && alias == tool) remove("tool_name")
+                        if (targetKey != "tool") remove("tool")
+                    }
+                }
                 val rawArguments = when {
                     raw == null || raw == JSONObject.NULL -> "{}"
                     raw is JSONObject -> raw.toString()
@@ -181,10 +254,102 @@ internal object AgentToolGroupCatalog {
                 }
                 EffectiveCall.Forwarded(
                     outer = call,
-                    inner = call.copy(name = tool, argumentsJson = rawArguments),
+                    inner = call.copy(name = resolvedTool, argumentsJson = rawArguments),
                     group = group,
                 )
             }
+        }
+    }
+
+    private fun JSONObject.stringField(key: String): String = (opt(key) as? String)?.trim().orEmpty()
+
+    /** 单独的 name 可能是业务参数；兼容它的前提是外层确实长得像命名调用封装。 */
+    private fun hasLegacyNamedEnvelope(args: JSONObject): Boolean {
+        val arguments = args.opt("arguments")
+        return (arguments is JSONObject || arguments is String) && args.stringField("name").isNotEmpty() &&
+            args.keys().asSequence().all { it == "name" || it == "arguments" || it == "tool" }
+    }
+
+    /** 类型诊断用于落盘定位缺字段与类型错误，不包含任何参数值。 */
+    fun argumentKind(value: Any?): String = when {
+        value == null -> "missing"
+        value === JSONObject.NULL -> "null"
+        value is JSONObject -> "object"
+        value is JSONArray -> "array"
+        value is String -> "string"
+        value is Number -> "number"
+        value is Boolean -> "boolean"
+        else -> "other"
+    }
+
+    fun forwardArgumentShape(call: AgentModelClient.ToolCall): String {
+        val args = runCatching { JSONObject(call.argumentsJson) }.getOrNull()
+        val fields = listOf("tool", "tool_name", "function", "name", "arguments").joinToString(" ") { key ->
+            "$key=${argumentKind(args?.opt(key))}"
+        }
+        val function = args?.optJSONObject("function")
+        return "input=${call.forwardedInputKind ?: "unknown"} envelope=${if (args == null) "invalid" else "object"} " +
+            "$fields function_name=${argumentKind(function?.opt("name"))} " +
+            "function_arguments=${argumentKind(function?.opt("arguments"))}"
+    }
+
+    internal data class RoundEntry(val name: String, val rejection: EffectiveCall.Rejected? = null)
+
+    /** 原生直调只归一化明确带 MCP 前缀的名字；能否执行仍取决于该轮声明的目录。 */
+    fun resolveRoundEntry(
+        toolName: String,
+        declaredNames: Set<String>,
+        disabledTools: Set<String> = emptySet(),
+        expertAllowed: ((String) -> Boolean)? = null,
+        session: AgentToolGroupSession? = null,
+    ): RoundEntry {
+        if (toolName in declaredNames) return RoundEntry(toolName)
+        val view = session?.view
+        val match = if (view != null && toolName.startsWith("mcp_", ignoreCase = true)) {
+            view.matchMcpName(toolName)
+        } else {
+            null
+        }
+        val canonical = (match as? AgentToolGroupView.McpMatch.Registered)?.modelName ?: toolName
+        if (canonical in declaredNames) return RoundEntry(canonical)
+        val (code, message) = when {
+            canonical in disabledTools -> "TOOL_DISABLED" to
+                "$canonical 已在工具能力页关闭，本轮未执行；需要时先在该页重新打开，下一轮生效"
+            expertAllowed?.invoke(canonical) == false -> "TOOL_NOT_ALLOWED_BY_EXPERT" to
+                "$canonical 不在当前专家的工具集内，本轮未执行；要放宽请修改专家定义或取消召唤"
+            session != null -> notAvailableMessage(canonical, session.view, session.openedGroups())
+            else -> "TOOL_NOT_AVAILABLE" to "工具未在本轮能力目录中提供，请使用当前可用工具"
+        }
+        return RoundEntry(canonical, EffectiveCall.Rejected(code, message))
+    }
+
+    private fun mcpTargetProblem(match: AgentToolGroupView.McpMatch?): Pair<String, String>? = when (match) {
+        AgentToolGroupView.McpMatch.OmittedByLimit -> "MCP_TOOL_LIMIT_REACHED" to
+            "目标在 MCP 目录中，但超出本次运行的注册上限；打开组或重试本次调用不会使其出现。"
+        AgentToolGroupView.McpMatch.Ambiguous -> "AMBIGUOUS_MCP_TOOL" to
+            "MCP 别名对应多个目标；请确认服务器并使用工具回执中的完整名。"
+        else -> null
+    }
+
+    /**
+     * UNKNOWN_TOOL 的纠正文案。
+     *
+     * MCP 名对不上时光说「用完整名」，模型往往还在猜：把该 server 组登记的真名直接列出来
+     * （MCP 组成员就是 modelToolName），让它照抄。server 前缀认不出（组不存在）才退回
+     * 通用文案；非 MCP 名维持原样。
+     */
+    private fun unknownToolMessage(tool: String, view: AgentToolGroupView): String {
+        if (!tool.startsWith("mcp_", ignoreCase = true)) return "未知工具：$tool"
+        val serverPart = tool.substring(4).substringBefore('_')
+        val members = view.deferredGroups.firstOrNull {
+            it.id.equals("${AgentToolGroups.MCP_GROUP_PREFIX}$serverPart", ignoreCase = true)
+        }?.toolNames?.sorted().orEmpty()
+        return if (members.isEmpty()) {
+            "未知 MCP 工具：$tool；必须使用开组回执 tools 列表里的完整名（含末尾摘要，不要自行缩写），" +
+                "或开组后的下一轮按全名直接调用"
+        } else {
+            "未知 MCP 工具：$tool；该服务器可用工具的真名：" + members.joinToString("、") +
+                "。必须使用完整名（含末尾摘要，不要自行缩写），可经 $CALL 转发或开组后的下一轮按全名直接调用"
         }
     }
 
@@ -197,8 +362,16 @@ internal object AgentToolGroupCatalog {
     fun notAvailableMessage(
         toolName: String,
         view: AgentToolGroupView = AgentToolGroupView.static(),
+        openedGroups: Set<String> = emptySet(),
     ): Pair<String, String> {
         val group = view.groupOf(toolName)
+        if (group == null && toolName.startsWith("mcp_", ignoreCase = true)) {
+            return mcpTargetProblem(view.matchMcpName(toolName)) ?: ("UNKNOWN_TOOL" to unknownToolMessage(toolName, view))
+        }
+        if (group != null && group in openedGroups) {
+            return "TOOL_NOT_AVAILABLE" to
+                "组 $group 已打开，但 $toolName 尚未在该轮声明。若开组回执列出了该工具，当轮用 $CALL，或下一轮按完整名调用。"
+        }
         return if (group != null && group != AgentToolGroups.BASIC) {
             "TOOL_GROUP_NOT_OPEN" to
                 "$toolName 属于延迟加载的组 $group，schema 未随本轮请求下发。" +
@@ -208,15 +381,40 @@ internal object AgentToolGroupCatalog {
         }
     }
 
-    /** `tools_use_group` 的回执。 */
-    fun openedReceipt(group: String, members: Set<String>): String = JSONObject()
-        .put("ok", true)
-        .put("group", group)
-        .put("tools", JSONArray(members.sorted()))
-        .put("usage", "本轮起可用 $CALL(tool, arguments) 调用以上工具；" +
-            "参数填该工具自己的 JSON 对象，不需要再包一层。")
-        .put("call_via", CALL)
-        .toString()
+    /**
+     * `tools_use_group` 的回执。
+     *
+     * [schemas] 是成员的参数 schema（工具名 → parameters），由 [AgentLoop] 从本轮搜索语料
+     * （[AgentToolSearch.Candidate]）取：本地延迟组开组当轮尚未转正、MCP 组的 schema 要下一轮
+     * 才并入目录，不在这里带上参数，模型当轮经 `tool_call` 转发时只能盲猜参数，必然
+     * INVALID_TOOL_ARGUMENTS（P0-4 的成因）。
+     *
+     * 文案按实际行为分档（对齐 expressive 的 callsViaToolCall 语义）：解包点对已开组当轮即
+     * 放行转发，转正发生在下一轮的目录重建——两件事都说清，不再只教「下一轮」。
+     */
+    fun openedReceipt(group: String, members: Set<String>, schemas: Map<String, JSONObject> = emptyMap()): String {
+        val mcp = group.startsWith(AgentToolGroups.MCP_GROUP_PREFIX)
+        val docs = JSONArray()
+        members.sorted().forEach { name ->
+            schemas[name]?.let { docs.put(JSONObject().put("name", name).put("parameters", it)) }
+        }
+        val usage = if (mcp) {
+            "以上 MCP 工具所属组已打开：本轮即可经 $CALL(tool=\"全名\", arguments=\"{参数 JSON}\") 调用，" +
+                "参数见 tool_docs；工具名以本回执 tools 列表为准（含末尾摘要，不要自行缩写）。" +
+                "下一轮起按全名转正下发，直接按工具名调用即可（无需 $CALL 转发）。"
+        } else {
+            "以上本地工具所属组已打开：本轮即可经 $CALL(tool=\"工具名\", arguments=\"{参数 JSON}\") 调用，" +
+                "参数见 tool_docs；下一轮起已作为普通函数直接下发，直接按工具名调用即可（不要再经 $CALL 转发）。"
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("group", group)
+            .put("tools", JSONArray(members.sorted()))
+            .put("tool_docs", docs)
+            .put("usage", usage)
+            .put("call_via", CALL)
+            .toString()
+    }
 
     fun rejection(code: String, message: String): String = JSONObject()
         .put("ok", false)
@@ -229,15 +427,13 @@ internal object AgentToolGroupCatalog {
  * 一次 run 的开组状态。
  *
  * 同轮工具调用是并行的（[AgentLoop] 会把 `subagent` 之外的工具逐个同步执行，但不同批次可能并发），
- * 所以开组判定必须原子：上限检查与插入合成一个循环 CAS，不能先 `size` 再 `add`。
+ * 所以开组判定必须原子：[opened] 用并发安全集合，`add` 的原子性即幂等语义。
  */
 internal class AgentToolGroupSession(
     /** 本 run 冻结的分组视图（含 MCP 动态组）；构造后只读，不跨 run 共享。 */
     val view: AgentToolGroupView = AgentToolGroupView.static(),
-    private val maxOpens: Int = MAX_OPENS_PER_RUN,
 ) {
     private val opened = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val opens = AtomicInteger(0)
 
     fun openedGroups(): Set<String> = opened
 
@@ -266,29 +462,10 @@ internal class AgentToolGroupSession(
             )
         }
         if (!opened.add(groupId)) return null
-        var granted = false
-        while (true) {
-            val current = opens.get()
-            if (current >= maxOpens) break
-            if (opens.compareAndSet(current, current + 1)) {
-                granted = true
-                break
-            }
-        }
-        if (!granted) {
-            opened.remove(groupId)
-            return AgentToolGroupCatalog.rejection(
-                "TOOL_GROUP_OPEN_LIMIT",
-                "一次任务最多打开 $maxOpens 个工具组，已开：" +
-                    opened.sorted().joinToString("、") +
-                    "；继续用 $AgentToolGroupCatalog.CALL 调用已开组的工具，或直接调用常驻工具",
-            )
-        }
+        // 不设 run 级开组上限（对齐 expressive，P0-1）：写死上限会在第 4 组起直接拒绝且 run 内
+        // 不可恢复，9 个静态组 + mcp:* 动态组的长任务必然撞墙。开多少组由模型按需决定，
+        // 准入仍由组开关/专家白名单/逐工具开关把关；schema 成本由「未开组不下发」自控。
         return null
-    }
-
-    companion object {
-        const val MAX_OPENS_PER_RUN = 3
     }
 }
 

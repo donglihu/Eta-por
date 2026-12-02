@@ -12,35 +12,45 @@ import org.json.JSONObject
  * 注入门。AI 侧每次注入前问一句，用户接管期间一律拒绝。
  *
  * 接线点：`VirtualScreenSession.execute()` 里 `action in setOf("tap","swipe","touch","long_press")`
- * 且调用方是模型（`manual == false`）时 `require(AgentInjectionGate.isOpen())`，
+ * 且调用方是模型（`manual == false`）时 `require(AgentInjectionGate.isOpen(runId))`，
  * 被拦时返回 `USER_TAKEOVER`，让模型知道「人接手了，先等」。
  */
 internal object AgentInjectionGate {
-    private val forcedClosed = AtomicBoolean(false)
+    /**
+     * 正在被人工接管的 run 集合。
+     *
+     * 早前这里是单个 `forcedClosed: AtomicBoolean` + 全局 `currentMode()` 判定，
+     * 于是「用户接管 A 屏」会把进程里**所有**会话的 AI 注入一起拒掉
+     * （`USER_TAKEOVER`），并发的 B 屏任务被误伤。
+     * 现在按 run 定向：只有被接管的那一个 run 封门。
+     */
+    private val closedRuns = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    fun close() {
-        forcedClosed.set(true)
+    fun close(runId: String) {
+        if (runId.isNotBlank()) closedRuns.add(runId)
     }
 
-    fun open() {
-        forcedClosed.set(false)
+    fun open(runId: String) {
+        if (runId.isNotBlank()) closedRuns.remove(runId)
+    }
+
+    /** 清空全部门：会话关闭时兜底，避免陈旧 run 永久封门。 */
+    fun clear() {
+        closedRuns.clear()
     }
 
     /**
-     * 门是否放行。
+     * 这个 run 的门是否放行。
      *
-     * 判定以状态机为准，而不是一个粘滞布尔：只有「用户正在接管 / 交还收尾 / 等待确认」
-     * 这三种态才真的封门。任务挂起、空闲、结束都不封 ——
-     * 否则一次误报（比如流体云卡片被系统回收）会把注入面永久焊死，
-     * 连界面工具自己都点不动（2026102703 实测踩到）。
+     * 只认「这个 run 自己有没有被接管」，不再看全局 mode —— 全局判定正是
+     * 误伤其它会话的根因。任务挂起、空闲、结束都不封。
+     *
+     * runId 为空表示调用方无法归属到具体 run：放行。宁可少封一次，
+     * 也不要把整条注入面焊死（2026102703 实测踩到过焊死）。
      */
-    fun isOpen(): Boolean {
-        val mode = AgentLiveCoordinator.currentMode() ?: return true
-        val needsBlock = mode == AgentControlMode.USER_TAKEOVER ||
-            mode == AgentControlMode.HANDING_BACK ||
-            mode == AgentControlMode.AWAITING_CONFIRM
-        if (!needsBlock) return true
-        return !forcedClosed.get()
+    fun isOpen(runId: String?): Boolean {
+        if (runId.isNullOrBlank()) return true
+        return runId !in closedRuns
     }
 }
 

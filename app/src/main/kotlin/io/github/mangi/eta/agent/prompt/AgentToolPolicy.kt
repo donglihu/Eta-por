@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.prompt
 
+import io.github.mangi.eta.agent.expert.ExpertOrchestrationTools
 import io.github.mangi.eta.config.Prefs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,20 +37,8 @@ internal data class AgentToolPolicy(
      * 真正的边界仍然在执行侧：[io.github.mangi.eta.agent.tool.AgentLocalTools] 的
      * 审批闸门与子代理自身的工具白名单照常生效，这里只是不让编排工具在目录层消失。
      */
-    private val ALWAYS_ALLOWED: Set<String> = setOf(
-        io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog.TOOL_NAME,
-        io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog.PROFILE_TOOL_NAME,
-        // 专家管理同样属于编排类：只读写应用内 Prefs（ExpertStore），不碰设备、不改文件，
-        // 白名单模式下若被滤掉，就会出现「提示词教模型用 expert_manage，请求里却没有」的错位，
-        // 用户说「帮我建个 XX 专家」时模型一调就是 TOOL_NOT_AVAILABLE（2026-11-20 实测）。
-        io.github.mangi.eta.agent.model.AgentExpertToolCatalog.TOOL_NAME,
-        // ask_user 是模型唯一能主动追问用户并拿到选项答案的入口，属于编排/交互类：
-        // 不改设备、不改文件、只暂停本轮等用户选择（风险决策由系统审批卡拦截）。
-        // 白名单模式下若被滤掉，模型遇到需要用户拍板的场景就只剩编答案一条路。
-        // 与 expert_manage 同样的错位问题：设置页白名单列表里根本没有它可勾选，
-        // 必须放入无条件放行集合，避免「提示词教模型问，请求里却没有 ask_user」。
-        "ask_user",
-    )
+    // 编排/交互类工具的唯一豁免集合；成员与理由见 ExpertOrchestrationTools（同源单测锁定）。
+    internal val ALWAYS_ALLOWED: Set<String> = ExpertOrchestrationTools.ALWAYS_ALLOWED
 
     fun filterTools(tools: JSONArray): JSONArray {
         if (mode == ToolPolicyMode.ALLOW_ALL) return tools

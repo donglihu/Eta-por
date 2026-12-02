@@ -33,6 +33,7 @@ import io.github.mangi.eta.agent.skill.PublicGitHubSkillSource
 import io.github.mangi.eta.agent.tool.AgentLocalTools
 import io.github.mangi.eta.agent.tool.AgentToolRequirements
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
+import io.github.mangi.eta.agent.tool.AgentToolGuard
 import io.github.mangi.eta.agent.tool.PendingSkillConflictCapabilityParser
 import io.github.mangi.eta.agent.tool.ToolExecutionDecision
 import io.github.mangi.eta.agent.tool.ToolReviewArbiter
@@ -465,6 +466,9 @@ internal class AgentRuntimeRunExecutor(
                 if (characterMemoryTools != null && memoryEnabled) CharacterMemoryTools.appendSchemas(tools)
             }
             val runToolExecutor = AgentModelClient.ToolExecutor { call ->
+                // Runtime 包装的三个前置分支（subagent / history / character_memory）不经过 routingExecutor，
+                // 分发前统一过一次逐工具开关守卫；拒绝码与文案复用 AgentToolGuard 单一定义。
+                AgentToolGuard.rejectionOrNull(call.name)?.let { return@ToolExecutor it }
                 if (call.name in AgentSubagentToolCatalog.names) {
                     if (!subagentAllowed()) {
                         AgentModelClient.ToolResult(
@@ -524,6 +528,11 @@ internal class AgentRuntimeRunExecutor(
                 // 快照超限时被丢掉的那部分工具没进任何目录：把说明并进组索引讲一次，
                 // 否则模型会把「单 run 上限」误当成「该 server 只有这么多工具」。
                 mcpTruncationNotice = mcpSnapshot.truncationNotice(),
+                // P0-5：组摘要用 run 冻结快照的 server 展示名 + 前 6 个工具名，
+                // 多 server 场景模型才能按摘要选对组；null 时模型侧退回占位文案。
+                mcpGroupSummaries = mcpSnapshot.serverGroupSummaries(),
+                mcpOriginalToolNames = mcpSnapshot.originalToolNames(),
+                mcpOmittedToolNames = mcpSnapshot.omittedToolNames,
                 onContextSnapshot = { snapshot ->
                     // 压缩会把历史里的记忆写入摘要掉，下一轮需要重新注入最新记忆。
                     ConversationMemoryPins.forget(conversationId)

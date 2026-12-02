@@ -72,15 +72,48 @@ internal object AgentToolDirectory {
     }
 
     /**
+     * MCP 动态组转正：已打开的 `mcp:<serverPart>` 组，把该 server 的真实工具 schema
+     * 并回目录，让模型按全名直调，不再依赖易错的 `tool_call` 双层 JSON
+     * （猜短名、漏 digest 后缀那类失败从根上消失）。仍属按需加载：没开的组照旧不下发。
+     *
+     * 逐工具开关与专家工具集在这里照常把关；工具白名单（[AgentToolPolicy]）不在目录侧拦——
+     * digest 全名不可能出现在用户勾选的清单里，放行语义移到执行侧「所属组已打开」。
+     */
+    fun appendOpenedMcpTools(
+        tools: JSONArray,
+        additionalTools: JSONArray,
+        openedGroups: Set<String>,
+        disabledTools: Set<String> = emptySet(),
+        activeExpert: io.github.mangi.eta.agent.expert.Expert? = null,
+    ): JSONArray {
+        if (openedGroups.none { it.startsWith(AgentToolGroups.MCP_GROUP_PREFIX) }) return tools
+        val merged = JSONArray()
+        for (index in 0 until tools.length()) {
+            tools.optJSONObject(index)?.let { merged.put(it) }
+        }
+        for (index in 0 until additionalTools.length()) {
+            val schema = additionalTools.optJSONObject(index) ?: continue
+            val name = schema.optJSONObject("function")?.optString("name").orEmpty()
+            if (!name.startsWith("mcp_")) continue
+            val serverPart = name.removePrefix("mcp_").substringBefore('_')
+            if ("${AgentToolGroups.MCP_GROUP_PREFIX}$serverPart" !in openedGroups) continue
+            if (!AgentToolAvailability.isToolEnabled(name, disabledTools)) continue
+            if (activeExpert?.toolAllowed(name) == false) continue
+            merged.put(schema)
+        }
+        return merged
+    }
+
+    /**
      * 把延迟组里的工具从目录摘下，并把两个入口补进目录。
      *
      * **必须在所有裁剪之后调用**（能力投影 → 逐工具开关 → 工具白名单 → 子代理/专家裁剪）：
      *
      * - 顺序反过来会让「本来就不可能出现的工具」也进 hold 清单，`tool_call` 转发过来
      *   才在参数校验阶段报「不在目录里」，错误码与真实原因（被关掉/不可用）对不上；
-     * - 两个入口按 [AgentToolGroupCatalog.entryToolNames] 无条件补回，因为它们是
-     *   机制自身的入口：被白名单/专家裁掉就等于「目录摘了但没法调用」+「只能直调，
-     *   而直调的名字又不在目录里」。安全性不靠这里兜：执行侧闸门看到的始终是解包后的真名。
+     * - 两个入口按 [AgentToolGroupCatalog.entryToolNames] 补回，但同样过逐工具开关
+     *   （[AgentToolAvailability.isToolEnabled]）：被用户关掉后不再声明，「关了就不出现」
+     *   的语义与其它工具一致。安全性不靠这里兜：执行侧闸门看到的始终是解包后的真名。
      *
      * 摘下的 schema 写进 [heldSchemas]：内层参数校验要用它，否则 `tool_call` 转发过来的
      * 真名会因为没有 schema 被判成「不在目录里」。
@@ -89,6 +122,8 @@ internal object AgentToolDirectory {
         tools: JSONArray,
         heldSchemas: MutableMap<String, JSONObject>,
         disabledTools: Set<String> = emptySet(),
+        /** 本 run 已打开的组：组内工具转正为原生下发，不再 hold。 */
+        openedGroups: Set<String> = emptySet(),
     ): JSONArray {
         val entryNames = AgentToolGroupCatalog.entryToolNames
         val kept = JSONArray()
@@ -98,10 +133,19 @@ internal object AgentToolDirectory {
             val name = function.optString("name")
             if (name.isBlank() || name in entryNames) continue
             val group = AgentToolGroups.groupOf(name)
-            // 常驻组、未分组工具、MCP 与宿主追加工具一律保留：它们要么每轮都要，
-            // 要么不在分组表里（第三方 schema 体积不可控，不参与 hold）。
+            // 常驻组、未分组工具、MCP 与宿主追加工具原则上保留，但先过逐工具开关：
+            // 被禁工具既不进目录也不写入 heldSchemas（remove 防上一轮残留）。
             if (group == null || group == AgentToolGroups.BASIC) {
-                kept.put(schema)
+                if (AgentToolAvailability.isToolEnabled(name, disabledTools)) kept.put(schema)
+                else heldSchemas.remove(name)
+                continue
+            }
+            // 组已打开 → 组内工具转正为原生函数直接下发：模型按真名直调，不再依赖易错的
+            // tool_call 双层 JSON（漏写 tool 字段那类失败从根上没有了）。仍属按需加载：
+            // 只有开过的组才转正，没开的组照旧 hold。
+            if (group in openedGroups) {
+                if (AgentToolAvailability.isToolEnabled(name, disabledTools)) kept.put(schema)
+                else heldSchemas.remove(name)
                 continue
             }
             heldSchemas[name] = function.optJSONObject("parameters") ?: JSONObject()
@@ -112,6 +156,7 @@ internal object AgentToolDirectory {
             kept,
             includeUseGroup = AgentToolAvailability.isToolEnabled(AgentToolGroupCatalog.USE_GROUP, disabledTools),
             includeCall = AgentToolAvailability.isToolEnabled(AgentToolGroupCatalog.CALL, disabledTools),
+            includeSearch = AgentToolAvailability.isToolEnabled(AgentToolGroupCatalog.SEARCH, disabledTools),
         )
         return kept
     }

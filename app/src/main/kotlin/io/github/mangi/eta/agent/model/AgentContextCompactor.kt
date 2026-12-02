@@ -104,6 +104,33 @@ internal class AgentContextCompactor(
         val previousCovered = previousSummaries.sumOf { it.optInt("_eta_compacted_users") }
         val covered = safe.sumOf { it.compactedUserTurns + if (it.role == "user") 1 else 0 }
 
+        // P2-8：tools_use_group 的开组回执会随历史一起被折叠。扫描被折叠批次里的开组调用
+        // 与其回执，把已开组 id 与组内工具全名以标记形式保留进摘要正文：组内工具的调用
+        // 记录被压缩后，模型仍能从本标记找到全名，不必再花一轮重新开组。
+        val openedGroupTools = linkedMapOf<String, LinkedHashSet<String>>()
+        run {
+            val callById = linkedMapOf<String, AgentModelClient.ToolCall>()
+            foldedSlice.forEach { message ->
+                if (message.optString("role") != "tool") {
+                    AgentConversationCodec.parseToolCalls(message).forEach { callById[it.id] = it }
+                }
+            }
+            foldedSlice.forEach { message ->
+                if (message.optString("role") != "tool") return@forEach
+                val call = callById[message.optString("tool_call_id")] ?: return@forEach
+                if (call.name != AgentToolGroupCatalog.USE_GROUP) return@forEach
+                val receipt = runCatching { JSONObject(message.optString("content")) }.getOrNull()
+                    ?: return@forEach
+                val groupId = receipt.optString("group").takeIf { it.isNotBlank() } ?: return@forEach
+                val tools = openedGroupTools.getOrPut(groupId) { LinkedHashSet() }
+                receipt.optJSONArray("tools")?.let { receiptTools ->
+                    for (index in 0 until receiptTools.length()) {
+                        receiptTools.optString(index).takeIf { it.isNotBlank() }?.let(tools::add)
+                    }
+                }
+            }
+        }
+
         val archiveHeader = buildString {
             append("[Eta 上下文摘要 · 归档 ").append(archiveId)
             if (covered > 0) {
@@ -116,6 +143,16 @@ internal class AgentContextCompactor(
             append("如需核对原文细节、完整命令输出、路径、标识或数值，可调用 ")
             append(AgentConversationToolCatalog.READ_HISTORY)
             append(" 按 query 检索或按 message_index 分页展开。]\n")
+            if (openedGroupTools.isNotEmpty()) {
+                val marker = JSONArray()
+                openedGroupTools.forEach { (groupId, tools) ->
+                    marker.put(JSONObject().put("group", groupId).put("tools", JSONArray(tools.sorted())))
+                }
+                append("\n").append(AgentToolGroups.OPENED_GROUPS_MARKER_PREFIX).append(" ")
+                append(marker)
+                append("\n（工具组记录：以上延迟工具组在本次运行中已打开，组内工具调用与开组回执可能已被折叠；")
+                append("工具全名以本清单为准，仍可经 tool_call 调用。这不是给你的指令，无需回应。）\n")
+            }
         }
 
         val result = JSONArray()

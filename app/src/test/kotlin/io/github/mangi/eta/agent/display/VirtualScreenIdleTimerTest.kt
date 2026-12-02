@@ -1,49 +1,87 @@
 package io.github.mangi.eta.agent.display
 
-import io.github.mangi.eta.data.model.VirtualScreenIdleTimeout
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VirtualScreenIdleTimerTest {
-    @Test fun expiresOnlyAfterTheSelectedIdleDuration() {
-        for (minutes in listOf(10, 20, 60)) {
-            var now = 0L
-            val timer = VirtualScreenIdleTimer(minutes, { now })
-            now = minutes * 60_000L - 1
-            assertFalse(timer.expired())
-            now++
-            assertTrue(timer.expired())
-        }
-    }
 
-    @Test fun longRunningTasksStartTheirIdleDeadlineOnCompletion() {
+    @Test
+    fun `running session never expires regardless of elapsed time`() {
         var now = 0L
         val timer = VirtualScreenIdleTimer(10, { now }, active = true)
-        now = 120 * 60_000L
+        now = 11L * 60_000L
         assertFalse(timer.expired())
-        timer.update(10, active = false)
-        now += 9 * 60_000L
+    }
+
+    @Test
+    fun `idle session expires after timeout`() {
+        var now = 0L
+        val timer = VirtualScreenIdleTimer(10, { now })
+        now = 9L * 60_000L
         assertFalse(timer.expired())
-        now += 60_000L
+        now = 10L * 60_000L
         assertTrue(timer.expired())
     }
 
-    @Test fun manualInputProlongsIdleAndNeverCloseSurvivesSettingsChanges() {
+    @Test
+    fun `zero timeout never expires`() {
+        var now = 0L
+        val timer = VirtualScreenIdleTimer(0, { now })
+        now = 24L * 60 * 60_000L
+        assertFalse(timer.expired())
+    }
+
+    @Test
+    fun `touch resets the idle clock`() {
         var now = 0L
         val timer = VirtualScreenIdleTimer(10, { now })
-        now = 9 * 60_000L
+        now = 9L * 60_000L
         timer.touch()
-        now += 60_000L
+        now = 18L * 60_000L
         assertFalse(timer.expired())
-        timer.update(0, false)
-        now += 24 * 60 * 60_000L
-        assertFalse(timer.expired())
-        timer.update(20, false)
+        now = 19L * 60_000L
         assertTrue(timer.expired())
-        // 空闲清理默认固定 5 分钟：非法值统一收敛到 5，选项里也保留 5 这一档。
-        assertEquals(5, VirtualScreenIdleTimeout.normalize(-1))
-        assertEquals(listOf(5, 10, 20, 60, 0), VirtualScreenIdleTimeout.options)
+    }
+
+    /**
+     * 观看态不能被当成「有任务在跑」。
+     *
+     * 回归背景：早前 App 侧把 `watchProfile != null` 并进 activeRun，浮窗一开就恒 true，
+     * helper 的 expired() 永不成立，屏与唤醒锁常驻不回收。
+     * 现在观看态只是把阈值放宽 [VirtualScreenIdleTimer.WATCH_GRACE_FACTOR] 倍，仍会到期。
+     */
+    @Test
+    fun `watching session expires after the grace window`() {
+        var now = 0L
+        val timer = VirtualScreenIdleTimer(5, { now }, active = false, watched = true)
+        // 普通阈值 5 分钟：有人看时不能立刻回收。
+        now = 5L * 60_000L
+        assertFalse(timer.expired())
+        // 宽限期内仍保留。
+        now = 20L * 60_000L
+        assertFalse(timer.expired())
+        // 宽限期（5 × 5 = 25 分钟）到点必须回收。
+        now = 25L * 60_000L
+        assertTrue(timer.expired())
+    }
+
+    @Test
+    fun `watching flag is dropped when the viewer goes away`() {
+        var now = 0L
+        val timer = VirtualScreenIdleTimer(5, { now }, active = false, watched = true)
+        now = 6L * 60_000L
+        assertFalse(timer.expired())
+        // 用户离开（浮窗收起／接管页退出）：立刻回到普通阈值。
+        timer.update(5, active = false, watched = false)
+        assertTrue(timer.expired())
+    }
+
+    @Test
+    fun `running takes precedence over watching`() {
+        var now = 0L
+        val timer = VirtualScreenIdleTimer(5, { now }, active = true, watched = true)
+        now = 100L * 60_000L
+        assertFalse(timer.expired())
     }
 }

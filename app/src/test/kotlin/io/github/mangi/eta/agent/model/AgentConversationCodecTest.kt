@@ -10,6 +10,39 @@ import org.junit.Test
 
 class AgentConversationCodecTest {
     @Test
+    fun forwardedArgumentDiagnosticsPreserveInputKindsWithoutLoggingValuesOrPersistingMetadata() {
+        val source = JSONObject().put("role", "assistant").put("content", JSONObject.NULL)
+        val nested = JSONObject("""{"function":{"name":"fixture-target","arguments":{"value":"fixture-private"}}}""")
+        val payloads = listOf(null, JSONObject.NULL, JSONArray().put("fixture-array"), "{}", nested)
+        val calls = JSONArray()
+        payloads.forEachIndexed { index, payload ->
+            val function = JSONObject().put("name", AgentToolGroupCatalog.CALL)
+            if (payload != null) function.put("arguments", payload)
+            calls.put(JSONObject().put("id", "fixture-$index").put("function", function))
+        }
+        source.put("tool_calls", calls)
+        val parsed = AgentConversationCodec.parseToolCalls(source)
+        assertEquals(listOf("missing", "null", "array", "string", "object"), parsed.map { it.forwardedInputKind })
+        assertEquals(List(4) { "{}" }, parsed.take(4).map { it.argumentsJson })
+        val shape = AgentToolGroupCatalog.forwardArgumentShape(parsed.last())
+        assertEquals(
+            "input=object envelope=object tool=missing tool_name=missing function=object name=missing arguments=missing " +
+                "function_name=string function_arguments=object",
+            shape,
+        )
+        assertFalse(shape.contains("fixture-"))
+        val history = AgentConversationCodec.assistantHistoryMessage(source, parsed)
+        val durable = AgentConversationCodec.durableMessage(history)
+        val replay = AgentConversationCodec.toJsonObject(durable)
+        assertFalse(replay.toString().contains("forwardedInputKind"))
+        assertFalse(replay.toString().contains("function_arguments"))
+        val reparsed = AgentConversationCodec.parseToolCalls(replay)
+        assertEquals(parsed.map { it.id }, reparsed.map { it.id })
+        assertEquals(parsed.map { it.argumentsJson }, reparsed.map { it.argumentsJson })
+        assertEquals(List(5) { "string" }, reparsed.map { it.forwardedInputKind })
+    }
+
+    @Test
     fun toolRoundTripPreservesReasoningContentForCompatibleProviders() {
         val assistant = JSONObject()
             .put("role", "assistant")

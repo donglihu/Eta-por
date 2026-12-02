@@ -209,6 +209,16 @@ internal object VirtualScreenFloatWindow {
     /** 长边最多占屏幕对应边长的比例；留出余量，保证横屏后单指拖拽仍有可移动空间。 */
     private val MAX_LONG_SCREEN_RATIO = 0.85f
 
+    /**
+     * 贴边收纳条尺寸（dp）：8dp 太窄点不中；24dp 也只勉强够点。
+     * 取 32dp 宽（Android 最小触控目标 48dp 的纵向条里，32dp 宽已是「贴着边缘也好点中」的折中）+ 72dp 高。
+     */
+    private val SINK_THIN_DP = 32f
+    private val SINK_TALL_DP = 72f
+
+    /** 收纳态图标透明度：保留可辨认度，又不抢画面。 */
+    private val SINK_ICON_ALPHA = 0.75f
+
     /** 真实帧比例；>0 时优先用它锁定内容区比例，保证投影铺满、无黑边。 */
     private var frameAspect = 0f
 
@@ -233,9 +243,15 @@ internal object VirtualScreenFloatWindow {
     private val pendingTakeover = Runnable {
         if (collapsed || takeoverFull) return@Runnable
         if (VirtualScreenSession.state.value.display == null) return@Runnable
-        // 只有在没有任务跑的时候才接管——有任务时单击仍用于展开/收起工具栏。
-        if (VirtualScreenSession.state.value.activeRunId != null) return@Runnable
-        VscrDiag.line("浮窗单击接管（无任务在跑）")
+        /*
+         * 有任务在跑时也要能进接管页。
+         *
+         * 早前这里 `if (activeRunId != null) return`：AI 一跑，单击就彻底失效，
+         * 而长按 550ms 又常被误判成拖动取消，结果「AI 操作过程中人工无法接管」。
+         * 接管页本身会 beginTakeover → 关注入门 + 暂停运行时，不会和 AI 抢手。
+         */
+        val running = VirtualScreenSession.state.value.activeRunId != null
+        VscrDiag.line("浮窗单击接管 运行中=" + running)
         enterTakeoverFullScreen()
     }
     private val doubleTapMaxDeltaDp = 20f
@@ -362,7 +378,8 @@ internal object VirtualScreenFloatWindow {
             val d = ctx.resources.displayMetrics.density
             val short = min(ctx.resources.displayMetrics.widthPixels, ctx.resources.displayMetrics.heightPixels) / d
             val long = max(ctx.resources.displayMetrics.widthPixels, ctx.resources.displayMetrics.heightPixels) / d
-            curWidthDp = minWidthDp
+            // 与 show() 的默认档保持一致：重置后是「常规大小」160dp，不是最小档 72dp。
+            curWidthDp = NORMAL_INNER_DP.roundToInt()
             curHeightDp = (curWidthDp * (long / short)).roundToInt()
             windowAlpha = 0.85f
             savedFloatWinX = 16; savedFloatWinY = 120
@@ -391,9 +408,16 @@ internal object VirtualScreenFloatWindow {
 
         val short = min(ctx.resources.displayMetrics.widthPixels, ctx.resources.displayMetrics.heightPixels) / d
         val long = max(ctx.resources.displayMetrics.widthPixels, ctx.resources.displayMetrics.heightPixels) / d
-        // 每次出现都从最小档开始：贴边展开、直接弹出都一致；之后的大小由双指决定。
-        val defaultW = minWidthDp
-        curWidthDp = defaultW; curHeightDp = (defaultW * (long / short)).roundToInt()
+        /*
+         * 每次出现从「常规大小」开始，不再从最小档 72dp 起步。
+         *
+         * 72dp 是「气泡/极简」档：看不清内容，也不适合当默认尺寸。
+         * 首帧到达前用户看到的就是一条窄缝，
+         * 首帧到达后 onFrameSize 又会按它重算一次，于是「灵屏只有胶囊没有屏幕」。
+         * 用户想缩到最小档，双击切档即可。
+         */
+        val defaultW = NORMAL_INNER_DP
+        curWidthDp = defaultW.roundToInt(); curHeightDp = (defaultW * (long / short)).roundToInt()
         innerShortDp = 0f
         alignToContent()
         normalizeSize()
@@ -566,7 +590,7 @@ internal object VirtualScreenFloatWindow {
                         }
                     }
                 }
-                if (!collapsed && !VirtualScreenFrameGate.paused && view?.direct != true) {
+                if (!collapsed && view?.direct != true) {
                     val frame = readFrame(current)
                     if (frame != null) {
                         if (info?.sessionId == current.sessionId) {
@@ -718,6 +742,7 @@ internal object VirtualScreenFloatWindow {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val pt = view.toDisplay(ev.x, ev.y) ?: return false
+                preemptForUser()
                 lastTouchX = pt.x.toFloat()
                 lastTouchY = pt.y.toFloat()
                 touchStreamActive = true
@@ -752,6 +777,8 @@ internal object VirtualScreenFloatWindow {
                 miniDownRawX = ev.rawX; miniDownRawY = ev.rawY
                 miniDownWinX = p.x; miniDownWinY = p.y
                 miniMoved = false
+                // 手指落到画面上 = 用户要自己操作：先关 AI 注入门并暂停运行时，再照常走手势。
+                preemptForUser()
                 rootView?.postDelayed(longPress, 550)
             }
 
@@ -793,13 +820,6 @@ internal object VirtualScreenFloatWindow {
             }
         }
         return true
-    }
-
-    private fun isMinimalSize(): Boolean {
-        val aspect = contentAspect()
-        val inner = (if (aspect >= 1f) curHeightDp else curWidthDp) - BORDER_DP * 2f
-        // 留 6dp 容差：捏合回最小档时取整误差不会把窗口误判成“常规大小”而放行触控。
-        return inner <= minWidthDp + 6f
     }
 
     /** 最小档手势：单指拖动整窗，原地松手就放大；贴到边缘才吸附/折叠。 */
@@ -1359,12 +1379,20 @@ internal object VirtualScreenFloatWindow {
         }
     }
 
-    /** 顶栏 ×：结束这次灵屏会话并收起浮窗。 */
+    /**
+     * 顶栏 ×：结束这块灵屏并收起浮窗。
+     *
+     * 早前拿不到 owner 就 `revokePermission()`：状态镜像恰好被清空时（关闭竞态），
+     * 关一块屏会连别会话的屏一起关掉。现在拿不到 owner 就只收起浮窗，不动别人的屏。
+     */
     private fun closeVirtualScreen() {
         val owner = VirtualScreenSession.state.value.display?.owner
         runCatching {
-            if (owner.isNullOrBlank()) VirtualScreenSession.revokePermission()
-            else VirtualScreenSession.closeOwner(owner)
+            if (owner.isNullOrBlank()) {
+                VscrDiag.line("浮窗关闭：无 owner，仅收起不销毁")
+            } else {
+                VirtualScreenSession.closeOwner(owner)
+            }
         }
         takeoverFull = false
         rootView?.alpha = if (takeoverFull || surfaceView?.direct == true) 1f else windowAlpha
@@ -1456,8 +1484,9 @@ internal object VirtualScreenFloatWindow {
     private fun handleEffect(effect: DashboardEffect) {
         val ctx = context ?: return
         when (effect) {
-            DashboardEffect.CloseInjectionGate -> AgentInjectionGate.close()
-            DashboardEffect.OpenInjectionGate -> AgentInjectionGate.open()
+            // 按 run 定向封门/开门：接管 A 屏不能把并发的 B 屏一起封死。
+            DashboardEffect.CloseInjectionGate -> withRunId { runId -> AgentInjectionGate.close(runId) }
+            DashboardEffect.OpenInjectionGate -> withRunId { runId -> AgentInjectionGate.open(runId) }
             DashboardEffect.CancelInflightTouch -> cancelTouchStream()
             // 按会话下发：并发时只动自己这一条，别把别人的 run 一起暂停/停掉。
             DashboardEffect.PauseRuntime -> withRunId { runId ->
@@ -1513,12 +1542,20 @@ internal object VirtualScreenFloatWindow {
         sendTouch("cancel", lastTouchX, lastTouchY)
     }
 
-    /** 用户一碰画面就抢占控制权：先关 AI 的门，再让这一下照常直通。 */
+    /**
+     * 用户一碰画面就抢占控制权：关 AI 注入门 + 暂停运行时，再让这一下照常生效。
+     *
+     * 早前本方法**没有任何调用点**（`grep preemptForUser` 只有定义），
+     * 于是用户按下画面时 `AgentInjectionGate` 不会关、运行时不暂停，
+     * AI 的手势和用户的手指同时往灵屏里灌，用户看到的是「点了没反应」。
+     * 现在由 [onObserveTouch] / [onTakeoverTouch] 的 ACTION_DOWN 触发。
+     */
     private fun preemptForUser() {
         val store = controlStore ?: return
-        if (store.state.value.mode == AgentControlMode.AI_RUNNING) {
-            store.dispatch(DashboardEvent.UserPressedContent)
-        }
+        val mode = store.state.value.mode
+        if (mode != AgentControlMode.AI_RUNNING) return
+        VscrDiag.line("用户按下画面，抢占控制权 mode=" + mode)
+        store.dispatch(DashboardEvent.UserPressedContent)
     }
 
     /** 会话状态 → 仪表盘状态：只在阶段切换时发事件，别每帧都改。 */
@@ -1545,22 +1582,6 @@ internal object VirtualScreenFloatWindow {
         if (vs.taskPhase == VirtualScreenTaskPhase.RUNNING && !step.isNullOrBlank() && step != current.step) {
             store.dispatch(DashboardEvent.StepChanged(step, vs.operations.size, 0))
         }
-    }
-
-    /** 回到“常规大小”（内容短边 160dp）：放大后单指触控才恢复直通。 */
-    private fun restoreNormalSize() {
-        if (collapsed) return
-        val aspect = contentAspect()
-        if (aspect > 0f) {
-            setFromInnerShort(NORMAL_INNER_DP, aspect)
-        } else {
-            val ratio = if (curWidthDp > 0) curHeightDp.toFloat() / curWidthDp else 1f
-            curWidthDp = NORMAL_INNER_DP.roundToInt()
-            curHeightDp = (curWidthDp * ratio).roundToInt().coerceAtLeast(curWidthDp)
-        }
-        applySize()
-        clampToScreen()
-        VscrDiag.line("常规大小 外框=" + curWidthDp + "x" + curHeightDp + "dp")
     }
 
     /**
@@ -1663,7 +1684,7 @@ internal object VirtualScreenFloatWindow {
         triggerBar?.visibility = View.GONE
         setDotsHatVisible(true)
         VscrDiag.line("气泡展开 " + curWidthDp + "x" + curHeightDp + "dp")
-        resetToMinimumSize()
+        resetToNormalSize()
         p.width = expandedWidthPx()
         p.height = expandedHeightPx()
         p.x = preCollapseX.coerceIn(0, (screenW() - p.width).coerceAtLeast(0))
@@ -1685,8 +1706,15 @@ internal object VirtualScreenFloatWindow {
         val p = lp ?: return
         if (!collapsed) return
         val d = context?.resources?.displayMetrics?.density ?: 1f
-        val thin = (8f * d).roundToInt()
-        val tall = (36f * d).roundToInt()
+        /*
+         * 收纳条必须留够可点面积。
+         *
+         * 早前 8dp 宽 + triggerBar.alpha=0f：屏幕上只剩一条几乎看不见的渐变细线，
+         * 点又点不中，用户描述就是「只剩胶囊、屏幕没了」。
+         * 现在至少 SINK_THIN_DP 宽、SINK_TALL_DP 高，并保留图标。
+         */
+        val thin = (SINK_THIN_DP * d).roundToInt()
+        val tall = (SINK_TALL_DP * d).roundToInt()
         sinked = true
         p.width = thin
         p.height = tall
@@ -1704,9 +1732,15 @@ internal object VirtualScreenFloatWindow {
         }
         rootView?.invalidateOutline()
         runCatching { wm?.updateViewLayout(rootView, p) }
-        // 只露圆弧：图标先藏起来，避免 12dp 宽里糊成一团。
-        triggerBar?.alpha = 0f
-        VscrDiag.line("贴边收纳 thin=" + thin)
+        // 图标容器必须跟着窗口一起缩：trigger 固定 35dp，24dp 宽的收纳条会把图标裁掉 11dp。
+        (triggerBar?.layoutParams as? FrameLayout.LayoutParams)?.let { tlp ->
+            tlp.width = thin
+            tlp.height = tall
+            runCatching { triggerBar?.layoutParams = tlp }
+        }
+        // 图标保持可见（半透明），否则收纳条就是一条摸不到的细线。
+        triggerBar?.alpha = SINK_ICON_ALPHA
+        VscrDiag.line("贴边收纳 thin=" + thin + " tall=" + tall)
     }
 
     /**
@@ -1753,6 +1787,12 @@ internal object VirtualScreenFloatWindow {
         borderDrawable?.let { it.cornerRadius = cornerRadiusPx(p.width, p.height) }
         rootView?.invalidateOutline()
         runCatching { wm?.updateViewLayout(rootView, p) }
+        // 收纳时把 trigger 拉成 thin×tall，回气泡必须还原成 35dp 圆形，否则图标仍被拉伸。
+        (triggerBar?.layoutParams as? FrameLayout.LayoutParams)?.let { tlp ->
+            tlp.width = bubble
+            tlp.height = bubble
+            runCatching { triggerBar?.layoutParams = tlp }
+        }
         triggerBar?.alpha = 1f
         rootView?.background = borderDrawable
         rootView?.removeCallbacks(sinkRunnable)
@@ -1769,8 +1809,24 @@ internal object VirtualScreenFloatWindow {
         VscrDiag.line("帧尺寸 " + width + "x" + height + " 帧比例=" + String.format("%.4f", aspect))
         rootView?.post {
             if (collapsed) return@post
-            val innerShort = if (innerShortDp > 0f) innerShortDp
-            else (if (aspect >= 1f) curHeightDp else curWidthDp) - BORDER_DP * 2f
+            /*
+             * 用「当前窗口实际短边」算内容短边，而不是 curWidthDp/curHeightDp。
+             *
+             * 真机踩到：首帧到达时 curWidthDp 还等于 minWidthDp(72dp)，于是
+             * setFromInnerShort(72f, 0.4489f) 把窗口锁成 72×160dp = 216×480px，
+             * 用户看到的就是「只有一条胶囊，没有屏幕」（vscr.log 11:50:10.668→.682）。
+             * 现在优先用真实窗口尺寸；拿不到再退回常规档，绝不用最小档。
+             */
+            val innerShort = if (innerShortDp > 0f) {
+                innerShortDp
+            } else {
+                val density = context?.resources?.displayMetrics?.density ?: 1f
+                val current = lp
+                val measured = if (current != null && current.width > 0 && current.height > 0) {
+                    minOf(current.width, current.height) / density
+                } else 0f
+                if (measured > 0f) measured else NORMAL_INNER_DP
+            }
             setFromInnerShort(innerShort, aspect)
             applySize()
             clampToScreen()
@@ -1787,16 +1843,22 @@ internal object VirtualScreenFloatWindow {
         return if (aspect.isFinite() && aspect > 0f) aspect else 0f
     }
 
-    /** 回到最小档：贴边展开、重新出现都用它，横竖屏都按内容比例等比。 */
-    private fun resetToMinimumSize() {
+    /**
+     * 回到「常规大小」（内容短边 [NORMAL_INNER_DP] = 160dp），横竖屏都按内容比例等比。
+     *
+     * 贴边展开、重新出现都走它。早前这里回 [minWidthDp]（72dp）：展开后窗口只有一条窄缝，
+     * 用户点开气泡还是「只有一条」，以为屏没起来。名字与行为必须一致，故本轮把
+     * 原「回到最小档」的名字更正为「回到常规档」。
+     */
+    private fun resetToNormalSize() {
         val aspect = contentAspect()
         if (aspect > 0f) {
-            setFromInnerShort(minWidthDp.toFloat(), aspect)
+            setFromInnerShort(NORMAL_INNER_DP, aspect)
             return
         }
         val ratio = if (curWidthDp > 0) curHeightDp.toFloat() / curWidthDp else 1f
-        curWidthDp = minWidthDp
-        curHeightDp = (minWidthDp * ratio).roundToInt().coerceAtLeast(minWidthDp)
+        curWidthDp = NORMAL_INNER_DP.roundToInt()
+        curHeightDp = (NORMAL_INNER_DP * ratio).roundToInt().coerceAtLeast(NORMAL_INNER_DP.roundToInt())
     }
 
     /**

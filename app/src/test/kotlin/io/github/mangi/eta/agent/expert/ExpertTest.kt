@@ -23,6 +23,25 @@ class ExpertTest {
     }
 
     @Test
+    fun `orchestration tools bypass restricted whitelist unless explicitly disallowed`() {
+        val restricted = Expert(
+            name = "reviewer",
+            tools = listOf("read_file", "grep_files"),
+        )
+        // 提示词直接点名的编排/交互类工具不受专家白名单限制（与 AgentToolPolicy.ALWAYS_ALLOWED 同源）
+        assertTrue(restricted.toolAllowed("ask_user"))
+        assertTrue(restricted.toolAllowed("subagent"))
+        assertTrue(restricted.toolAllowed("subagent_profile"))
+        assertTrue(restricted.toolAllowed("expert_manage"))
+        // 普通工具仍按白名单口径
+        assertTrue(restricted.toolAllowed("read_file"))
+        assertFalse(restricted.toolAllowed("terminal"))
+        // 黑名单优先于编排豁免
+        val banning = Expert(name = "quiet", tools = listOf("*"), disallowedTools = listOf("ask_user"))
+        assertFalse(banning.toolAllowed("ask_user"))
+    }
+
+    @Test
     fun `json round trip preserves all fields`() {
         val expert = Expert(
             name = "reviewer",

@@ -123,6 +123,7 @@ internal fun AgentModelPickerButton(
     val currentModel = selected?.displayName ?: stringResource(R.string.model_not_selected)
     val switchModelDescription = stringResource(R.string.model_switch_current, currentModel)
     Box(modifier = modifier) {
+        val metrics = LocalChatInputActionMetrics.current
         IconButton(
             onClick = {
                 if (state.modelCount <= ModelPopupLimit) {
@@ -133,8 +134,8 @@ internal fun AgentModelPickerButton(
                 }
             },
             enabled = enabled,
-            minWidth = ChatInputActionSize,
-            minHeight = ChatInputActionSize,
+            minWidth = metrics.touchSize,
+            minHeight = metrics.touchSize,
             modifier = Modifier.semantics {
                 contentDescription = switchModelDescription
             },
@@ -142,7 +143,7 @@ internal fun AgentModelPickerButton(
             ModelBrandMark(
                 modelId = selected?.modelId,
                 sourceType = selected?.providerSourceType,
-                size = ChatInputActionIconSize,
+                size = metrics.iconSize,
             )
         }
 

@@ -168,6 +168,7 @@ internal object AgentConversationCodec {
                 val rawCall = rawCalls.optJSONObject(index) ?: JSONObject()
                 val function = rawCall.optJSONObject("function")
                 val arguments = function?.opt("arguments")
+                val name = function?.optString("name")?.trim().orEmpty().ifBlank { "unknown_tool" }
                 val candidateId = rawCall.optString("id").ifBlank { "tool_call_$index" }
                 val stableId = if (usedIds.add(candidateId)) {
                     candidateId
@@ -179,11 +180,16 @@ internal object AgentConversationCodec {
                 add(
                     AgentModelClient.ToolCall(
                         id = stableId,
-                        name = function?.optString("name")?.trim().orEmpty().ifBlank { "unknown_tool" },
+                        name = name,
                         argumentsJson = when (arguments) {
                             is JSONObject -> arguments.toString()
                             is String -> arguments.ifBlank { "{}" }
                             else -> "{}"
+                        },
+                        forwardedInputKind = if (name == AgentToolGroupCatalog.CALL) {
+                            AgentToolGroupCatalog.argumentKind(arguments)
+                        } else {
+                            null
                         },
                     )
                 )

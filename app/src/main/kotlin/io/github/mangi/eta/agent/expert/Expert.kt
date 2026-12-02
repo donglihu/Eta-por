@@ -118,6 +118,10 @@ data class Expert(
     fun toolAllowed(toolName: String): Boolean {
         if (toolName.isBlank()) return false
         if (toolName in disallowedTools) return false
+        // 编排/交互类工具与 AgentToolPolicy.ALWAYS_ALLOWED 同源：提示词直接点名它们，
+        // 专家白名单若不含就会出现「提示词教模型用、请求里却没有」的错位。
+        // 黑名单优先（上面已判），白名单不含也放行。
+        if (toolName in ORCHESTRATION_TOOLS) return true
         if (!restrictsTools) return true
         return toolName in tools
     }
@@ -140,6 +144,14 @@ data class Expert(
     }
 
     companion object {
+        /**
+         * 编排/交互类工具豁免：唯一事实源是 [ExpertOrchestrationTools.ALWAYS_ALLOWED]，
+         * 与 [io.github.mangi.eta.agent.prompt.AgentToolPolicy] 共用同一集合。
+         * 提示词直接点名这些工具，专家白名单若不含它们，
+         * 就会出现「提示词教模型用、请求里却没有」的错位。黑名单（disallowedTools）仍优先。
+         */
+        internal val ORCHESTRATION_TOOLS = ExpertOrchestrationTools.ALWAYS_ALLOWED
+
         /**
          * 专家提示词长度上限，唯一事实源。
          *

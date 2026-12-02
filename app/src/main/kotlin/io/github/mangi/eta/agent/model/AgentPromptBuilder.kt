@@ -113,7 +113,7 @@ internal object AgentPromptBuilder {
             )
             custom?.let { value -> customInstructionsMessage(value) }?.let(messages::put)
             var chatOrdered = messages
-            expert?.takeIf { it.isActivePrompt() }?.let { active -> chatOrdered = insertSystemFirst(chatOrdered, expertBody(active, skillContext)) }
+            expert?.takeIf { it.isActivePrompt() }?.let { active -> chatOrdered = insertSystemFirst(chatOrdered, expertBody(active, skillContext, skillToolsAvailable = false)) } // CHAT 档无工具目录，skills_read 必然不可用
             if (jailbreak.active) chatOrdered = insertSystemFirst(chatOrdered, jailbreakBody(jailbreak))
             return chatOrdered
         }
@@ -308,7 +308,7 @@ internal object AgentPromptBuilder {
         // 有些服务商只保留首条 system，放末尾等于没注入——这正是「开关开着却不生效」的来源之一。
         // 破甲段要求比 Plan 更靠前（顺序 [破甲, Plan, 身份…]），因此这里必须逐段前置。
         var ordered = messages
-        expert?.takeIf { it.isActivePrompt() }?.let { active -> ordered = insertSystemFirst(ordered, expertBody(active, skillContext)) }
+        expert?.takeIf { it.isActivePrompt() }?.let { active -> ordered = insertSystemFirst(ordered, expertBody(active, skillContext, skillToolsAvailable)) }
         if (planMode) ordered = insertSystemFirst(ordered, PLAN_MODE_INSTRUCTION)
         if (jailbreak.active) ordered = insertSystemFirst(ordered, jailbreakBody(jailbreak))
         return ordered
@@ -335,22 +335,26 @@ internal object AgentPromptBuilder {
     }
 
     /** 专家段正文：整段包在 `<expert>` 里，紧跟破甲/计划段之后，只影响主代理；绑定技能名一并列出。 */
-    private fun expertBody(expert: Expert, skillContext: SkillContext): String = buildString {
+    private fun expertBody(expert: Expert, skillContext: SkillContext, skillToolsAvailable: Boolean): String = buildString {
         append("<expert name=\"").append(expert.name).append("\" category=\"").append(expert.category.key).append("\">\n")
         if (expert.description.isNotBlank()) {
             append("说明：").append(expert.description).append("\n")
         }
         append(expert.prompt)
-        append("\n</expert>")
         val boundSkillNames = expert.skills.mapNotNull { skillId ->
             skillContext.installedSkills.firstOrNull { it.id == skillId }?.name ?: skillId
         }
         if (boundSkillNames.isNotEmpty()) {
             append("\n该专家绑定的技能：").append(boundSkillNames.joinToString("、"))
-            append("。正文随技能索引可读，按需调用 skills_read 加载。")
+            if (skillToolsAvailable) {
+                append("。正文随技能索引可读，按需调用 skills_read 加载。")
+            } else {
+                append("。技能正文需在工具能力页开启 skills_read 后可读。")
+            }
         }
         append("\n用户已召唤专家「").append(expert.title)
         append("」：本会话以该专家的身份、背景与方法论作答；工具、设备、屏幕与证据规则仍然有效，按其执行。")
+        append("\n</expert>")
     }
 
     /** 只有启用且正文非空的专家才注入。 */

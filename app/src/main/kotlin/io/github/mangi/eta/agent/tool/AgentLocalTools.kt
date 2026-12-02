@@ -1428,7 +1428,7 @@ internal class AgentLocalTools(
             "dismiss" -> {
                 ExpertStore.dismiss()
                 JSONObject().put("ok", true)
-                    .put("message", "已取消召唤专家，本会话恢复为普通身份。")
+                    .put("message", "已取消召唤专家；从下一轮起恢复普通身份（当前 run 余下轮次仍按召唤时冻结的专家执行）。")
                     .toString()
             }
             else -> errorResult(
@@ -1649,8 +1649,10 @@ internal class AgentLocalTools(
             ?: return errorResult("SKILLS_UNAVAILABLE", "技能服务未初始化")
         val reader = skillResourceReader
             ?: return errorResult("SKILLS_UNAVAILABLE", "Skill 资源读取器未初始化")
-        val skillId = args.getString("skillId").trim()
-        val relativePath = args.getString("relativePath").trim()
+        val skillId = args.optString("skillId").trim()
+        if (skillId.isBlank()) return errorResult("MISSING_PARAM", "缺少必填字段 skillId")
+        val relativePath = args.optString("relativePath").trim()
+        if (relativePath.isBlank()) return errorResult("MISSING_PARAM", "缺少必填字段 relativePath")
         val maxChars = args.optInt("maxChars", 16_000).coerceIn(512, 64_000)
         val entry = indexService.findInstalledSkill(skillId)
             ?: return errorResult("NOT_FOUND", "未找到已启用 Skill：$skillId")
@@ -1727,15 +1729,20 @@ internal class AgentLocalTools(
 
     private fun skillsInstallFromGitHub(args: JSONObject): String {
         val replaceExisting = args.optBoolean("replaceExisting", false)
+        val repoInput = args.optString("repository").trim()
+        if (repoInput.isBlank()) return errorResult("MISSING_PARAM", "缺少必填字段 repository")
+        val pathsArray = args.optJSONArray("paths")
+        if (pathsArray == null || pathsArray.length() == 0) {
+            return errorResult("MISSING_PARAM", "paths 必须为非空数组")
+        }
         return skillSourceResult {
             val requestedRepository = GitHubSkillRepositoryParser.resolve(
-                repository = args.getString("repository"),
+                repository = repoInput,
                 explicitRef = args.optString("ref").takeIf { args.has("ref") },
                 explicitPath = null,
             )
-            val pathsJson = args.getJSONArray("paths")
-            val selectedPaths = (0 until pathsJson.length()).map { index ->
-                GitHubSkillRepositoryParser.normalizeRelativePath(pathsJson.getString(index))
+            val selectedPaths = (0 until pathsArray.length()).map { index ->
+                GitHubSkillRepositoryParser.normalizeRelativePath(pathsArray.getString(index))
             }
             if (replaceExisting && selectedPaths.size != 1) {
                 return@skillSourceResult errorResult(

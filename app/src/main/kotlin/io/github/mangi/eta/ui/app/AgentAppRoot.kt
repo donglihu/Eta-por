@@ -121,7 +121,6 @@ import io.github.mangi.eta.ui.screens.terminal.WorkspaceBrowserSheet
 import io.github.mangi.eta.ui.screens.terminal.WorkspaceScreen
 import io.github.mangi.eta.ui.screens.tools.AgentToolsScreen
 import io.github.mangi.eta.ui.screens.tools.WebToolsSettingsScreen
-import io.github.mangi.eta.ui.voice.SpeechOssScreen
 import io.github.mangi.eta.ui.voice.SpeechRecognitionScreen
 import io.github.mangi.eta.ui.voice.SpeechSettingsScreen
 import io.github.mangi.eta.ui.voice.SpeechSynthesisScreen
@@ -269,7 +268,7 @@ fun AgentAppRoot(
                     title = server.name,
                     subtitle = context.getString(
                         R.string.tool_access_tool_count,
-                        server.enabledToolNames.size,
+                        server.activeTools.size,
                         server.tools.size,
                     ),
                     enabled = server.enabled,
@@ -1200,16 +1199,10 @@ fun AgentAppRoot(
                 )
             }
             entry<AppRoute.SpeechRecognition>(swipeDismiss = swipeDismiss) {
-                SpeechRecognitionScreen(
-                    onBack = ::popRoute,
-                    onOpenOss = { pushRoute(AppRoute.SpeechOss) },
-                )
+                SpeechRecognitionScreen(onBack = ::popRoute)
             }
             entry<AppRoute.SpeechSynthesis>(swipeDismiss = swipeDismiss) {
                 SpeechSynthesisScreen(onBack = ::popRoute)
-            }
-            entry<AppRoute.SpeechOss>(swipeDismiss = swipeDismiss) {
-                SpeechOssScreen(onBack = ::popRoute)
             }
             entry<AppRoute.AppearanceSettings>(swipeDismiss = swipeDismiss) {
                 AppearanceSettingsScreen(onBack = ::popRoute)

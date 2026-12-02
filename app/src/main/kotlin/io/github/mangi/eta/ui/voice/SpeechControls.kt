@@ -72,8 +72,7 @@ import io.github.mangi.eta.ui.model.AgentMessageUi
 import io.github.mangi.eta.ui.model.SystemNoticeCode
 import io.github.mangi.eta.ui.model.SystemNoticeMessageUi
 import io.github.mangi.eta.ui.components.AnswerActionSize
-import io.github.mangi.eta.ui.components.ChatInputActionIconSize
-import io.github.mangi.eta.ui.components.ChatInputActionSize
+import io.github.mangi.eta.ui.components.LocalChatInputActionMetrics
 import io.github.mangi.eta.ui.components.EtaTextButton
 import io.github.mangi.eta.ui.components.StatusError
 import kotlin.math.sqrt
@@ -151,11 +150,12 @@ internal fun SpeechDictationButton(
 ) {
     val state by controller.state.collectAsState()
     val request = rememberSpeechPermission { if (enabled) controller.start() }
+    val metrics = LocalChatInputActionMetrics.current
     IconButton(
         onClick = { if (state.active) controller.finish() else request() },
         enabled = enabled && state.phase != EtaSpeechPhase.RECOGNIZING,
-        minWidth = ChatInputActionSize,
-        minHeight = ChatInputActionSize,
+        minWidth = metrics.touchSize,
+        minHeight = metrics.touchSize,
         modifier = modifier,
     ) {
         Icon(
@@ -163,7 +163,7 @@ internal fun SpeechDictationButton(
             contentDescription = stringResource(
                 if (state.active) R.string.speech_dictation_finish else R.string.speech_dictation,
             ),
-            modifier = Modifier.size(ChatInputActionIconSize),
+            modifier = Modifier.size(metrics.iconSize),
             tint = if (state.active) {
                 MiuixTheme.colorScheme.primary
             } else {

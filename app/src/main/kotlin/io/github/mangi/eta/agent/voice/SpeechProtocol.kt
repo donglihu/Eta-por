@@ -38,54 +38,20 @@ internal fun validateSpeechSettings(settings: SpeechSettings, secrets: SpeechCre
         when (settings.tts) {
             TtsProvider.NONE -> throw SpeechFailure(SpeechErrorCode.CONFIGURATION, "请先在设置中配置语音播报")
             TtsProvider.SYSTEM -> Unit
-            TtsProvider.QWEN -> {
-                required(secrets.qwenTts, "千问播报 API Key")
-                required(settings.qwenVoice, "音色")
-                speechBaseUrl(settings.qwenTts.endpoint())
-            }
-            TtsProvider.DOUBAO -> {
-                required(secrets.doubaoTts, "豆包播报凭据")
-                required(settings.doubaoVoice, "音色")
-                speechBaseUrl(settings.doubaoTts.baseUrl)
-                if (settings.doubaoTts.legacyAuth) required(settings.doubaoTts.appId, "豆包 App ID")
-            }
-            TtsProvider.GEMINI -> {
-                required(secrets.geminiTts, "Gemini 播报 API Key")
-                required(settings.geminiTts.voice, "音色")
-                speechBaseUrl(settings.geminiTts.baseUrl)
-                if (settings.geminiTts.style.length > 500) {
+            TtsProvider.MIMO -> {
+                required(secrets.mimoTts, "MiMo 播报 API Key")
+                required(settings.mimoTts.voice, "音色")
+                speechBaseUrl(settings.mimoTts.baseUrl)
+                if (settings.mimoTts.style.length > 500) {
                     throw SpeechFailure(SpeechErrorCode.CONFIGURATION, "朗读风格请控制在 500 字以内")
-                }
-            }
-            TtsProvider.MINIMAX -> {
-                required(secrets.minimaxTts, "MiniMax 播报 API Key")
-                required(settings.minimaxTts.voice, "音色")
-                speechBaseUrl(settings.minimaxTts.baseUrl)
-                if (settings.minimaxTts.speed !in 0.5f..2f) {
-                    throw SpeechFailure(SpeechErrorCode.CONFIGURATION, "MiniMax 语速须在 0.5～2 倍之间")
                 }
             }
         }
     } else when (settings.asr) {
         AsrProvider.SYSTEM -> Unit
-        AsrProvider.DOUBAO -> {
-            required(secrets.doubaoAsr, "豆包识别凭据")
-            speechBaseUrl(settings.doubaoAsr.baseUrl)
-            if (settings.doubaoAsr.legacyAuth) required(settings.doubaoAsr.appId, "豆包 App ID")
-        }
-        else -> {
-            required(secrets.qwenAsr, "千问识别 API Key")
-            speechBaseUrl(settings.qwenAsr.endpoint())
-            if (settings.asr == AsrProvider.QWEN_FILE) {
-                required(settings.oss.bucket, "OSS Bucket")
-                required(settings.oss.region, "OSS 地域")
-                required(secrets.ossAccessKeyId, "OSS AccessKey ID")
-                required(secrets.ossAccessKeySecret, "OSS AccessKey Secret")
-                speechBaseUrl(settings.oss.endpoint)
-                if (!Regex("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]").matches(settings.oss.bucket) ||
-                    settings.oss.prefix.split('/').any { it == ".." || it == "." }
-                ) throw SpeechFailure(SpeechErrorCode.CONFIGURATION, "请检查 OSS Bucket 和目录前缀")
-            }
+        AsrProvider.MIMO -> {
+            required(secrets.mimoAsr, "MiMo 识别 API Key")
+            speechBaseUrl(settings.mimoAsr.baseUrl)
         }
     }
 }

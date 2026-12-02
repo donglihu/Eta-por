@@ -90,11 +90,16 @@ internal class VirtualScreenUiTools(
             }
         }
     } catch (error: Exception) {
-        failure(
-            if (error is IllegalArgumentException || error is IllegalStateException) error.message
-                ?: "VIRTUAL_UI_FAILED" else "VIRTUAL_UI_FAILED",
-            "灵屏操作未完成；请重新观察，不会回退到主屏。"
+        val code = if (error is IllegalArgumentException || error is IllegalStateException) {
+            error.message ?: "VIRTUAL_UI_FAILED"
+        } else "VIRTUAL_UI_FAILED"
+        // 失败必须留痕：早前这里只返回失败码不写日志，vscr.log 里 VIRTUAL_UI_FAILED 零命中，
+        // 「点了没反应」完全无法归因。
+        VscrDiag.line(
+            "UI 工具失败 tool=" + name + " code=" + code +
+                " type=" + error.javaClass.simpleName + " owner=" + owner.take(8)
         )
+        failure(code, "灵屏操作未完成；请重新观察，不会回退到主屏。")
     }
 
     fun launchComponent(component: String, uri: String = ""): AgentModelClient.ToolResult =
@@ -629,8 +634,53 @@ internal class VirtualScreenUiTools(
         val needle = args.optString(if (name == "wait_for_package") "package_name" else "text")
         require(needle.isNotBlank()) { "INVALID_ARGUMENT" }
         val regex = if (args.optString("match") == "regex") Regex(needle) else null
+        /*
+         * 轮询前先过一次 withDisplay：确保会话就绪、拿到 display 快照。
+         *
+         * 循环里**不能**再重入 withDisplay —— 它内部 prepareForRun + probe 全程持 ownerLock，
+         * AI 等文本 60s 就等于把屏锁 60s，用户的点击全部 VIRTUAL_SCREEN_BUSY
+         * （与 P0-3 同一条链路）。
+         * 后续轮次改用 [VirtualScreenSession.probeForViewer]（150ms tryLock，拿不到就跳过本轮），
+         * 拿不到锁不再排队，也不会把整块屏锁住。
+         */
+        var pinnedInfo: VirtualDisplayInfo? = null
+        val pinnedResult = withDisplay { info ->
+            pinnedInfo = info
+            AgentModelClient.ToolResult(
+                JSONObject().put("ok", true)
+                    .put("display_id", info.displayId)
+                    .put("width", info.width).put("height", info.height)
+                    .put("focused", info.focusedPackage)
+                    .put("session", info.sessionId)
+                    .toString()
+            )
+        }
+        val pinnedJson = JSONObject(pinnedResult.content)
+        if (!pinnedJson.optBoolean("ok")) return pinnedResult
+        val pinned = pinnedInfo ?: return failure("NO_VIRTUAL_SCREEN", "灵屏会话已失效")
+        var rounds = 0
         do {
-            val result = withDisplay { info ->
+            rounds++
+            val result = if (rounds == 1) {
+                // 第一轮沿用 withDisplay 的完整语义（含 probe），保持与原行为一致。
+                waitOnceWithDisplay(name, args, needle, regex)
+            } else {
+                waitOnceLight(name, args, needle, regex, pinned)
+            }
+            val json = JSONObject(result.content)
+            if (!json.optBoolean("ok") || json.optBoolean("matched")) return result
+            waitCancellable(WAIT_POLL_INTERVAL_MS)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        return failure("TIMEOUT", "等待灵屏目标超时")
+    }
+
+    /** 第一轮：完整语义（会 probe 前台包），与改动前行为一致。 */
+    private fun waitOnceWithDisplay(
+        name: String,
+        args: JSONObject,
+        needle: String,
+        regex: Regex?,
+    ): AgentModelClient.ToolResult = withDisplay { info ->
                 val service = AgentAccessibilityService.current()
                 val matched = if (name == "wait_for_package") {
                     val probe = VirtualScreenSession.execute(
@@ -655,26 +705,100 @@ internal class VirtualScreenUiTools(
                                 true
                             )
                         ) listOf(node.desc) else emptyList()).any {
-                            when (args.optString("match", "contains")) {
-                                "exact" -> it == needle
-                                "prefix" -> it.startsWith(needle)
-                                "regex" -> regex!!.containsMatchIn(it)
-                                "contains" -> it.contains(needle)
-                                else -> error("INVALID_MATCH_MODE")
-                            }
+                            matchesNeedle(it, needle, args.optString("match", "contains"), regex)
                         }
                     }
                 }
                 AgentModelClient.ToolResult(
                     JSONObject().put("ok", true).put("matched", matched).toString()
                 )
-            }
-            val json = JSONObject(result.content)
-            if (!json.optBoolean("ok") || json.optBoolean("matched")) return result
-            waitCancellable(200)
-        } while (SystemClock.elapsedRealtime() < deadline)
-        return failure("TIMEOUT", "等待灵屏目标超时")
     }
+
+    /**
+     * 后续轮询：不重入 withDisplay，不排队等屏锁。
+     *
+     * probe 走 [VirtualScreenSession.probeForViewer]（150ms tryLock，拿不到回 VIRTUAL_SCREEN_BUSY），
+     * 拿不到就跳过本轮、等下一次轮询，绝不阻塞人工输入。
+     * 节点轮用第一轮 pin 下来的完整 [VirtualDisplayInfo]（含真实 width/height/focusedPackage/
+     * manualInputGeneration），每轮若能读到更新的快照就换用它，不再构造 width=0 的残缺对象 ——
+     * 残缺 scope 会让 [uiTreeAvailability] 的证据被误清空，出现「明明没节点却说可用」的误报。
+     */
+    private fun waitOnceLight(
+        name: String,
+        args: JSONObject,
+        needle: String,
+        regex: Regex?,
+        pinned: VirtualDisplayInfo,
+    ): AgentModelClient.ToolResult {
+        if (isCancelled()) return failure("DISPLAY_CANCELLED", "任务已取消")
+        if (name == "wait_for_package") {
+            val probe = VirtualScreenSession.probeForViewer(context, owner)
+            val json = JSONObject(probe.content)
+            if (!json.optBoolean("ok")) {
+                // 拿不到屏锁（AI 正在用这块屏）不算等待失败：跳过本轮，下一轮再来。
+                if (json.optString("code") == "VIRTUAL_SCREEN_BUSY") {
+                    return AgentModelClient.ToolResult(
+                        JSONObject().put("ok", true).put("matched", false)
+                            .put("skipped", "VIRTUAL_SCREEN_BUSY").toString()
+                    )
+                }
+                return probe
+            }
+            val matched = json.optString("packageName") == needle
+            return AgentModelClient.ToolResult(
+                JSONObject().put("ok", true).put("matched", matched).toString()
+            )
+        }
+        val service = AgentAccessibilityService.current()
+            ?: return failure("ACCESSIBILITY_UNAVAILABLE", "节点读取不可用")
+        /*
+         * 节点轮必须自己再轻 probe 一次拿前台包。
+         *
+         * displayForOwner 只是 viewer 快照的镜像，focusedPackage 仅在 execute 的 `probe` 分支
+         * 被回写（VirtualScreenSession.kt 的 `"probe" -> result.optString("packageName")`），
+         * observe 等动作一律保留旧值。等待期间用户切了 App，这里就会拿**进等待前**的旧包名
+         * 去过滤节点快照的 packageName —— 恒不相等 → candidate 恒 null → matched 恒 false，
+         * 一直等到 TIMEOUT。所以每轮自己 probe（150ms tryLock，不阻塞人工输入）。
+         *
+         * probe 拿不到屏锁（VIRTUAL_SCREEN_BUSY / 无会话）或探到空包名（该 display 上暂无
+         * 顶层任务，helper 回的是空串）时退回 pin 的旧值：空包名会让下面的 `it.packageName == focused`
+         * 恒 false，等于把「探到了但没任务」误判成「跨 App 等待」。
+         */
+        val probed = VirtualScreenSession.probeForViewer(context, owner)
+        val probeJson = JSONObject(probed.content)
+        val focused = resolveWaitFocusedPackage(
+            probeOk = probeJson.optBoolean("ok"),
+            probedPackage = probeJson.optString("packageName"),
+            pinnedPackage = pinned.focusedPackage,
+        )
+        // 优先用当前真实快照；读不到（屏已回收或换了会话）才退回第一轮 pin 的那份。
+        val live = VirtualScreenSession.displayForOwner(owner)
+            ?.takeIf { it.sessionId == pinned.sessionId && it.displayId == pinned.displayId }
+        val info = (live ?: pinned).copy(focusedPackage = focused)
+        val candidate = service.captureNodeSnapshot(120, info.displayId)?.takeIf {
+            it.displayId == info.displayId && it.packageName == focused
+        }
+        uiTreeAvailability.record(info, candidate?.windowId, candidate?.nodes?.isNotEmpty() == true)
+        require(!uiTreeAvailability.unavailableFor(info)) { "VIRTUAL_UI_TREE_UNAVAILABLE" }
+        val matched = candidate?.nodes.orEmpty().any { node ->
+            val values = listOf(node.text) +
+                if (args.optBoolean("include_desc", true)) listOf(node.desc) else emptyList()
+            values.any { matchesNeedle(it, needle, args.optString("match", "contains"), regex) }
+        }
+        return AgentModelClient.ToolResult(
+            JSONObject().put("ok", true).put("matched", matched).toString()
+        )
+    }
+
+    /** 文本匹配：regex 模式缺 pattern 属于调用方错误，用 requireNotNull 带明确信息抛出，不用 !! 掩盖。 */
+    private fun matchesNeedle(value: String, needle: String, mode: String, regex: Regex?): Boolean =
+        when (mode) {
+            "exact" -> value == needle
+            "prefix" -> value.startsWith(needle)
+            "regex" -> requireNotNull(regex) { "match=regex 缺少 pattern" }.containsMatchIn(value)
+            "contains" -> value.contains(needle)
+            else -> error("INVALID_MATCH_MODE")
+        }
 
     private fun waitCancellable(duration: Int) {
         var remaining = duration
@@ -727,6 +851,9 @@ internal class VirtualScreenUiTools(
     }
 
     companion object {
+        /** wait_for_text / wait_for_package 的轮询间隔：原来 200ms 太密，退到 500ms。 */
+        private const val WAIT_POLL_INTERVAL_MS = 500
+
         private val AFTER_ACTION_TOOLS = setOf("tap", "tap_area", "tap_element", "long_press", "long_press_element",
             "swipe", "scroll", "scroll_element", "type_text", "input_text", "replace_text", "clear_text", "paste_text", "press_key")
 
@@ -756,3 +883,14 @@ internal class VirtualScreenUiTools(
             .put("code", code).put("message", message).toString(), sensitive = true
     )
 }
+
+/**
+ * 等待工具本轮该用哪个前台包名做节点过滤。
+ *
+ * 取 probe 的新值，probe 失败（拿不到屏锁／无会话）或探到空串时退回 pin 的旧值：
+ * - 空串会让 `snapshot.packageName == focused` 恒 false，把「探到了但该 display 上暂无顶层任务」
+ *   误判成「跨 App 等待」，一直等到 TIMEOUT；
+ * - 退回旧值至少保持改动前的过滤语义，本轮按旧口径判一次，下一轮再来。
+ */
+internal fun resolveWaitFocusedPackage(probeOk: Boolean, probedPackage: String, pinnedPackage: String): String =
+    if (probeOk && probedPackage.isNotBlank()) probedPackage else pinnedPackage

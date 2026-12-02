@@ -178,11 +178,69 @@ internal object AgentToolGroups {
         }
         append(
             "需要某组时先调用 ${AgentToolGroupCatalog.USE_GROUP}(group, reason) 打开整组；" +
-                "打开后本轮即可用 ${AgentToolGroupCatalog.CALL}(tool, arguments) 调用组内工具。" +
-                "常驻组（$BASIC）的工具直接调用，不要经 ${AgentToolGroupCatalog.CALL} 转发。" +
-                "一次 run 最多打开 ${AgentToolGroupSession.MAX_OPENS_PER_RUN} 个组，只开当前任务真正要用的组。",
+                "当轮即可经 ${AgentToolGroupCatalog.CALL}(tool, arguments) 调用已开组工具，" +
+                "下一轮起组内工具（含 MCP 组）按全名转正下发，直接按工具名调用即可，不要再经 ${AgentToolGroupCatalog.CALL} 转发。" +
+                "只需要一两个工具时也可以用 ${AgentToolGroupCatalog.SEARCH}(query) 按关键词搜索：命中即解锁所属组，回执列出命中工具与参数。" +
+                "MCP 工具名以开组回执 tools 列表为准（含末尾摘要）。" +
+                "常驻组（$BASIC）的工具直接调用。只开当前任务真正要用的组。",
         )
     }
+
+    /** 会话首个 run 最多预开多少个组：再多就抵掉了「按需加载」省下的 schema。 */
+    const val MAX_PREDICTED_GROUPS = 3
+
+    /**
+     * 首轮预开组的本地关键词预测（P2-6，移植自 expressive 的 predictFromText）。
+     *
+     * 只在会话首个 run 使用（调用方以历史为空判定）：把「几乎肯定要用」的组提前并进
+     * run 级开组状态，模型就不必在 run 中途花一轮开组。命中不明确时宁可不预开——
+     * 多开一组要付它的 schema，误判比漏判更贵。[allowed] 由调用方按视图裁决
+     * （组存在且非常驻即放行；组开关/专家白名单在目录与执行侧另有把关）。
+     */
+    fun predictFromText(text: String, allowed: (String) -> Boolean): Set<String> {
+        if (text.isBlank()) return emptySet()
+        val normalized = text.lowercase()
+        val predicted = linkedSetOf<String>()
+        for (group in deferredGroups) {
+            if (predicted.size >= MAX_PREDICTED_GROUPS) break
+            if (!allowed(group.id)) continue
+            val keywords = PREFETCH_KEYWORDS[group.id] ?: continue
+            if (keywords.any { normalized.contains(it) }) predicted += group.id
+        }
+        return predicted
+    }
+
+    /** 预开关键词：组 id → 小写匹配片段。只放强信号，避免「打开」这类泛词误开整组。 */
+    private val PREFETCH_KEYWORDS: Map<String, List<String>> = mapOf(
+        "screen" to listOf(
+            "屏幕", "截图", "界面", "点击", "点一下", "滑动", "输入框", "灵屏", "剪贴板",
+            "screenshot", "tap ", "swipe", "observe_screen",
+        ),
+        "file" to listOf(
+            "文件", "目录", "读一下", "编辑", "写文件", "glob", "grep", "read_file", "write_file", "read_image",
+        ),
+        "terminal" to listOf(
+            "终端", "命令", "shell", "编译", "git", "脚本", "apk", "安装包", "python", "node ", "logcat", "后台任务",
+        ),
+        "browser" to listOf(
+            "网页", "浏览器", "网站", "链接", "http://", "https://", "抓取", "browser", "url", "搜一下",
+        ),
+        "device" to listOf(
+            "闹钟", "计时器", "音量", "铃声", "勿扰", "静音", "亮度", "飞行模式", "手电", "热点",
+            "播放", "暂停", "卸载", "安装应用",
+        ),
+        "device_state" to listOf(
+            "电量", "存储空间", "剩余空间", "通知栏", "定位", "内存占用", "wi-fi", "wifi", "验证码",
+        ),
+        "calendar" to listOf("日程", "日历", "提醒", "会议", "约会", "行程", "calendar"),
+        "personal" to listOf(
+            "联系人", "短信", "通话记录", "相册", "照片", "账单", "待办", "录音", "便签", "订单", "机票", "酒店", "火车",
+        ),
+        "skill" to listOf("安装技能", "技能仓库", "github"),
+    )
+
+    /** 压缩边界标记前缀：压缩摘要用它保留已开组与全名清单（见 AgentContextCompactor）。 */
+    const val OPENED_GROUPS_MARKER_PREFIX = "[Eta opened tool groups v1]"
 
     /** 供单测断言「分组表恰好覆盖目录里的工具」。 */
     internal fun ungrouped(names: Set<String>): Set<String> =
@@ -199,6 +257,8 @@ internal object AgentToolGroups {
 internal class AgentToolGroupView private constructor(
     private val mcpGroups: Map<String, AgentToolGroups.Group>,
     private val truncationNotice: String?,
+    originalMcpNames: Map<String, String>,
+    omittedMcpNames: Map<String, String>,
 ) {
     /** 本次 run 的全部可选组：静态延迟组在前，MCP 动态组按注入顺序殿后。 */
     val deferredGroups: List<AgentToolGroups.Group> = AgentToolGroups.deferredGroups + mcpGroups.values
@@ -212,6 +272,67 @@ internal class AgentToolGroupView private constructor(
 
     fun members(id: String): Set<String>? = group(id)?.toolNames
 
+    internal sealed interface McpMatch {
+        data class Registered(val modelName: String) : McpMatch
+        data object OmittedByLimit : McpMatch
+        data object Ambiguous : McpMatch
+    }
+
+    private data class McpCandidate(
+        val modelName: String,
+        val registered: Boolean,
+        val serverPart: String,
+        val body: String,
+        val stem: String,
+        val rawName: String?,
+    )
+
+    private val mcpDigest = Regex("_[0-9a-f]{8}$", RegexOption.IGNORE_CASE)
+    private val nonAliasCharacter = Regex("[^A-Za-z0-9_-]")
+    private val mcpCandidates = buildList {
+        fun addName(modelName: String, rawName: String?, registered: Boolean) {
+            val qualified = modelName.split('_', limit = 3)
+            if (qualified.size != 3 || qualified[0] != "mcp") return
+            val body = qualified[2]
+            add(McpCandidate(modelName, registered, qualified[1], body, mcpDigest.replace(body, ""), rawName))
+        }
+        mcpGroups.values.forEach { group ->
+            group.toolNames.forEach { name -> addName(name, originalMcpNames[name], registered = true) }
+        }
+        omittedMcpNames.forEach { (name, raw) -> addName(name, raw, registered = false) }
+    }
+
+    /** 只比较快照里的名字；输入指定服务器时，绝不跨服务器回退。 */
+    fun matchMcpName(toolName: String): McpMatch? {
+        val name = toolName.trim()
+        if (name.isEmpty()) return null
+        val qualified = name.startsWith("mcp_", ignoreCase = true)
+        val parts = if (qualified) name.split('_', limit = 3) else emptyList()
+        if (qualified && (parts.size != 3 || parts[1].isEmpty() || parts[2].isEmpty())) return null
+        val scope = if (qualified) mcpCandidates.filter { it.serverPart.equals(parts[1], ignoreCase = true) } else mcpCandidates
+        val exact = scope.filter { it.modelName == name }
+        if (exact.isNotEmpty()) return exact.toMatch()
+        val folded = scope.filter { it.modelName.equals(name, ignoreCase = true) }
+        if (folded.isNotEmpty()) return folded.toMatch()
+
+        val body = if (qualified) parts[2] else name
+        // 请求若已带摘要但不匹配，可能指向被移除的旧工具；不可把它改投同名新工具。
+        if (qualified && mcpDigest.containsMatchIn(body)) return null
+        val normalized = body.replace(nonAliasCharacter, "_").trim('_')
+        return scope.filter {
+            it.rawName.equals(body, ignoreCase = true) ||
+                normalized.isNotEmpty() && it.stem.equals(normalized, ignoreCase = true) ||
+                !qualified && it.body.equals(body, ignoreCase = true)
+        }.toMatch()
+    }
+
+    private fun List<McpCandidate>.toMatch(): McpMatch? = when (size) {
+        0 -> null
+        1 -> single().let { if (it.registered) McpMatch.Registered(it.modelName) else McpMatch.OmittedByLimit }
+        // 超限项也参与歧义判定；不能把没装载的同名目标改投已装载的服务器。
+        else -> McpMatch.Ambiguous
+    }
+
     /** 组索引段：静态表口径 + 本 run 的 MCP 行；有截断时追加一行显式说明。 */
     fun indexMessage(): String = buildString {
         append(AgentToolGroups.indexMessage(deferredGroups))
@@ -220,18 +341,22 @@ internal class AgentToolGroupView private constructor(
 
     companion object {
         /** 纯静态视图（无 MCP 动态组）：OFF 档、既有测试与「目录里没有 mcp_ 工具」的 run。 */
-        fun static(): AgentToolGroupView = AgentToolGroupView(emptyMap(), null)
+        fun static(): AgentToolGroupView = AgentToolGroupView(emptyMap(), null, emptyMap(), emptyMap())
 
         /**
          * 从 run 冻结的 MCP 快照构造视图。
          * @param serverGroups `mcp:<serverPart8>` → 模型侧工具名集合（与 modelToolName 同源派生）。
          * @param summaries 组 id → 一行摘要（server 展示名 + 前 6 个工具）。
          * @param truncationNotice 超出单 run 上限的显式说明；null 表示无截断。
+         * @param originalMcpNames 已注册模型名到原始名，供超长或被清洗的显式别名反查。
+         * @param omittedMcpNames 超限名只参与分类和歧义判定，不进入工具组。
          */
         fun of(
             serverGroups: Map<String, Set<String>>,
             summaries: Map<String, String>,
             truncationNotice: String? = null,
+            originalMcpNames: Map<String, String> = emptyMap(),
+            omittedMcpNames: Map<String, String> = emptyMap(),
         ): AgentToolGroupView = AgentToolGroupView(
             mcpGroups = serverGroups.map { (id, names) ->
                 id to AgentToolGroups.Group(
@@ -241,6 +366,8 @@ internal class AgentToolGroupView private constructor(
                 )
             }.toMap(),
             truncationNotice = truncationNotice,
+            originalMcpNames = originalMcpNames,
+            omittedMcpNames = omittedMcpNames,
         )
     }
 }

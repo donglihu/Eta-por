@@ -22,23 +22,19 @@ internal fun SpeechVoiceSection(store: SpeechSettingsStore) {
     val settings = store.settings
     val voice = when (settings.tts) {
         TtsProvider.NONE, TtsProvider.SYSTEM -> return
-        TtsProvider.QWEN -> settings.qwenVoice
-        TtsProvider.DOUBAO -> settings.doubaoVoice
-        TtsProvider.GEMINI -> settings.geminiTts.voice
-        TtsProvider.MINIMAX -> settings.minimaxTts.voice
+        TtsProvider.MIMO -> settings.mimoTts.voice
     }
     val presets = SpeechVoicePresets.forProvider(settings.tts)
     val presetIndex = presets.indexOfFirst { it.id == voice }
     var editingCustom by rememberSaveable(settings.tts) { mutableStateOf(false) }
     val custom = editingCustom || presetIndex < 0
     val change: (String) -> Unit = {
-        store.edit(when (settings.tts) {
-            TtsProvider.NONE, TtsProvider.SYSTEM -> settings
-            TtsProvider.QWEN -> settings.copy(qwenVoice = it)
-            TtsProvider.DOUBAO -> settings.copy(doubaoVoice = it)
-            TtsProvider.GEMINI -> settings.copy(geminiTts = settings.geminiTts.copy(voice = it))
-            TtsProvider.MINIMAX -> settings.copy(minimaxTts = settings.minimaxTts.copy(voice = it))
-        })
+        store.edit(
+            when (settings.tts) {
+                TtsProvider.NONE, TtsProvider.SYSTEM -> settings
+                TtsProvider.MIMO -> settings.copy(mimoTts = settings.mimoTts.copy(voice = it))
+            },
+        )
     }
 
     Column {
@@ -47,8 +43,11 @@ internal fun SpeechVoiceSection(store: SpeechSettingsStore) {
             EtaDropdownPreference(
                 title = stringResource(R.string.speech_voice),
                 items = presets.map { preset ->
-                    DropdownItem(text = stringResource(preset.name), summary = stringResource(preset.summary))
-                } + DropdownItem(text = stringResource(R.string.speech_voice_custom)),
+                    DropdownItem(
+                        text = stringResource(preset.name),
+                        summary = preset.summary?.let { stringResource(it) },
+                    )
+                } + DropdownItem(text = stringResource(R.string.speech_voice_manual)),
                 selectedIndex = if (custom) presets.size else presetIndex,
                 useWindow = false,
                 onSelectedIndexChange = { index ->
@@ -71,13 +70,8 @@ internal fun SpeechVoiceSection(store: SpeechSettingsStore) {
             }
             SpeechDeliveryFields(store)
         }
-        val voiceNote = when (settings.tts) {
-            TtsProvider.QWEN -> R.string.speech_qwen_voice_note
-            TtsProvider.DOUBAO -> R.string.speech_doubao_voice_note
-            TtsProvider.GEMINI -> R.string.speech_gemini_voice_note
-            TtsProvider.MINIMAX -> R.string.speech_minimax_voice_note
-            TtsProvider.NONE, TtsProvider.SYSTEM -> null
+        if (settings.tts == TtsProvider.MIMO) {
+            SpeechNote(stringResource(R.string.speech_mimo_voice_note))
         }
-        if (voiceNote != null) SpeechNote(stringResource(voiceNote))
     }
 }

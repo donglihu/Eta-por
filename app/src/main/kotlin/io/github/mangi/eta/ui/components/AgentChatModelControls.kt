@@ -138,10 +138,11 @@ internal fun AgentContextUsageButton(
         focusable = true,
         modifier = modifier,
     ) {
+        val metrics = LocalChatInputActionMetrics.current
         IconButton(
             onClick = { scope.launch { tooltipState.show() } },
-            minWidth = ChatInputActionSize,
-            minHeight = ChatInputActionSize,
+            minWidth = metrics.touchSize,
+            minHeight = metrics.touchSize,
         ) {
             CircularProgressIndicator(
                 progress = progress ?: 0f,
@@ -151,7 +152,7 @@ internal fun AgentContextUsageButton(
                     backgroundColor = MiuixTheme.colorScheme.secondaryContainer,
                 ),
                 strokeWidth = 2.5.dp,
-                size = ChatInputActionIconSize,
+                size = metrics.iconSize,
                 modifier = Modifier.semantics {
                     contentDescription = usageDescription
                 },

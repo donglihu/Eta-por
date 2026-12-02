@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -110,16 +111,13 @@ internal class SpeechInputController(
                             Unit
                         }
                         try {
-                            if (config.asr == AsrProvider.QWEN_REALTIME || config.asr == AsrProvider.DOUBAO) {
-                                recognizeSpeechStream(config, secrets, audio.frames, begin,
-                                    onPreview = { preview -> update { it.copy(preview = preview) } },
-                                    onEndpoint = { audio.finish() }, endpointSilenceMs = endpointSilenceMs)
-                            } else {
-                                begin()
-                                val wav = withTimeout(65_000) { collectSpeechAudio(audio.frames) }
-                                recognizeSpeechFile(context, config, secrets, wav) { progress ->
-                                    update { it.copy(phase = EtaSpeechPhase.RECOGNIZING, progress = progress) }
-                                }
+                            begin()
+                            val wav = withTimeout(65_000) { collectSpeechAudio(audio.frames) }
+                            // 关闭录音通道可能同步唤醒收集器，旧会话不能在取消传播完成前启动请求。
+                            coroutineContext.ensureActive()
+                            if (generation != session) throw CancellationException("Speech session replaced")
+                            recognizeSpeechFile(context, config, secrets, wav) { progress ->
+                                update { it.copy(phase = EtaSpeechPhase.RECOGNIZING, progress = progress) }
                             }
                         } finally {
                             audio.cancel()

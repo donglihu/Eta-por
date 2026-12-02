@@ -8,6 +8,7 @@ import io.github.mangi.eta.data.model.McpToolDefinition
 import io.github.mangi.eta.data.repository.McpServerRepository
 import java.security.MessageDigest
 import io.github.mangi.eta.agent.tool.AgentToolGuard
+import io.github.mangi.eta.core.EtaTrace
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,10 +24,14 @@ internal class McpRunSnapshot(
     val tools: List<McpRunTool>,
     /** 超出 [MAX_RUN_TOOLS] 被截断的工具数，按 serverId 记录；空 map 表示无截断。 */
     val omittedToolsByServer: Map<String, Int> = emptyMap(),
+    /** 名称索引只用于识别超限目标与歧义；没有 schema、凭据或执行入口。 */
+    val omittedToolNames: Map<String, String> = emptyMap(),
 ) {
     private val byModelName = tools.associateBy(McpRunTool::modelName)
 
     fun resolve(modelName: String): McpRunTool? = byModelName[modelName]
+
+    fun originalToolNames(): Map<String, String> = tools.associate { it.modelName to it.definition.name }
 
     fun appendModelTools(destination: JSONArray, openedGroupIds: Set<String>? = null) {
         tools.forEach { tool ->
@@ -84,8 +89,7 @@ internal class McpRunSnapshot(
         val EMPTY = McpRunSnapshot(emptyList())
 
         suspend fun load(): McpRunSnapshot {
-            val projected = mutableListOf<McpRunTool>()
-            val omittedToolsByServer = linkedMapOf<String, Int>()
+            val servers = mutableListOf<Pair<McpServerSetting, String?>>()
             val now = System.currentTimeMillis()
             McpServerRepository.enabledServers().forEach { configured ->
                 val bearerToken = McpServerRepository.bearerToken(configured.id)
@@ -102,23 +106,39 @@ internal class McpRunSnapshot(
                 } else {
                     configured
                 }
+                servers += server to bearerToken
+            }
+            return project(servers)
+        }
+
+        /** 只从已选目录做投影：与发现/联网分开，便于锁定注册上限及执行边界。 */
+        fun project(servers: List<Pair<McpServerSetting, String?>>): McpRunSnapshot {
+            val projected = mutableListOf<McpRunTool>()
+            val omittedToolsByServer = linkedMapOf<String, Int>()
+            val omittedToolNames = linkedMapOf<String, String>()
+            servers.forEach { (server, bearerToken) ->
                 var omitted = 0
-                server.activeTools.forEach { tool ->
+                server.activeTools.forEach toolLoop@ { tool ->
+                    val modelName = modelToolName(server.id, tool.name)
                     // 超限不再静默丢弃：计数并记进 snapshot，让组摘要/回执显式上报截断。
                     if (projected.size >= MAX_RUN_TOOLS) {
                         omitted += 1
-                        return@forEach
+                        omittedToolNames[modelName] = tool.name
+                        return@toolLoop
                     }
                     projected += McpRunTool(
-                        modelName = modelToolName(server.id, tool.name),
+                        modelName = modelName,
                         server = server,
                         definition = tool,
                         bearerToken = bearerToken,
                     )
                 }
-                if (omitted > 0) omittedToolsByServer[serverGroupPart(server.id)] = omitted
+                if (omitted > 0) {
+                    val serverPart = serverGroupPart(server.id)
+                    omittedToolsByServer[serverPart] = omittedToolsByServer.getOrDefault(serverPart, 0) + omitted
+                }
             }
-            return McpRunSnapshot(projected, omittedToolsByServer)
+            return McpRunSnapshot(projected, omittedToolsByServer, omittedToolNames)
         }
 
         /** 组 id 与截断统计共用的 serverPart：字母数字前 8 位，空则 server。与 modelToolName 同源。 */
@@ -172,8 +192,20 @@ internal class McpToolExecutor(
                 ).also { clients[tool.server.id] = it }
             }
             adaptResult(tool, client.callTool(tool.definition, arguments))
-        }.getOrElse {
-            failure("MCP_CALL_FAILED", "MCP 工具调用失败")
+        }.getOrElse { throwable ->
+            // 不能吞异常：底层 McpHttpStatusException/McpJsonRpcException 已带净化后的
+            // 状态码与原因，透传才能让模型与用户下一步有法可依（此前只报「调用失败」）。
+            val reason = throwable.message?.takeIf { it.isNotBlank() } ?: throwable.javaClass.simpleName
+            val unauthorized = (throwable as? McpHttpStatusException)?.code == 401
+            EtaTrace.log(
+                "perf.mcp.call.failed",
+                "server=${tool.server.name} tool=${toolCall.name} reason=${reason.take(200)}",
+            )
+            failure(
+                code = if (unauthorized) "MCP_AUTH_FAILED" else "MCP_CALL_FAILED",
+                message = "MCP 工具调用失败（${tool.server.name} / ${toolCall.name}）：$reason" +
+                    if (unauthorized) "；访问令牌可能已轮换，请在 MCP 设置里更新该服务器令牌或重新配对" else "",
+            )
         }
     }
 

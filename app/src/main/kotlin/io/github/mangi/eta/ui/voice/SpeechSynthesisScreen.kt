@@ -60,10 +60,10 @@ internal fun SpeechSynthesisScreen(onBack: () -> Unit) {
                 )
             }
         }
-        val cloudProvider = settings.tts != TtsProvider.NONE && settings.tts != TtsProvider.SYSTEM
+        val cloudProvider = settings.tts == TtsProvider.MIMO
         if (cloudProvider) {
             item(key = "connection") {
-                SpeechConnectionSection(store, synthesis = true)
+                MimoTtsConnectionSection(store)
             }
             item(key = "voice") {
                 SpeechVoiceSection(store)

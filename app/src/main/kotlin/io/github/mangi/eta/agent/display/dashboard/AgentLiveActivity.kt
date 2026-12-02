@@ -422,11 +422,46 @@ internal object AgentLiveCoordinator {
         runCatching { io.github.mangi.eta.agent.display.TakeoverActivity.launch(context) }
     }
 
-    /** 接管页进入：关 AI 注入门、暂停运行时。 */
-    fun beginTakeover(context: Context) {
+    /**
+     * 接管页进入：关 AI 注入门、暂停**本会话**的运行时。
+     *
+     * 早前这里发的是 [AgentRuntimeService.ACTION_PAUSE_RUNS]（不带 runId），
+     * 服务侧 `requestPause(null)` 会退回「全部非终态会话」，于是并发时
+     * 用户接管 A 屏，B 屏的任务也被一起暂停 —— 这是本方法必须带 runId 的原因。
+     *
+     * runId 取 [owner] 那块屏绑定的 run（[VirtualScreenSession.runIdForOwner]）；
+     * 拿不到 owner 或该屏无 run 时退回状态机里的 runId，再退回焦点屏，
+     * 三者都空则**不发暂停**（宁可不动，也不要误伤别的会话）。
+     */
+    fun beginTakeover(context: Context, owner: String = "") {
         val current = store ?: return
         current.dispatch(DashboardEvent.TakeoverRequested)
-        sendRuntime(context, io.github.mangi.eta.agent.runtime.AgentRuntimeService.ACTION_PAUSE_RUNS)
+        val runId = resolveTakeoverRunId(owner)
+        if (runId.isBlank()) {
+            io.github.mangi.eta.core.AndroidAgentLogger.debug { "takeover pause skipped: no run bound to owner" }
+            return
+        }
+        sendRuntime(context, io.github.mangi.eta.agent.runtime.AgentRuntimeService.ACTION_PAUSE_RUN, runId)
+    }
+
+    /**
+     * 接管暂停的作用域：只认「这块屏自己的 run」。
+     *
+     * 顺序：屏绑定 run → 状态机 runId → 焦点屏 run。
+     * 前两者任一命中就停手，避免回落到焦点屏时暂停到别的会话。
+     */
+    internal fun resolveTakeoverRunId(owner: String): String {
+        if (owner.isNotBlank()) {
+            val bound = runCatching {
+                io.github.mangi.eta.agent.display.VirtualScreenSession.runIdForOwner(owner)
+            }.getOrNull()
+            if (!bound.isNullOrBlank()) return bound
+        }
+        val fromState = store?.state?.value?.runId.orEmpty()
+        if (fromState.isNotBlank()) return fromState
+        return runCatching {
+            io.github.mangi.eta.agent.display.VirtualScreenSession.focusedRunId()
+        }.getOrNull().orEmpty()
     }
 
     /**

@@ -63,6 +63,23 @@ internal object VirtualScreenSession {
     /** 纯读状态的短等上限：主线程最多被拖这么久，远低于输入分发 5s 的 ANR 线。 */
     private const val MAIN_READ_WAIT_MS = 120L
 
+    /**
+     * 人工输入等锁上限。
+     *
+     * 比 [MAIN_READ_WAIT_MS] 宽：人工输入跑在输入泵线程（不是主线程），可以多等一点；
+     * 但仍远小于 AI 工具持锁的 15s，超时交给输入泵重投而不是无限阻塞。
+     */
+    private const val VIEWER_INPUT_LOCK_WAIT_MS = 400L
+
+    /**
+     * 轮询侧 probe 等锁上限。
+     *
+     * 比人工输入更短：等待轮询每 [VirtualScreenUiTools] 的轮次间隔就会重来一次，
+     * 拿不到锁直接跳过本轮比排队更划算；这个值只用来兜住「AI 恰好正在收尾」的瞬间。
+     */
+    private const val PROBE_LOCK_WAIT_MS = 150L
+
+
     /** 等一条 `ETA_DISPLAY_RESULT:` 时最多容忍多少行（含 helper 夹带的诊断输出）。 */
     private const val MAX_RESPONSE_LINES = 64
 
@@ -307,7 +324,12 @@ internal object VirtualScreenSession {
             }
             viewer.update { it.copy(display = null, gesture = null, activeRunId = null) }
             VirtualScreenNotification.cancel(context, id)
+            // 会话结束顺手撤掉「回到灵屏」常驻通知，避免它比会话活得更久。
+            VirtualScreenNotification.cancelReturn(context)
             AgentExecutionService.release("virtual-screen-$id")
+            // 这块屏的 run 已经结束：顺手把它在注入门上留下的封禁清掉，
+            // 否则同一个 runId 复用时（续跑）会带着上一次的封门状态。
+            runId?.let { AgentInjectionGate.open(it) }
             // 不等待 execute 持有的锁或正在读取的帧；主线程取消必须立即返回。
             process.destroy()
             cleanup.execute {
@@ -505,7 +527,9 @@ internal object VirtualScreenSession {
         ownerLock(owner).withLock {
             val current = liveSessionOf(owner) ?: sessionOf(owner) ?: return@withLock
             if (!current.runLease.release(runId, retain)) return@withLock
-            current.viewer.update { it.finishRun(runId, retain, cancelled) }
+            // finishRun(runId, success, cancelled)：retain（是否保留屏）与 success 是两件事，
+            // 早前直接把 retain 当 success 传，语义全靠「成功必 retain」这个巧合兜着。
+            current.viewer.update { it.finishRun(runId, success = !cancelled, cancelled = cancelled) }
             publish(current)
             if (!retain) current.close() else updateIdleTimeout(owner)
         }
@@ -547,15 +571,19 @@ internal object VirtualScreenSession {
                 JSONObject().put("action", "lifecycle")
                     .put("idleTimeoutMinutes", settings.virtualScreenIdleTimeoutMinutes)
                     /*
-                     * 有人看着这块屏（浮窗展开／贴边折叠／接管页）就算「在用」。
+                     * activeRun 只按「有 run 持有租约」判定；「有人在看」单独走 watched。
                      *
-                     * 真机踩到：任务结束保留浮窗后，App 只按 activeRunId 判活，于是 helper 收到
-                     * activeRun=false，20 分钟空闲阈值一到就被自己 SIGKILL（vscr.log：
-                     * 22:58:01 保留浮窗 → 23:18:02 Killed → exitCode=137），用户留在屏上的浮窗
-                     * 瞬间只剩一个带图标的气泡壳，看着像「只剩胶囊」。
-                     * 浮窗还在 = 用户随时可能点进去，不能按空闲回收。
+                     * 两个方向的坑都踩过：
+                     * - 早前只看 activeRunId：任务结束保留浮窗后 helper 立刻收到 activeRun=false，
+                     *   20 分钟阈值一到就 SIGKILL（vscr.log 22:58:01 保留 → 23:18:02 Killed → 137），
+                     *   浮窗只剩气泡壳；
+                     * - 后来把 watchProfile != null 并进 activeRun：浮窗开着就恒 true，
+                     *   helper 的 expired() 永不成立，屏与唤醒锁常驻不回收（「任务结束灵屏不销毁」）。
+                     *
+                     * 现在 helper 分两档：running 永不回收；watching 用 WATCH_GRACE_FACTOR 倍阈值。
                      */
-                    .put("activeRun", current.viewer.value.activeRunId != null || watchProfile != null)
+                    .put("activeRun", current.viewer.value.activeRunId != null)
+                    .put("watched", watchProfile != null)
                     .put("mainScreenLocked", mainScreenLocked(current.context))
                     .put("frameIntervalMs", interval)
                     .put("jpegQuality", quality)
@@ -668,8 +696,9 @@ internal object VirtualScreenSession {
             require(RootAccess.isGranted) { "ROOT_REQUIRED" }
             val action = args.getString("action")
             // 用户接管期间，模型不许再往屏里塞手势/按键；用户自己的输入（manual）不受影响。
+            // 按 run 定向：只有被接管的那一个 run 被封，别的会话照常注入。
             if (!manual && action in AGENT_INPUT_ACTIONS) {
-                require(AgentInjectionGate.isOpen()) { "USER_TAKEOVER" }
+                require(AgentInjectionGate.isOpen(runId)) { "USER_TAKEOVER" }
             }
             if (action == "launch" && args.optBoolean("restartApp")) {
                 require(appRestartApproved || settings.virtualScreenAutoRestartApps) { "APP_RESTART_PERMISSION_REQUIRED" }
@@ -824,7 +853,8 @@ internal object VirtualScreenSession {
                             .put("frameIntervalMs", READ_SCREEN_INTERVAL_MS)
                             .put("jpegQuality", READ_SCREEN_QUALITY)
                             .put("watchMode", watchProfile != null)
-                            .put("activeRun", runId != null || watchProfile != null)
+                            .put("activeRun", runId != null)
+                            .put("watched", watchProfile != null)
                             .put("allowScreenOff", allowOff)
                             .put("mainScreenLocked", mainScreenLocked(context)).toString()
                     ); input.newLine(); input.flush()
@@ -1010,6 +1040,59 @@ internal object VirtualScreenSession {
         }
     }
 
+    /**
+     * 读某块屏当前的人工输入代际，用于「重投前判断界面是否已被别的输入推进」。
+     *
+     * 纯读 [Session.viewer] 的不可变快照，不碰 ownerLock：输入泵要在等锁前调它，
+     * 若这里也抢锁就等于把要判断的对象本身锁住了。屏不存在返回 null。
+     */
+    fun manualInputGenerationFor(sessionId: String): Long? =
+        stateLock.withLock { sessions.values.firstOrNull { it.id == sessionId } }
+            ?.viewer?.value?.display?.manualInputGeneration
+
+    /** 读某块屏当前的完整显示快照（含真实 width/height/focusedPackage/manualInputGeneration）；屏不存在返回 null。 */
+    fun displayForOwner(owner: String): VirtualDisplayInfo? =
+        stateLock.withLock { sessions[owner]?.viewer?.value?.display }
+
+    /**
+     * 读某块屏绑定的 run（[Session.runId]，建屏时定下、重建也沿用）；屏不存在或无 run 返回 null。
+     *
+     * 用于「按屏定向」的运行时动作：接管页只能暂停**自己这块屏**的 run。
+     * 早前直接发 PAUSE_RUNS（不带 runId），服务侧 [requestPause] 会退回「全部非终态会话」，
+     * 把并发的其它会话一起暂停。纯读 [Session] 的不可变字段，不碰 ownerLock。
+     */
+    fun runIdForOwner(owner: String): String? =
+        stateLock.withLock { sessions[owner]?.runId?.takeIf { it.isNotBlank() } }
+
+    /**
+     * 读当前焦点屏绑定的 run；无焦点屏返回 null。
+     *
+     * 与 [runIdForOwner] 同一用途，供拿不到 owner 的入口（如流体云卡片）兜底。
+     */
+    fun focusedRunId(): String? {
+        val owner = stateLock.withLock { focusedOwner }
+        return owner?.let { runIdForOwner(it) }
+    }
+
+    /**
+     * 非阻塞 probe：只探尺寸与前台包，拿不到屏锁立刻回 VIRTUAL_SCREEN_BUSY。
+     *
+     * [refreshForViewer] 用的是 `tryOwnerLocked`（tryLock 无超时），语义上也是不阻塞，
+     * 但对「AI 工具持锁 15s」这种窗口一样是拿不到就回 busy；这里显式给 [PROBE_LOCK_WAIT_MS]
+     * 的短等，让轮询方（wait_for_* 的后续轮）在 AI 收尾的瞬间还能抓到一次真实前台包。
+     * 不改 [execute] 的阻塞语义：AI 侧工具调用仍需要等锁。
+     */
+    fun probeForViewer(context: Context, owner: String): AgentModelClient.ToolResult {
+        val target = chooseSession(owner) ?: return failure("NO_VIRTUAL_SCREEN")
+        val lock = ownerLock(target.owner)
+        if (!lock.tryLock(PROBE_LOCK_WAIT_MS, TimeUnit.MILLISECONDS)) return busyResult()
+        return try {
+            execute(context, target.owner, JSONObject().put("action", "probe"))
+        } finally {
+            lock.unlock()
+        }
+    }
+
     fun observeForViewer(context: Context, afterFrameId: Long = 0, owner: String? = null): AgentModelClient.ToolResult {
         val target = chooseSession(owner) ?: return failure("NO_VIRTUAL_SCREEN")
         return tryOwnerLocked(target.owner, { busyResult() }) {
@@ -1017,25 +1100,61 @@ internal object VirtualScreenSession {
         }
     }
 
-    fun inputForViewer(context: Context, sessionId: String, args: JSONObject): AgentModelClient.ToolResult {
+    /**
+     * 人工输入入口。
+     *
+     * [lockWaitMs] 是本次抢屏锁的上限：默认 [VIEWER_INPUT_LOCK_WAIT_MS]，
+     * 输入泵按自己的剩余预算传更小的值，保证「单条输入的墙钟总耗时」不超它自己的预算。
+     */
+    fun inputForViewer(
+        context: Context,
+        sessionId: String,
+        args: JSONObject,
+        lockWaitMs: Long = VIEWER_INPUT_LOCK_WAIT_MS,
+    ): AgentModelClient.ToolResult {
         val current = stateLock.withLock { sessions.values.firstOrNull { it.id == sessionId } }
         if (current == null || args.optString("action") !in setOf("tap", "swipe", "long_press", "back", "key", "switch_task", "text", "touch", "ime")) {
             return failure("STALE_VIRTUAL_SCREEN")
         }
-        return tryOwnerLocked(current.owner, { busyResult() }) {
-            // 直通拖动每秒上百个事件：只有按下和抬起值得记一条历史。
-            val liveMove = args.optString("action") == "touch" && args.optString("phase") in setOf("down", "move")
+        /*
+         * 人工输入要抢在 AI 工具前面。
+         *
+         * 早前这里直接 tryOwnerLocked，AI 单个工具最长持锁 15s（execute 的 deadline），
+         * 这期间用户每一次点击都拿到 VIRTUAL_SCREEN_BUSY 并被 VirtualScreenInputPump 静默丢弃
+         * （vscr.log 11-30 11:49:49~11:50:02 连续 11 次取帧无图 busy 即同一窗口）。
+         * 现在：先短等最多 [VIEWER_INPUT_LOCK_WAIT_MS]；拿到就执行；
+         * 拿不到就返回可重试码 VIRTUAL_SCREEN_BUSY，由 VirtualScreenInputPump 重投。
+         */
+        val lock = ownerLock(current.owner)
+        if (!lock.tryLock(lockWaitMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)) {
+            VscrDiag.line("人工输入等锁超时 action=" + args.optString("action") + " owner=" + current.owner.take(8))
+            return failure("VIRTUAL_SCREEN_BUSY")
+        }
+        return try {
+            inputLocked(context, current, args)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /** [inputForViewer] 的锁内实现：调用方必须已持有该 owner 的 [ownerLock]。 */
+    private fun inputLocked(
+        context: Context,
+        current: Session,
+        args: JSONObject,
+    ): AgentModelClient.ToolResult {
+        // 直通拖动每秒上百个事件：只有按下和抬起值得记一条历史。
+        val liveMove = args.optString("action") == "touch" && args.optString("phase") in setOf("down", "move")
+        if (!liveMove) {
+            current.viewer.update { state -> state.copy(display = state.display?.let {
+                it.copy(manualInputGeneration = it.manualInputGeneration + 1)
+            }) }
+            publish(current)
+        }
+        return execute(context, current.owner, args, manual = true).also { result ->
             if (!liveMove) {
-                current.viewer.update { state -> state.copy(display = state.display?.let {
-                    it.copy(manualInputGeneration = it.manualInputGeneration + 1)
-                }) }
-                publish(current)
-            }
-            execute(context, current.owner, args, manual = true).also { result ->
-                if (!liveMove) {
-                    val name = if (args.optString("action") == "key") args.optString("button").lowercase() else args.optString("action")
-                    recordOperation(current.owner, null, name, JSONObject(result.content).optBoolean("ok"), manual = true)
-                }
+                val name = if (args.optString("action") == "key") args.optString("button").lowercase() else args.optString("action")
+                recordOperation(current.owner, null, name, JSONObject(result.content).optBoolean("ok"), manual = true)
             }
         }
     }

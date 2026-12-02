@@ -81,20 +81,13 @@ class SpeechPcmDecoderTest {
         assertThrows(SpeechFailure::class.java) { decoder.write(prefix) }
     }
 
-    @Test fun qwenSseNormalizesEachSynthesisIndependently() {
+    @Test fun eachSegmentAudioNormalizesIndependently() {
         val output = ByteArrayOutputStream()
         repeat(2) {
-            val decoder = SpeechAudioStreamDecoder(true, output::write)
+            val segment = SpeechSegmentAudio(output::write)
             val wav = wav()
-            for (bytes in wav.toList().chunked(3)) {
-                val event = JSONObject().put("output", JSONObject().put("audio", JSONObject()
-                    .put("data", Base64.getEncoder().encodeToString(bytes.toByteArray()))))
-                decoder.line("data: $event")
-                decoder.line("")
-            }
-            decoder.line("data: {\"output\":{\"finish_reason\":\"stop\"}}")
-            decoder.line("")
-            decoder.end()
+            for (bytes in wav.toList().chunked(3)) segment.write(bytes.toByteArray())
+            segment.end(true)
         }
         assertArrayEquals(samples + samples, output.toByteArray())
     }

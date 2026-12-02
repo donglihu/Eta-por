@@ -149,6 +149,14 @@ internal object AgentModelClient {
          * 一次性讲清「哪个 server、少了几个」，比每轮在工具结果里补一句更省前缀。
          */
         mcpTruncationNotice: String? = null,
+        /**
+         * MCP 动态组的一行摘要（组 id → server 展示名 + 前 6 个工具名），由 Runtime 从
+         * run 冻结快照传 [io.github.mangi.eta.agent.mcp.McpRunSnapshot.serverGroupSummaries]。
+         * null 时退回占位文案：多 server 场景模型没有 server 名与工具名可对照，选不对组（P0-5）。
+         */
+        mcpGroupSummaries: Map<String, String>? = null,
+        mcpOriginalToolNames: Map<String, String> = emptyMap(),
+        mcpOmittedToolNames: Map<String, String> = emptyMap(),
         onEvent: (AgentEvent) -> Unit = {}
     ): ModelResponse.Text {
         config.validate()
@@ -163,15 +171,17 @@ internal object AgentModelClient {
         val groupLoadingEnabled = toolGroupLoading &&
             AgentToolGroupLoadingPolicy.enabled(config.providerType)
         // 逐工具开关与其它正式配置同一纪律：每次 run 读一次，轮内改动不参与前缀计算。
-        // 只有 GROUP 档用它（判断两个入口是否允许声明）；OFF 档保持改动前的行为，
-        // 那条「请求体逐字节不变」的回滚约定优先于顺带修 bug。
-        val disabledToolsForRun = if (groupLoadingEnabled) Prefs.disabledTools() else emptySet()
+        // 两档同口径：目录侧（AgentToolDirectory.build）与执行侧（AgentToolGuard）读同一份，
+        // 不再保留 OFF 档「请求体逐字节不变」承诺——该承诺随组转正语义已失效。
+        val disabledToolsForRun = Prefs.disabledTools()
         // MCP 动态组：run 开始时从 additionalTools（唯一来源）反推每 server 的成员。
         // 组 id 与 McpRunSnapshot.modelToolName 的 serverPart 对齐：mcp_<serverPart8>_<tool>_<hash>。
+        // 只把真正的远端 MCP 工具当「远端」：宿主附加工具（subagent/conversation_history/
+        // character_memory_*）虽也走 additionalTools，但它们不是远端调用，恢复参数预检。
         val remoteToolNames = (0 until additionalTools.length()).mapNotNull { index ->
             additionalTools.optJSONObject(index)?.optJSONObject("function")?.optString("name")
                 ?.takeIf { it.isNotBlank() }
-        }.toSet()
+        }.filter { it.startsWith("mcp_") }.toSet()
         val mcpServerGroups = remoteToolNames.filter { it.startsWith("mcp_") }
             .groupBy { modelName ->
                 val serverPart = modelName.removePrefix("mcp_").substringBefore('_')
@@ -181,20 +191,55 @@ internal object AgentModelClient {
         val groupView = if (groupLoadingEnabled) {
             AgentToolGroupView.of(
                 serverGroups = mcpServerGroups.mapValues { (_, names) -> names.toSet() },
-                summaries = mcpServerGroups.mapValues { (_, names) ->
-                    "MCP 服务器动态组（${names.size} 个工具）：用 ${AgentToolGroupCatalog.CALL} " +
-                        "转发调用，工具名以 mcp_ 开头"
+                // P0-5：摘要来自 run 冻结快照（server 展示名 + 前 6 个工具名）；
+                // Runtime 未传时才退回无信息量的占位文案。
+                summaries = mcpGroupSummaries ?: mcpServerGroups.mapValues { (_, names) ->
+                    "MCP 服务器动态组（${names.size} 个工具）：开组后的下一轮按回执里的全名直接调用"
                 },
                 truncationNotice = mcpTruncationNotice,
+                originalMcpNames = mcpOriginalToolNames,
+                omittedMcpNames = mcpOmittedToolNames,
             )
         } else {
             AgentToolGroupView.static()
         }
         val groupSession = if (groupLoadingEnabled) AgentToolGroupSession(groupView) else null
+        // 首轮预开组（P2-6，移植 expressive 的 predictFromText）：会话首个 run（无历史）按
+        // 用户文本预开强信号组，省一次 run 中途的开组轮。只并入静态延迟组；MCP 动态组与
+        // 任务的相关性没法从文本可靠预判，仍由模型显式打开。
+        if (groupSession != null && history.isEmpty()) {
+            AgentToolGroups.predictFromText(prompt) { id -> groupView.group(id)?.resident == false }
+                .forEach { id -> groupSession.open(id) }
+        }
+        // MCP 工具的白名单放行：所属动态组已打开即放行。digest 全名不可能出现在用户勾选的
+        // 白名单清单里（那里列的是本地工具名），不放行就永远「该工具不在本次工具白名单中」。
+        // 准入仍由两道闸控制：MCP 服务器已连接（additionalTools 来源）+ 模型显式开组。
+        fun isOpenedMcpTool(name: String): Boolean {
+            if (!name.startsWith("mcp_") || name !in remoteToolNames) return false
+            // OFF 档目录本就全量声明 MCP，白名单模式按 same 语义放行；
+            // 准入仍由 additionalTools 来源保证，不因档位切断已声明工具。
+            if (groupSession == null) return true
+            val serverPart = name.removePrefix("mcp_").substringBefore('_')
+            return "${AgentToolGroups.MCP_GROUP_PREFIX}$serverPart" in groupSession.openedGroups()
+        }
         // 组索引正文只算一次：system 首轮构造与能力变化时的重建都用同一份字节，
         // 否则「同一 run 内两次 buildSystemMessages」会因为 MCP 组顺序不同而改写前缀。
         val groupIndex = if (groupLoadingEnabled) groupView.indexMessage() else null
         val deferredSchemas = LinkedHashMap<String, JSONObject>()
+        // tools_search 语料（P1-2）：每轮目录重建时清空重填。本地候选取自裁剪后的目录
+        // （逐工具开关/专家白名单已把关），MCP 候选单独从 mcpNativeTools 取（GROUP 档下
+        // MCP schema 整体不进目录）；搜索只是「找到该开哪组」，解锁仍走 tools_use_group
+        // 同一套 run 内开组状态（AgentToolGroupSession）。
+        val toolSearchCorpus = ArrayList<AgentToolSearch.Candidate>()
+        // MCP 转正回灌必须先过滤再压缩：只留 function.name 以 mcp_ 开头的项并跑 compactMcp，
+        // 开组转正（appendOpenedMcpTools）走这份，避免全量 schema 绕过压缩直灌目录。
+        val mcpNativeTools = JSONArray(additionalTools.toString()).also { arr ->
+            for (index in arr.length() - 1 downTo 0) {
+                val name = arr.optJSONObject(index)?.optJSONObject("function")?.optString("name").orEmpty()
+                if (!name.startsWith("mcp_")) arr.remove(index)
+            }
+            AgentToolSchemaCompactor.compactMcp(arr)
+        }
         // GROUP 档下 MCP schema 整体不进目录：第三方 schema 体积不可控（单个 server 可达 190KB），
         // 开 `mcp:<serverId>` 组只解锁 tool_call 转发，tools 数组字节不变。
         // OFF 档保持全量（旧行为）；预览页同走本函数，两档口径天然一致。
@@ -207,11 +252,13 @@ internal object AgentModelClient {
                     val name = tool.optJSONObject("function")?.optString("name").orEmpty()
                     if (!name.startsWith("mcp_")) filtered.put(tool)
                 }
-            }.also { AgentToolSchemaCompactor.compactMcp(it) }
+            }
         } else {
             JSONArray(additionalTools.toString()).also { AgentToolSchemaCompactor.compactMcp(it) }
         }
         fun toolsFor(capabilities: AgentToolCapabilities): JSONArray {
+            // 工具档读一次：build 与 CHAT 判断共用，避免两处各取造成口径漂移。
+            val localProfile = LocalToolProfileStore.current(config.providerId, config.model)
             val built = AgentToolDirectory.build(
                 terminalTools = config.terminalTools,
                 browserTools = config.browserTools,
@@ -224,10 +271,11 @@ internal object AgentModelClient {
                 memoryWritable = roleplayContext == null,
                 capabilities = capabilities,
                 localWebSearch = !config.usesHostedWebSearch,
-                localProfile = LocalToolProfileStore.current(config.providerId, config.model),
+                localProfile = localProfile,
                 policy = toolPolicy,
                 additionalTools = compactedAdditionalTools,
                 restrictedToolNames = restrictedToolNames,
+                disabledTools = disabledToolsForRun,
                 rewriteReply = rewriteReply,
             )
             // 子代理用 toolFilter 在父工具目录上裁剪；主运行不传，走原样。
@@ -237,12 +285,57 @@ internal object AgentModelClient {
             // 专家工具集：白名单为空表示继承全量，黑名单优先；声明与执行用同一个函数，
             // 避免「目录里没了但真调用还能跑」的两套口径。
             val selected = activeExpert?.let { expert -> expertFilterTools(expert, filtered) } ?: filtered
+            // 纯聊天档零工具语义：不给 tools_use_group/tool_call 入口，
+            // MCP 转正与延迟组也不参与，目录直接按 CHAT 档结果返回。
+            if (localProfile == LocalToolProfile.CHAT) return selected
             if (!groupLoadingEnabled) return selected
+            toolSearchCorpus.clear()
+            for (index in 0 until selected.length()) {
+                val schema = selected.optJSONObject(index) ?: continue
+                val function = schema.optJSONObject("function") ?: continue
+                val name = function.optString("name")
+                val group = groupView.groupOf(name)
+                if (group == null || group == AgentToolGroups.BASIC) continue
+                toolSearchCorpus += AgentToolSearch.Candidate(
+                    name = name,
+                    description = function.optString("description").takeIf { it.isNotBlank() },
+                    searchHint = null,
+                    mcp = name.startsWith("mcp_"),
+                    groupId = group,
+                    parameters = function.optJSONObject("parameters") ?: JSONObject(),
+                )
+            }
+            // GROUP 档下 MCP 工具不在 selected 里（compactedAdditionalTools 已剔除）：
+            // 语料单独从 mcpNativeTools 取，逐工具开关与专家白名单与目录同口径。
+            for (index in 0 until mcpNativeTools.length()) {
+                val schema = mcpNativeTools.optJSONObject(index) ?: continue
+                val function = schema.optJSONObject("function") ?: continue
+                val name = function.optString("name")
+                if (!io.github.mangi.eta.agent.tool.AgentToolAvailability.isToolEnabled(name, disabledToolsForRun)) continue
+                if (activeExpert?.toolAllowed(name) == false) continue
+                val group = groupView.groupOf(name) ?: continue
+                if (group == AgentToolGroups.BASIC) continue
+                toolSearchCorpus += AgentToolSearch.Candidate(
+                    name = name,
+                    description = function.optString("description").takeIf { it.isNotBlank() },
+                    searchHint = null,
+                    mcp = true,
+                    groupId = group,
+                    parameters = function.optJSONObject("parameters") ?: JSONObject(),
+                )
+            }
             // 按组 hold 放在**所有裁剪之后**：只摘「这次真能调到」的工具，
             // 否则 tool_call 转发过来会在参数校验阶段报「不在目录里」，
             // 与真实原因（被关掉/不可用/被专家裁掉）对不上。
+            // MCP 动态组转正：开过的组把真实 schema 并回目录，模型按全名直调；
+            // toolsForRound 每轮重跑，开组后的下一轮即生效。
+            val openedGroups = groupSession?.openedGroups().orEmpty()
+            // 第二参传 mcpNativeTools：回灌的是过滤+压缩后的远端 MCP schema，不是全量 additionalTools。
+            val withNativeMcp = AgentToolDirectory.appendOpenedMcpTools(
+                selected, mcpNativeTools, openedGroups, disabledToolsForRun, activeExpert,
+            )
             deferredSchemas.clear()
-            return AgentToolDirectory.holdDeferredGroups(selected, deferredSchemas, disabledToolsForRun)
+            return AgentToolDirectory.holdDeferredGroups(withNativeMcp, deferredSchemas, disabledToolsForRun, openedGroups)
         }
         // 目录先算一次：技能索引要按「本 run 真正下发的工具名」判定，
         // 所以 messages 必须等目录算完再建（系统提示是前缀开头，不能建两次）。
@@ -403,10 +496,18 @@ internal object AgentModelClient {
                             .put("code", PlanModePolicy.CODE_PLAN_REQUIRED_FIRST)
                             .put("message", PlanModePolicy.planRequiredFirstMessage(call.name)).toString(),
                     )
+                } else if (activeExpert != null && activeExpert.restrictsTools &&
+                    call.name == AgentExpertToolCatalog.TOOL_NAME &&
+                    runCatching { JSONObject(call.argumentsJson).optString("action") }.getOrDefault("") != "list"
+                ) {
+                    // 受限专家防自我提权：除 action=list 外一律拒绝创建/修改/召唤/删除专家，
+                    // 改专家定义是用户权限，模型不得借 expert_manage 绕开自身工具边界。
+                    ToolResult(JSONObject().put("ok", false).put("code", "TOOL_NOT_ALLOWED_BY_EXPERT")
+                        .put("message", "受限专家不得创建、修改、召唤或删除专家（防自我提权）；如需调整请用户手动操作").toString())
                 } else if (activeExpert != null && !activeExpert.toolAllowed(call.name)) {
                     ToolResult(JSONObject().put("ok", false).put("code", "TOOL_NOT_ALLOWED_BY_EXPERT")
                         .put("message", "该工具不在当前专家的工具集内，未执行；要放宽请改专家定义或取消召唤").toString())
-                } else if (!toolPolicy.allows(call.name)) {
+                } else if (!toolPolicy.allows(call.name) && !isOpenedMcpTool(call.name)) {
                     ToolResult(JSONObject().put("ok", false).put("code", "TOOL_NOT_ALLOWED_BY_POLICY")
                         .put("message", "该工具不在本次工具白名单中，未执行").toString())
                 } else if (restrictedToolNames != null && call.name !in restrictedToolNames) {
@@ -434,8 +535,10 @@ internal object AgentModelClient {
             onUserTurnAppended = ::armPlanForNewUserTurn,
             spillToolResult = toolResultSpill,
             remoteToolNames = remoteToolNames,
+            expertAllowed = activeExpert?.let { expert -> { name: String -> expert.toolAllowed(name) } },
             groupSession = groupSession,
             deferredSchemas = deferredSchemas,
+            toolSearchCorpus = toolSearchCorpus,
             disabledToolNames = disabledToolsForRun,
             toolsForRound = ::toolsForRound,
         )
@@ -669,6 +772,8 @@ internal object AgentModelClient {
         val name: String,
         val argumentsJson: String,
         val round: Int = 1,
+        // 解码前封装参数的类型，用于失败诊断，不随历史消息或工具参数发送。
+        val forwardedInputKind: String? = null,
     )
 
     data class ToolResult(
