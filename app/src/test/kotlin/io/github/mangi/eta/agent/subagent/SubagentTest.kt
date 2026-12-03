@@ -52,11 +52,12 @@ class SubagentTest {
             assertTrue("grep_files" in allowed)
             assertTrue("web_search" in allowed)
             if (profile.name == SubagentProfile.TYPE_SCREEN) {
-                // 灵屏专用子代理允许 GUI 与灵屏工具，但仅限灵屏、不给内置浏览器
+                // 后台虚拟屏专用子代理允许 GUI 工具，但不给独立控制工具与内置浏览器
                 assertTrue("observe_screen" in allowed)
                 assertTrue("tap_element" in allowed)
                 assertTrue("type_text" in allowed)
-                assertTrue("virtual_screen" in allowed)
+                // 独立虚拟屏入口已下线：后台虚拟屏只走 launch_app 的 canvas=virtual，不再有独立控制工具。
+                assertFalse("virtual_screen" in allowed)
                 assertFalse("browser_use" in allowed)
             } else {
                 assertFalse("observe_screen" in allowed)

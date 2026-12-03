@@ -102,8 +102,6 @@ import io.github.mangi.eta.ui.screens.github.GitHubAccountScreen
 import io.github.mangi.eta.ui.screens.mcp.McpServersScreen
 import io.github.mangi.eta.ui.screens.memory.AgentMemoryScreen
 import io.github.mangi.eta.ui.screens.tasks.AgentTasksScreen
-import io.github.mangi.eta.ui.screens.usage.DataUsageScreen
-import io.github.mangi.eta.ui.screens.usage.TokenUsageScreen
 import io.github.mangi.eta.ui.screens.permissions.PermissionHealthScreen
 import io.github.mangi.eta.ui.screens.skills.AgentSkillsScreen
 import io.github.mangi.eta.ui.screens.skills.SkillStoreScreen
@@ -1095,13 +1093,6 @@ fun AgentAppRoot(
                 AgentTasksScreen(onBack = { popRoute() })
             }
 
-            entry<AppRoute.TokenUsage>(swipeDismiss = swipeDismiss) {
-                TokenUsageScreen(onBack = { popRoute() })
-            }
-
-            entry<AppRoute.DataUsage>(swipeDismiss = swipeDismiss) {
-                DataUsageScreen(onBack = { popRoute() })
-            }
             entry<AppRoute.SelfCheck>(swipeDismiss = swipeDismiss) {
                 io.github.mangi.eta.ui.screens.selfcheck.FeatureSelfCheckScreen(onBack = { popRoute() })
             }
@@ -1110,9 +1101,6 @@ fun AgentAppRoot(
             }
             entry<AppRoute.DiagnosticsCenter>(swipeDismiss = swipeDismiss) {
                 io.github.mangi.eta.ui.screens.diagnostics.DiagnosticsCenterScreen(onBack = { popRoute() })
-            }
-            entry<AppRoute.LogViewer>(swipeDismiss = swipeDismiss) {
-                io.github.mangi.eta.ui.screens.diagnostics.LogViewerScreen(onBack = { popRoute() })
             }
 
             entry<AppRoute.PromptStudio>(swipeDismiss = swipeDismiss) {
@@ -1188,9 +1176,6 @@ fun AgentAppRoot(
             }
             entry<AppRoute.PromptIntegrity>(swipeDismiss = swipeDismiss) {
                 io.github.mangi.eta.ui.screens.prompts.PromptIntegrityScreen(onBack = ::popRoute)
-            }
-            entry<AppRoute.VirtualScreen>(swipeDismiss = swipeDismiss) {
-                io.github.mangi.eta.ui.screens.tasks.VirtualScreenSettingsScreen(onBack = { popRoute() })
             }
             entry<AppRoute.SpeechSettings>(swipeDismiss = swipeDismiss) {
                 SpeechSettingsScreen(

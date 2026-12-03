@@ -6,14 +6,11 @@ import io.github.mangi.eta.agent.automation.AgentTaskTools
 import io.github.mangi.eta.agent.expert.Expert
 import io.github.mangi.eta.agent.expert.ExpertCategory
 import io.github.mangi.eta.agent.expert.ExpertStore
-import io.github.mangi.eta.agent.display.VirtualScreenRoutingPolicy
-import io.github.mangi.eta.agent.display.VirtualScreenUiTools
-import io.github.mangi.eta.agent.display.MainScreenFallbackApproval
 import io.github.mangi.eta.agent.display.MainScreenFallbackDecision
-import io.github.mangi.eta.agent.display.VirtualScreenSession
 import io.github.mangi.eta.data.datastore.SettingsDataStore
 import io.github.mangi.eta.data.model.Settings
 import android.content.Intent
+import android.view.Display
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -60,6 +57,8 @@ import io.github.mangi.eta.agent.terminal.LinuxEnvironmentPaths
 import io.github.mangi.eta.agent.terminal.terminalEnvironment
 import io.github.mangi.eta.agent.terminal.RootShellTerminalController
 import io.github.mangi.eta.agent.terminal.SharedFolderMounts
+import io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy
+import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.AgentLogger
 import io.github.mangi.eta.core.HookSupport
@@ -118,6 +117,8 @@ internal class AgentLocalTools(
     runAvailableSkillIds: Set<String> = emptySet(),
     pendingSkillConflict: PendingSkillConflictCapability? = null,
     private val rootAvailable: () -> Boolean = { RootAccess.isGranted },
+    /** LSPosed 模块在线判定（与上游同名参数同义）：默认看 Eta 服务实例是否存活，全限定引用不加 import。 */
+    private val lsposedAvailable: () -> Boolean = { io.github.mangi.eta.EtaApp.serviceInstance != null },
     private val skillAuthoringService: SkillAuthoringService? = null,
     private val virtualScreenSettings: () -> Settings = { runBlocking { SettingsDataStore.settings() } },
     private val toolReviewModeProvider: () -> ToolReviewMode = {
@@ -126,25 +127,45 @@ internal class AgentLocalTools(
         ToolReviewMode.fromKey(SettingsDataStore.cachedToolReviewMode())
     },
     private val toolReviewArbiter: ((String, JSONObject) -> Boolean?)? = null,
-    private val virtualUiExecutor: ((String, JSONObject) -> AgentModelClient.ToolResult)? = null,
     private val fallbackApproval: ((String, String) -> MainScreenFallbackDecision)? = null,
     private val onMainScreenFallback: () -> Unit = {},
     private val onVirtualTaskCancelled: () -> Unit = {},
-    private val virtualScreenOwner: String = browserRunId,
     private val isRunCancelled: () -> Boolean = { false },
     /* 上游 36b1c77f：read_image 按渠道预算编码（Anthropic 3.5 MB / 其它 8 MB），默认取 STANDARD。 */
     private val imageBudgetProvider: () -> ModelImageBudget = { ModelImageBudget.DEFAULT },
 ) : AgentModelClient.ToolExecutor, AutoCloseable {
 
     private val closed = AtomicBoolean(false)
-    private val retainVirtualScreen = AtomicBoolean(false)
-    private val virtualRouting = VirtualScreenRoutingPolicy(VirtualScreenSession.isOwnedBy(virtualScreenOwner))
-    private val primaryObserved = AtomicBoolean(false)
-    private val fallbackLock = Any()
-    private var fallbackDeclined: MainScreenFallbackDecision? = null
-    private var primaryApprovalFromAppConflict = false
-    private val virtualUiTools by lazy { VirtualScreenUiTools(context, virtualScreenOwner, closed::get,
-        { args -> textResult(launchApp(args)) }, { args -> textResult(openUri(args)) }, browserRunId) }
+    /** 最近一次由工具层启动的目标画布；由 [currentActiveDisplayId] 消费，驱动手势光效与镜头路由。 */
+    @Volatile
+    private var activeDisplayId: Int = Display.DEFAULT_DISPLAY
+
+    /** 本轮手势应当落在哪块屏：非虚拟屏一律回主屏；虚拟屏已关闭则使旧观察失效并提示重开。
+     *  逻辑与上游 currentActiveDisplayId 一致，仅错误类型沿用本地私有异常。 */
+    private fun currentActiveDisplayId(): Int {
+        val id = activeDisplayId
+        if (!CanvasRoutingPolicy.isVirtualDisplay(id)) return Display.DEFAULT_DISPLAY
+        val vd = VirtualDisplayController.snapshots.value
+        return if (vd.active && vd.displayId == id) {
+            id
+        } else {
+            publishedObservation.set(PublishedObservation())
+            throw ActiveDisplayUnavailableException()
+        }
+    }
+
+    /** 取消或关闭即抛，供虚拟屏建屏与启动的中途中断点使用（与上游 checkCancellation 同义）。 */
+    private fun checkCancellation() {
+        if (closed.get() || isRunCancelled()) throw io.github.mangi.eta.agent.runtime.AgentRunCancelledException()
+    }
+
+    /** 需要后台画布但当前未授权 Root 时，补一次显式探测并最多等 [ROOT_PROBE_WAIT_MS]。
+     *  判定口径仍是实时的 rootAvailable()（不缓存授权结论），是上游 awaitOrRetryIfPreviouslyGranted 的等价最小实现。 */
+    private fun retryRootProbeForCanvas() {
+        runBlocking {
+            kotlinx.coroutines.withTimeoutOrNull(ROOT_PROBE_WAIT_MS) { RootAccess.request(context).join() }
+        }
+    }
     private val deviceController = RootShellDeviceController(logger, screenshotExcludedPackages, rootAvailable)
     private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
     private val structuredDeviceTools = AgentStructuredDeviceTools(
@@ -191,9 +212,6 @@ internal class AgentLocalTools(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        MainScreenFallbackApproval.cancelOwner(browserRunId)
-        val cancelled = isRunCancelled()
-        VirtualScreenSession.releaseRun(virtualScreenOwner, browserRunId, retainVirtualScreen.get() && !cancelled, cancelled)
         publishedObservation.set(PublishedObservation())
         AgentBrowserSession.interruptAgentAction(browserRunId)
         webTools.close()
@@ -203,65 +221,11 @@ internal class AgentLocalTools(
         inspectedGitHubSnapshots.clear()
     }
 
-    fun capabilitiesForRun(capabilities: AgentToolCapabilities): AgentToolCapabilities =
-        if (virtualRouting.usesPrimary) capabilities.copy(virtualScreenEnabled = false)
-        else capabilities.copy(virtualUiTreeAvailable = !virtualUiTools.uiTreeUnavailable)
+    /** 灵屏已下线：不再按会话路由改写工具能力；保留签名供运行期与装置校验复用。 */
+    fun capabilitiesForRun(capabilities: AgentToolCapabilities): AgentToolCapabilities = capabilities
 
-    fun retainVirtualScreenOnSuccess() { retainVirtualScreen.set(true) }
-
-    private fun handleVirtualResult(name: String, result: AgentModelClient.ToolResult): AgentModelClient.ToolResult = synchronized(fallbackLock) {
-        val response = JSONObject(result.content)
-        val reason = response.optString("code")
-        if (response.optBoolean("ok") || reason !in VirtualScreenRoutingPolicy.fallbackErrors) return@synchronized result
-        val appConflict = reason == "APP_ALREADY_RUNNING"
-        fun permitted(): Boolean = virtualScreenSettings().let { it.virtualScreenEnabled && (appConflict || it.virtualScreenFallbackEnabled) }
-        if (!permitted() || closed.get() || fallbackDeclined != null) return@synchronized result
-        fun restartApp(): AgentModelClient.ToolResult {
-            if (!permitted() || closed.get() || isRunCancelled() || !deviceDirectToolsEnabled()) {
-                return textResult(errorResult("DISPLAY_CANCELLED", "任务或灵屏许可已失效，未停止应用"))
-            }
-            val restart = JSONObject().put("action", "launch").put("component", response.optString("component"))
-                .put("uri", response.optString("uri")).put("restartApp", true)
-            val restarted = virtualUiExecutor?.invoke("virtual_screen", restart)
-                ?: VirtualScreenSession.execute(context, virtualScreenOwner, restart, { closed.get() || isRunCancelled() }, appRestartApproved = true)
-            VirtualScreenSession.recordOperation(virtualScreenOwner, browserRunId, "launch_app", JSONObject(restarted.content).optBoolean("ok"))
-            return restarted
-        }
-        if (appConflict && virtualScreenSettings().virtualScreenAutoRestartApps) return@synchronized restartApp()
-        if (virtualRouting.usesPrimary) return@synchronized primarySwitchResult()
-        val decision = fallbackApproval?.invoke(name, reason) ?: MainScreenFallbackApproval.request(
-            context, browserRunId, name, reason, { closed.get() || isRunCancelled() }, ::permitted,
-        )
-        if (appConflict && decision == MainScreenFallbackDecision.RESTART_VIRTUAL) return@synchronized restartApp()
-        if (appConflict && decision == MainScreenFallbackDecision.TASK_CANCELLED) {
-            onVirtualTaskCancelled()
-            close()
-            return@synchronized textResult(errorResult("DISPLAY_CANCELLED", "用户已取消本次任务，未操作主屏或停止应用"))
-        }
-        if (decision != MainScreenFallbackDecision.ALLOWED) {
-            fallbackDeclined = decision
-            return@synchronized AgentModelClient.ToolResult(JSONObject().put("ok", false)
-                .put("code", "MAIN_SCREEN_FALLBACK_${decision.name}").put("virtual_error", reason)
-                .put("message", if (decision == MainScreenFallbackDecision.UNAVAILABLE)
-                    "无法显示授权通知，请检查 Eta 通知权限及主屏回退授权通知渠道；本次未操作主屏。"
-                    else "主屏回退未获允许，本次未操作主屏；拒绝、超时或取消不会自动重试。").toString())
-        }
-        if (!permitted() || closed.get() || isRunCancelled() || !deviceDirectToolsEnabled()) {
-            return@synchronized textResult(errorResult("MAIN_SCREEN_FALLBACK_DISABLED", "回退许可或任务已失效，本次未操作主屏"))
-        }
-        // Approval changes the run's route, never replays virtual coordinates or node handles.
-        VirtualScreenSession.closeOwner(virtualScreenOwner)
-        publishedObservation.set(PublishedObservation())
-        primaryObserved.set(false)
-        primaryApprovalFromAppConflict = appConflict
-        virtualRouting.approvePrimary()
-        onMainScreenFallback()
-        primarySwitchResult()
-    }
-
-    private fun primarySwitchResult() = AgentModelClient.ToolResult(JSONObject().put("ok", false).put("code", "UI_DISPLAY_SWITCHED")
-            .put("display", "primary").put("requires_observation", true)
-            .put("message", "用户已通过通知允许本次任务改用主屏。刚才的操作没有重放；需要时重新启动应用，并调用 observe_screen 获取主屏的新观察后再操作。").toString())
+    /** 灵屏会话保留语义已移除；保留签名兼容既有调用点。 */
+    fun retainVirtualScreenOnSuccess() = Unit
 
     /** 专家唯一标识：与 miniAI 的 `experts/<name>.md` 命名规则一致。 */
     private val EXPERT_NAME_PATTERN = Regex("^[a-z0-9][a-z0-9-]{0,63}$")
@@ -365,12 +329,9 @@ internal class AgentLocalTools(
                 }
                 ToolReviewOutcome.Delegate -> Unit
             }
-            val virtualSettings = if (toolCall.name in VirtualScreenRoutingPolicy.uiTools) virtualScreenSettings() else null
-            val virtualUi = virtualRouting.shouldRoute(toolCall.name, virtualSettings?.virtualScreenEnabled == true)
-            // 主屏 GUI 点击原先完全不过审批：inspectTool 只认 terminal/write_file，
-            // 而按屏上文本判定的 inspect() 只挂在灵屏那两个入口上。
-            // 主屏回退（或灵屏关闭）时模型可以直接点「确认支付」——这里补同口径闸门。
-            if (reviewMode != ToolReviewMode.AUTO && !virtualUi && !approvalGranted && toolCall.name in primaryGuardedTools) {
+            // 主屏 GUI 点击原先完全不过审批：inspectTool 只认 terminal/write_file。
+            // 灵屏下线后所有点击都落在主屏或上游后台虚拟屏，这里保留同口径闸门。
+            if (reviewMode != ToolReviewMode.AUTO && !approvalGranted && toolCall.name in primaryGuardedTools) {
                 val guard = io.github.mangi.eta.agent.display.dashboard.AgentConfirmGuard
                 val target = when (toolCall.name) {
                     "tap_area" -> guard.labelAt(
@@ -403,37 +364,17 @@ internal class AgentLocalTools(
                     }
                 }
             }
-            if (virtualRouting.usesPrimary && virtualSettings != null) {
-                if (!virtualSettings.virtualScreenEnabled || (!primaryApprovalFromAppConflict && !virtualSettings.virtualScreenFallbackEnabled)) {
-                    return@runCatching textResult(errorResult("MAIN_SCREEN_FALLBACK_DISABLED", "本次主屏回退许可已关闭，后续界面操作停止"))
-                }
-                if (!primaryObserved.get() && toolCall.name !in VirtualScreenRoutingPolicy.allowedBeforePrimaryObservation) {
-                    return@runCatching textResult(errorResult("MAIN_SCREEN_OBSERVATION_REQUIRED", "切换屏幕后必须先调用 observe_screen；旧灵屏坐标和节点不能用于主屏"))
-                }
-            }
-            if (virtualUi && virtualSettings?.virtualScreenEnabled != true) {
-                return@runCatching textResult(errorResult("VIRTUAL_SCREEN_DISABLED", "本次运行已使用灵屏；权限关闭后不切换主屏"))
-            }
-            if (virtualUi && !rootAvailable()) {
-                deviceToolPermissionError("virtual_screen")?.let { return@runCatching it }
-                return@runCatching handleVirtualResult(toolCall.name, textResult(errorResult("ROOT_REQUIRED", "启用灵屏后 UI 操作需要 Root")))
-            }
             if (AgentToolRequirements.find(toolCall.name) != null &&
                 AgentToolRequirements.rootDenied(toolCall.name, args, rootAvailable())
             ) {
-                if (toolCall.name == "virtual_screen" && args.optString("action") != "close") {
-                    deviceToolPermissionError("virtual_screen")?.let { return@runCatching it }
-                    return@runCatching handleVirtualResult(toolCall.name, textResult(errorResult("ROOT_REQUIRED", "灵屏需要 Root 授权")))
-                }
                 return@runCatching textResult(errorResult("ROOT_REQUIRED", "此操作需要 Root 授权，本次未执行"))
             }
             deviceToolPermissionError(toolCall.name)?.let { return@runCatching it }
-            if (virtualUi) deviceToolPermissionError("virtual_screen")?.let { return@runCatching it }
             memoryToolPermissionError(toolCall.name)?.let { return@runCatching it }
             if (toolCall.name in AgentTaskTools.names) {
                 if (!memoryWritable) return@runCatching textResult(errorResult("TASKS_READ_ONLY", "角色会话不能管理自动任务"))
             }
-            when (val decision = beforeToolExecution(if (virtualUi) "virtual_screen" else toolCall.name)) {
+            when (val decision = beforeToolExecution(toolCall.name)) {
                 ToolExecutionDecision.Allow -> Unit
                 is ToolExecutionDecision.Reject -> {
                     if (decision.code.startsWith("ACCESSIBILITY_")) publishedObservation.set(PublishedObservation())
@@ -445,63 +386,33 @@ internal class AgentLocalTools(
                     )
                 }
             }
-            if (virtualUi) {
-                val prepared = VirtualScreenSession.prepareForRun(virtualScreenOwner, browserRunId)
-                if (prepared != VirtualScreenSession.PrepareOutcome.OK) {
-                    return@runCatching textResult(
-                        if (prepared == VirtualScreenSession.PrepareOutcome.NO_MEMORY) {
-                            errorResult("INSUFFICIENT_MEMORY", "可用内存不足，已开的灵屏占用较多；先关掉一块灵屏或后台应用再试")
-                        } else {
-                            errorResult("DISPLAY_BUSY", "灵屏正被其他任务使用")
-                        }
-                    )
-                }
-                val result = virtualUiExecutor?.invoke(toolCall.name, args) ?: virtualUiTools.execute(toolCall.name, args)
-                VirtualScreenSession.recordOperation(virtualScreenOwner, browserRunId, toolCall.name, JSONObject(result.content).optBoolean("ok"))
-                return@runCatching handleVirtualResult(toolCall.name, result)
-            }
             when (toolCall.name) {
-                "virtual_screen" -> if (virtualRouting.usesPrimary) textResult(errorResult("MAIN_SCREEN_ROUTE_ACTIVE", "本次任务已获准改用主屏，请使用普通 UI 工具并重新观察"))
-                    else VirtualScreenSession.prepareForRun(virtualScreenOwner, browserRunId).let { prepared ->
-                        when (prepared) {
-                            VirtualScreenSession.PrepareOutcome.OK ->
-                                VirtualScreenSession.execute(context, virtualScreenOwner, args, closed::get, browserRunId).let { result ->
-                                    if (args.optString("action") == "close") result else handleVirtualResult(toolCall.name, result)
-                                }
-                            VirtualScreenSession.PrepareOutcome.NO_MEMORY ->
-                                textResult(errorResult("INSUFFICIENT_MEMORY", "可用内存不足，已开的灵屏占用较多；先关掉一块灵屏或后台应用再试"))
-                            VirtualScreenSession.PrepareOutcome.RUN_BUSY ->
-                                textResult(errorResult("DISPLAY_BUSY", "灵屏正被其他任务使用"))
-                        }
-                    }
                 in AgentTaskTools.names -> AgentModelClient.ToolResult(AgentTaskTools(context).execute(toolCall.name, args), sensitive = true)
                 "ask_user" -> textResult(askUser(args))
                 "get_current_context" -> textResult(DeviceContextTool.current(context))
                 "search_apps" -> textResult(searchApps(args))
                 "launch_app" -> textResult(launchApp(args))
-                "lingscreen_open_app" -> textResult(launchApp(args, inLingscreen = true))
+                "present_to_user" -> textResult(presentToUser(args))
                 "open_uri" -> textResult(openUri(args))
                 "browser_use" -> browserUse(args, toolCall.id)
                 "web_search", "fetch_url" -> {
                     if (!browserToolsEnabled()) textResult(errorResult("BROWSER_TOOLS_DISABLED", "请先启用网页搜索、读取与浏览器工具"))
                     else textResult(webTools.execute(toolCall.name, args))
                 }
-                "observe_screen" -> observeScreen(args).also { result ->
-                    if (virtualRouting.usesPrimary && JSONObject(result.content).optBoolean("ok")) primaryObserved.set(true)
-                }
+                "observe_screen" -> observeScreen(args)
                 "tap" -> afterAction(tap(args))
                 "tap_area" -> afterAction(tapArea(args))
                 "tap_smart" -> textResult(
                     errorResult(
                         "VIRTUAL_ONLY",
-                        "tap_smart 只在灵屏会话可用；主屏请先 observe_screen，再用 tap_element 或 tap_area",
+                        "tap_smart 已停用；请先 observe_screen，再用 tap_element 或 tap_area",
                     )
                 )
                 "tap_element" -> afterAction(tapElement(args))
                 "long_press" -> afterAction(longPress(args))
                 "long_press_element" -> afterAction(longPressElement(args))
                 "swipe" -> afterAction(swipe(args))
-                "scroll" -> afterAction(deviceController.scroll(args.optString("direction"), args.optString("amount")))
+                "scroll" -> afterAction(deviceController.scroll(args.optString("direction"), args.optString("amount"), currentActiveDisplayId()))
                 "scroll_element" -> afterAction(scrollElement(args))
                 "type_text" -> afterAction(typeText(args))
                 // 旧会话或旧入口仍可能请求这些工具名；保留执行路径，但不再出现在模型目录里。
@@ -511,7 +422,7 @@ internal class AgentLocalTools(
                 "set_clipboard" -> textResult(setClipboard(args))
                 "get_clipboard" -> textResult(getClipboard())
                 "paste_text" -> afterAction(pasteText(args))
-                "press_key" -> afterAction(deviceController.pressKey(args.optString("button")))
+                "press_key" -> afterAction(deviceController.pressKey(args.optString("button"), currentActiveDisplayId()))
                 "wait" -> textResult(deviceController.waitMs(args.optInt("duration_ms", 1_000)))
                 "wait_for_text" -> textResult(waitForText(args))
                 "wait_for_package" -> textResult(waitForPackage(args))
@@ -548,6 +459,7 @@ internal class AgentLocalTools(
                     code = when (throwable) {
                         is InvalidToolArgumentException, is org.json.JSONException -> "INVALID_ARGUMENT"
                         is DeviceControlUnavailableException -> "ACCESSIBILITY_UNAVAILABLE"
+                        is ActiveDisplayUnavailableException -> "DISPLAY_UNAVAILABLE"
                         else -> "TOOL_ERROR"
                     },
                     message = throwable.message ?: throwable.javaClass.simpleName
@@ -807,6 +719,7 @@ internal class AgentLocalTools(
                 includeScreenshot = options.includeScreenshot,
                 includeUiTree = options.includeUiTree,
                 maxNodes = options.maxNodes,
+                displayId = currentActiveDisplayId(),
             )
         publishedObservation.set(
             PublishedObservation(
@@ -856,6 +769,7 @@ internal class AgentLocalTools(
                     includeScreenshot = false,
                     includeUiTree = true,
                     maxNodes = AFTER_ACTION_OPTIONS.maxNodes,
+                    displayId = currentActiveDisplayId(),
                 )
         }.getOrElse { throwable ->
             logger.debug { "Agent local tool after-action observation failed: type=${throwable.javaClass.simpleName}" }
@@ -869,19 +783,24 @@ internal class AgentLocalTools(
     }
 
     private fun tap(args: JSONObject): String {
+        val displayId = currentActiveDisplayId()
         val point = convertPoint(
             x = args.getInt("x"),
             y = args.getInt("y"),
             coordinateSpace = args.optString("coordinate_space")
         )
-        return clearOverlay(point) {
-            AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.TAP)
-            showTap(point.x, point.y)
-            deviceController.tap(point.x, point.y)
+        return clearOverlay(displayId, point) {
+            // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
+            if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.TAP)
+            }
+            showTap(point.x, point.y, displayId)
+            deviceController.tap(point.x, point.y, displayId)
         }
     }
 
     private fun tapArea(args: JSONObject): String {
+        val displayId = currentActiveDisplayId()
         val x1 = args.getInt("x1")
         val y1 = args.getInt("y1")
         val x2 = args.getInt("x2")
@@ -893,31 +812,39 @@ internal class AgentLocalTools(
             x = ((first.x.toLong() + second.x.toLong()) / 2L).toInt(),
             y = ((first.y.toLong() + second.y.toLong()) / 2L).toInt(),
         )
-        return clearOverlay(point) {
-            AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.TAP)
-            showTap(point.x, point.y)
-            deviceController.tap(point.x, point.y)
+        return clearOverlay(displayId, point) {
+            // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
+            if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.TAP)
+            }
+            showTap(point.x, point.y, displayId)
+            deviceController.tap(point.x, point.y, displayId)
         }
     }
 
     private fun tapElement(args: JSONObject): String {
+        val displayId = currentActiveDisplayId()
         val index = args.optInt("index", -1)
         val observation = requireElementObservation(args) ?: return observationError(args)
         val node = observation.nodes.firstOrNull { it.index == index }
         if (node == null) {
             return errorResult("INVALID_NODE_INDEX", "观察快照中不存在节点 index=$index")
         }
-        val result = clearOverlay(ScreenPoint(node.centerX, node.centerY)) {
+        val result = clearOverlay(displayId, ScreenPoint(node.centerX, node.centerY)) {
             deviceController.tapElement(observation, index)
         }
         if (result.isOkJson()) {
-            AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.TAP)
-            showTap(node.centerX, node.centerY)
+            // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
+            if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.TAP)
+            }
+            showTap(node.centerX, node.centerY, displayId)
         }
         return result
     }
 
     private fun longPressElement(args: JSONObject): String {
+        val displayId = currentActiveDisplayId()
         val index = args.optInt("index", -1)
         val observation = requireElementObservation(args) ?: return observationError(args)
         val node = observation.nodes.firstOrNull { it.index == index }
@@ -925,31 +852,39 @@ internal class AgentLocalTools(
         if (node == null) {
             return errorResult("INVALID_NODE_INDEX", "观察快照中不存在节点 index=$index")
         }
-        val result = clearOverlay(ScreenPoint(node.centerX, node.centerY)) {
+        val result = clearOverlay(displayId, ScreenPoint(node.centerX, node.centerY)) {
             deviceController.longPressElement(observation, index, durationMs)
         }
         if (result.isOkJson()) {
-            AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.LONG_PRESS)
-            showLongPress(node.centerX, node.centerY, durationMs)
+            // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
+            if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.LONG_PRESS)
+            }
+            showLongPress(node.centerX, node.centerY, durationMs, displayId)
         }
         return result
     }
 
     private fun longPress(args: JSONObject): String {
+        val displayId = currentActiveDisplayId()
         val point = convertPoint(
             x = args.getInt("x"),
             y = args.getInt("y"),
             coordinateSpace = args.optString("coordinate_space")
         )
         val durationMs = args.optInt("duration_ms", 800)
-        return clearOverlay(point) {
-            AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.LONG_PRESS)
-            showLongPress(point.x, point.y, durationMs)
-            deviceController.longPress(point.x, point.y, durationMs)
+        return clearOverlay(displayId, point) {
+            // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
+            if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.LONG_PRESS)
+            }
+            showLongPress(point.x, point.y, durationMs, displayId)
+            deviceController.longPress(point.x, point.y, durationMs, displayId)
         }
     }
 
     private fun swipe(args: JSONObject): String {
+        val displayId = currentActiveDisplayId()
         val start = convertPoint(
             x = args.getInt("x1"),
             y = args.getInt("y1"),
@@ -961,15 +896,19 @@ internal class AgentLocalTools(
             coordinateSpace = args.optString("coordinate_space")
         )
         val durationMs = args.optInt("duration_ms", 500)
-        return clearOverlay(start, end) {
-            AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.SWIPE)
-            showSwipe(start.x, start.y, end.x, end.y, durationMs)
+        return clearOverlay(displayId, start, end) {
+            // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
+            if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.SWIPE)
+            }
+            showSwipe(start.x, start.y, end.x, end.y, durationMs, displayId)
             deviceController.swipe(
                 start.x,
                 start.y,
                 end.x,
                 end.y,
-                durationMs
+                durationMs,
+                displayId
             )
         }
     }
@@ -1000,14 +939,14 @@ internal class AgentLocalTools(
                     return errorResult("INVALID_ARGUMENT", "append 只作用于当前输入焦点；要写入指定输入框请用 mode=replace")
                 }
                 // 长文本走选区插入加粘贴回退，比逐字键入更稳定。
-                if (text.length > TYPE_TEXT_INCREMENTAL_CHARS) pasteText(args) else deviceController.inputText(text)
+                if (text.length > TYPE_TEXT_INCREMENTAL_CHARS) pasteText(args) else deviceController.inputText(text, currentActiveDisplayId())
             }
             else -> return errorResult("INVALID_ARGUMENT", "mode 只能是 replace 或 append")
         }
         val json = runCatching { JSONObject(written) }.getOrNull() ?: return written
         json.put("tool", "type_text").put("mode", mode)
         if (!json.optBoolean("ok") || !args.optBoolean("submit")) return json.toString()
-        val submitted = runCatching { JSONObject(deviceController.pressKey("ENTER")) }.getOrNull()
+        val submitted = runCatching { JSONObject(deviceController.pressKey("ENTER", currentActiveDisplayId())) }.getOrNull()
         json.put("submitted", submitted?.optBoolean("ok") == true)
         if (submitted?.optBoolean("ok") != true) {
             // 文本已写入但提交失败：整体仍算成功，避免模型重复输入；由 submitted=false 提示单独补按回车或点按钮。
@@ -1024,7 +963,7 @@ internal class AgentLocalTools(
         return when (args.optString("mode", "append").lowercase(Locale.ROOT)) {
             "replace" -> replaceText(args)
             "paste" -> pasteText(args)
-            else -> deviceController.inputText(text)
+            else -> deviceController.inputText(text, currentActiveDisplayId())
         }
     }
 
@@ -1039,6 +978,7 @@ internal class AgentLocalTools(
             text = args.requiredText("text"),
             index = index,
             observation = observation,
+            displayId = currentActiveDisplayId(),
         )
     }
 
@@ -1049,7 +989,11 @@ internal class AgentLocalTools(
         } else {
             null
         }
-        return deviceController.clearText(index = index, observation = observation)
+        return deviceController.clearText(
+            index = index,
+            observation = observation,
+            displayId = currentActiveDisplayId(),
+        )
     }
 
     private fun setClipboard(args: JSONObject): String =
@@ -1059,20 +1003,24 @@ internal class AgentLocalTools(
         deviceController.clipboardGet(requireContext())
 
     private fun pasteText(args: JSONObject): String =
-        deviceController.pasteText(args.requiredText("text"))
+        deviceController.pasteText(args.requiredText("text"), currentActiveDisplayId())
 
     private fun waitForText(args: JSONObject): String =
         deviceController.waitForText(
             text = args.requiredText("text"),
             timeoutMs = args.optInt("timeout_ms", 10_000),
             includeDesc = args.optBoolean("include_desc", true),
-            matchMode = args.optString("match", "contains")
+            matchMode = args.optString("match", "contains"),
+            // 显式 displayId 优先（可指向后台虚拟屏）；缺省跟随当前上下文画布，与旧行为一致。
+            displayId = if (args.has("display_id")) args.getInt("display_id") else currentActiveDisplayId()
         )
 
     private fun waitForPackage(args: JSONObject): String =
         deviceController.waitForPackage(
             packageName = args.optString("package_name"),
-            timeoutMs = args.optInt("timeout_ms", 10_000)
+            timeoutMs = args.optInt("timeout_ms", 10_000),
+            // 显式 displayId 优先（可指向后台虚拟屏）；缺省跟随当前上下文画布，与 wait_for_text 一致。
+            displayId = if (args.has("display_id")) args.getInt("display_id") else currentActiveDisplayId(),
         )
 
     /**
@@ -1092,7 +1040,7 @@ internal class AgentLocalTools(
                 throw InvalidToolArgumentException("normalized 坐标必须在 0–$NORMALIZED_MAX 之间：($x,$y)")
             }
             val (width, height) = space?.let { it.screenWidth to it.screenHeight }
-                ?: deviceController.screenDimensions()
+                ?: deviceController.screenDimensions(currentActiveDisplayId())
             return ScreenPoint(
                 x = (x.toLong() * (width - 1) / NORMALIZED_MAX).toInt(),
                 y = (y.toLong() * (height - 1) / NORMALIZED_MAX).toInt(),
@@ -1100,7 +1048,7 @@ internal class AgentLocalTools(
         }
         if (requestedSpace == "screen") {
             val (width, height) = space?.let { it.screenWidth to it.screenHeight }
-                ?: deviceController.screenDimensions()
+                ?: deviceController.screenDimensions(currentActiveDisplayId())
             if (x !in 0 until width || y !in 0 until height) {
                 throw InvalidToolArgumentException(
                     "屏幕坐标超出范围：($x,$y) not in ${width}x$height",
@@ -1170,7 +1118,7 @@ internal class AgentLocalTools(
             .toString()
     }
 
-    private fun launchApp(args: JSONObject, inLingscreen: Boolean = false): String {
+    private fun launchApp(args: JSONObject): String {
         val packageName = args.optString("package_name").trim().ifBlank { null }
         val appName = args.optString("app_name").trim().ifBlank { null }
 
@@ -1207,29 +1155,161 @@ internal class AgentLocalTools(
                 message = "应用不可启动或未安装：${app.packageName}"
             )
         }
-        if (inLingscreen) {
-            // 仅在显式选择「在灵屏里打开」时才建虚拟屏会话。
-            if (!virtualScreenSettings().virtualScreenEnabled) {
-                return errorResult(
-                    "LINGSCREEN_DISABLED",
-                    "灵屏未开启，无法在灵屏里打开应用。想直接在手机上打开请改用 launch_app。",
-                )
+        // 灵屏已下线：launch_app 只剩「上游后台虚拟屏」与「物理主屏」两条路。
+        // 用户显式 display=main 走主屏；否则按上游契约决定是否在后台画布启动。
+        var mainCanvasReason = CanvasRoutingPolicy.CanvasTarget.MAIN_DISPLAY.wireName
+        // 画布不可见就不许路由：无悬浮窗权限时 StageCard 建不出来（VirtualDisplayStageHost.applySnapshot 直接
+        // removeWindow），屏建了用户看不见、坐标工具又打主屏，等于静默黑洞。这里直接判掉，不建屏、不起 Root 桥。
+        val canvasVisible = android.provider.Settings.canDrawOverlays(context)
+        if (!canvasVisible) mainCanvasReason = "canvas_not_visible"
+        if (canvasVisible) {
+            val requestedDisplay = CanvasRoutingPolicy.RequestedDisplay.parse(args.optString("display", "auto"))
+                ?: return errorResult("INVALID_ARGUMENT", "display 仅支持 auto、virtual 或 main")
+            val virtualDisplayEnabled = Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED)
+            if (
+                virtualDisplayEnabled &&
+                requestedDisplay != CanvasRoutingPolicy.RequestedDisplay.MAIN &&
+                !rootAvailable()
+            ) {
+                // 本地没有上游的 awaitOrRetryIfPreviouslyGranted：补一次显式探测并最多等 2s，
+                // 随后仍以实时 rootAvailable() 判定，不缓存授权结论。
+                retryRootProbeForCanvas()
             }
-            virtualRouting.shouldRoute("lingscreen_open_app", true)
-            val component = launchIntent.component ?: return errorResult("NO_ACTIVITY", "没有确定的启动 Activity")
-            return virtualUiTools.launchComponent(component.flattenToString()).content
+            val launchPlan = CanvasRoutingPolicy.decideLaunchPlan(
+                virtualDisplayEnabled = virtualDisplayEnabled,
+                backendAvailable = VirtualDisplayController.isBackendAvailable(rootAvailable(), lsposedAvailable()),
+                requested = requestedDisplay,
+                targetPackage = app.packageName,
+                foregroundPackageOnMainDisplay =
+                    io.github.mangi.eta.agent.accessibility.AgentAccessibilityService.current()
+                        ?.currentPackageName(Display.DEFAULT_DISPLAY),
+                ownPackage = context.packageName,
+            )
+            if (launchPlan.target == CanvasRoutingPolicy.CanvasTarget.VIRTUAL_DISPLAY) {
+                // 建屏之后 launchAppOnVirtualDisplay 还会再调一次 checkCancellation：那时会话已 active，
+                // 取消若直接抛出去会被 execute() 末尾的 getOrElse 吞成 TOOL_ERROR，虚拟屏与 StageCard
+                // 就常驻到进程结束。这里先 release 再 rethrow，保证取消不留 active 会话。
+                val virtualDisplayId = try {
+                    VirtualDisplayController.launchAppOnVirtualDisplay(
+                        context = context,
+                        packageName = app.packageName,
+                        appName = app.appName,
+                        launchIntent = launchIntent,
+                        rootAvailable = rootAvailable,
+                        checkCancellation = ::checkCancellation,
+                    )
+                } catch (cancelled: io.github.mangi.eta.agent.runtime.AgentRunCancelledException) {
+                    VirtualDisplayController.release(context)
+                    throw cancelled
+                }
+                if (virtualDisplayId != null && CanvasRoutingPolicy.isVirtualDisplay(virtualDisplayId)) {
+                    activeDisplayId = virtualDisplayId
+                    logger.info(
+                        "Agent local tool action=launch_app outcome=started canvas=virtual " +
+                            "reason=" + launchPlan.reason + " display=" + virtualDisplayId,
+                    )
+                    val verification = try {
+                        awaitLaunchConfirmation(app.packageName, virtualDisplayId)
+                    } catch (cancelled: io.github.mangi.eta.agent.runtime.AgentRunCancelledException) {
+                        // 确认轮询窗口内被取消：先归还已建的画布再抛，避免 active 会话无人回收。
+                        VirtualDisplayController.release(context)
+                        throw cancelled
+                    }
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("tool", "launch_app")
+                        .put("app_name", app.appName)
+                        .put("package_name", app.packageName)
+                        .put("canvas", CanvasRoutingPolicy.CanvasTarget.VIRTUAL_DISPLAY.wireName)
+                        .put("canvas_reason", launchPlan.reason)
+                        .put("display_id", virtualDisplayId)
+                        .put("launch_status", verification.first)
+                        .apply {
+                            if (!verification.second) {
+                                put("note", "启动请求已提交，但尚未确认目标窗口；请先观察当前画布，不要直接重放启动或点击")
+                            }
+                        }
+                        .toString()
+                }
+                // 计划走后台画布但没建成：回退主屏，并把原因如实带回，别让模型以为它在虚拟屏上。
+                mainCanvasReason = VirtualDisplayController.lastCreateFailureReason()
+                    ?: "virtual_create_failed"
+            } else {
+                mainCanvasReason = launchPlan.reason
+            }
         }
-        // 默认路径：真机直接打开。不建虚拟屏、不触发灵屏路由，
-        // 后续的点击/滑动也留在主屏——用户说「打开微信」就该看到微信本身。
+        // 默认路径：真机直接打开（优先级 5，行为与改动前一致，仅多出 canvas 三字段）。
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        activeDisplayId = Display.DEFAULT_DISPLAY
         context.startActivity(launchIntent)
-        logger.info("Agent local tool action=launch_app outcome=started")
+        val verification = awaitLaunchConfirmation(app.packageName, Display.DEFAULT_DISPLAY)
+        logger.info("Agent local tool action=launch_app outcome=started launch_status=${verification.first}")
         return JSONObject()
             .put("ok", true)
             .put("tool", "launch_app")
             .put("target", "main_screen")
             .put("app_name", app.appName)
             .put("package_name", app.packageName)
+            .put("canvas", CanvasRoutingPolicy.CanvasTarget.MAIN_DISPLAY.wireName)
+            .put("canvas_reason", mainCanvasReason)
+            .put("display_id", Display.DEFAULT_DISPLAY)
+            .put("launch_status", verification.first)
+            .apply {
+                if (!verification.second) {
+                    put("note", "启动请求已提交，但尚未确认目标窗口；请先观察当前画布，不要直接重放启动或点击")
+                }
+            }
+            .toString()
+    }
+
+    /**
+     * 轻量启动确认（上游 AppLaunchVerification.awaitWindow 的本地等价）：
+     * 轮询无障碍前台包名直到匹配目标应用或超时；无障碍不可用时直接返回 pending。
+     */
+    private fun awaitLaunchConfirmation(packageName: String, displayId: Int): Pair<String, Boolean> {
+        val service = io.github.mangi.eta.agent.accessibility.AgentAccessibilityService.current()
+            ?: return "pending" to false
+        val deadline = SystemClock.elapsedRealtime() + LAUNCH_CONFIRM_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (isRunCancelled()) throw io.github.mangi.eta.agent.runtime.AgentRunCancelledException()
+            if (service.currentPackageName(displayId) == packageName) return "confirmed" to true
+            Thread.sleep(200)
+        }
+        return "pending" to false
+    }
+
+    /**
+     * 上游 present_to_user：把后台虚拟屏画面破壁移交到物理主屏前台；非虚拟屏画布时为 no-op 确认。
+     */
+    private fun presentToUser(args: JSONObject): String {
+        val context = requireContext()
+        val reason = args.optString("reason").trim()
+        val vdSnapshot = io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController.snapshots.value
+        val wasVirtual = vdSnapshot.active ||
+            io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy.isVirtualDisplay(activeDisplayId)
+        val presented = if (wasVirtual) {
+            io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController.handoffToMainDisplay(
+                context, rootAvailable,
+            )
+        } else {
+            true
+        }
+        activeDisplayId = Display.DEFAULT_DISPLAY
+        logger.info(
+            "Agent local tool action=present_to_user presented=$presented " +
+                "from=${vdSnapshot.packageName.ifBlank { "main" }}",
+        )
+        return JSONObject()
+            .put("ok", true)
+            .put("tool", "present_to_user")
+            .put("canvas", io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy.CanvasTarget.MAIN_DISPLAY.wireName)
+            .put("display_id", Display.DEFAULT_DISPLAY)
+            .put("presented", presented)
+            .apply {
+                if (vdSnapshot.appName.isNotBlank()) put("app_name", vdSnapshot.appName)
+                if (vdSnapshot.packageName.isNotBlank()) put("package_name", vdSnapshot.packageName)
+                if (reason.isNotBlank()) put("reason", reason)
+            }
             .toString()
     }
 
@@ -1245,23 +1325,83 @@ internal class AgentLocalTools(
         val context = requireContext()
         val intent = Intent(Intent.ACTION_VIEW, uri)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (virtualRouting.shouldRoute("open_uri", virtualScreenSettings().virtualScreenEnabled)) {
-            val target = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
-                ?: return errorResult("NO_ACTIVITY", "没有确定的 URI 处理应用")
-            if (target.packageName == "android" || target.name.contains("ResolverActivity")) {
-                return errorResult("AMBIGUOUS_APP", "URI 没有默认处理应用，请提供具体应用入口")
+        // 与 launch_app 同一道门：画布不可见时不路由（不建屏、不起 Root 桥），原因串写进 canvas_reason。
+        val canvasVisible = android.provider.Settings.canDrawOverlays(context)
+        var uriCanvasReason = CanvasRoutingPolicy.CanvasTarget.MAIN_DISPLAY.wireName
+        if (!canvasVisible) uriCanvasReason = "canvas_not_visible"
+        if (canvasVisible) {
+            // 优先级 4：open_uri 固定 AUTO，是否后台画布由 decideLaunchPlan 定（主屏专属包/同名前台仍回主屏）。
+            val virtualDisplayEnabled = Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED)
+            if (virtualDisplayEnabled && !rootAvailable()) {
+                // 同上：显式探测一次，最多等 2s，不改变既有的 rootAvailable() 判定口径。
+                retryRootProbeForCanvas()
             }
-            return virtualUiTools.launchComponent(android.content.ComponentName(target.packageName, target.name).flattenToString(), uriText).content
+            val uriPlan = CanvasRoutingPolicy.decideLaunchPlan(
+                virtualDisplayEnabled = virtualDisplayEnabled,
+                backendAvailable = VirtualDisplayController.isBackendAvailable(rootAvailable(), lsposedAvailable()),
+                requested = CanvasRoutingPolicy.RequestedDisplay.AUTO,
+                targetPackage = context.packageManager
+                    .resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName,
+                foregroundPackageOnMainDisplay =
+                    io.github.mangi.eta.agent.accessibility.AgentAccessibilityService.current()
+                        ?.currentPackageName(Display.DEFAULT_DISPLAY),
+                ownPackage = context.packageName,
+            )
+            if (uriPlan.target == CanvasRoutingPolicy.CanvasTarget.VIRTUAL_DISPLAY) {
+                // 同 launch_app：取消时先释放已建的画布再抛，避免 active 会话无人回收。
+                val virtualDisplayId = try {
+                    VirtualDisplayController.openUriOnVirtualDisplay(
+                        context = context,
+                        intent = intent,
+                        targetLabel = uri.host ?: uri.scheme.orEmpty(),
+                        rootAvailable = rootAvailable,
+                        checkCancellation = ::checkCancellation,
+                    )
+                } catch (cancelled: io.github.mangi.eta.agent.runtime.AgentRunCancelledException) {
+                    VirtualDisplayController.release(context)
+                    throw cancelled
+                }
+                if (virtualDisplayId != null && CanvasRoutingPolicy.isVirtualDisplay(virtualDisplayId)) {
+                    activeDisplayId = virtualDisplayId
+                    logger.info(
+                        "Agent local tool action=open_uri outcome=started canvas=virtual " +
+                            "reason=" + uriPlan.reason + " display=" + virtualDisplayId,
+                    )
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("tool", "open_uri")
+                        .put("scheme", uri.scheme?.lowercase(Locale.ROOT))
+                        .put("canvas", CanvasRoutingPolicy.CanvasTarget.VIRTUAL_DISPLAY.wireName)
+                        .put("canvas_reason", uriPlan.reason)
+                        .put("display_id", virtualDisplayId)
+                        .also { result ->
+                            if (uri.scheme.equals("https", true)) {
+                                result.put("display_uri", uriText)
+                            }
+                        }
+                        .toString()
+                }
+                // 计划走后台画布但没建成：回退主屏并如实标注，与 launch_app 口径一致。
+                uriCanvasReason = VirtualDisplayController.lastCreateFailureReason()
+                    ?: "virtual_create_failed"
+            } else {
+                uriCanvasReason = uriPlan.reason
+            }
         }
         if (!HookSupport.resolvesActivity(context, intent)) {
             return errorResult("NO_ACTIVITY", "没有应用可以处理该 URI")
         }
+        // 回到主屏就把画布指针一起复位，否则后续 tap 还带旧虚拟屏 id（打空或抛 ActiveDisplayUnavailableException）。
+        activeDisplayId = Display.DEFAULT_DISPLAY
         context.startActivity(intent)
         logger.info("Agent local tool action=open_uri outcome=started")
         return JSONObject()
             .put("ok", true)
             .put("tool", "open_uri")
             .put("scheme", uri.scheme?.lowercase(Locale.ROOT))
+            .put("canvas", CanvasRoutingPolicy.CanvasTarget.MAIN_DISPLAY.wireName)
+            .put("canvas_reason", uriCanvasReason)
+            .put("display_id", Display.DEFAULT_DISPLAY)
             .also { result ->
                 if (uri.scheme.equals("https", true)) {
                     result.put("display_uri", uriText)
@@ -2024,6 +2164,11 @@ internal class AgentLocalTools(
 
     private class InvalidToolArgumentException(message: String) : IllegalArgumentException(message)
 
+    /** 虚拟屏已关闭：旧观察快照随之作废，避免模型拿过期坐标继续操作。 */
+    private class ActiveDisplayUnavailableException : IllegalStateException(
+        "当前虚拟屏已关闭，旧观察已失效；请重新启动目标应用后再观察和操作",
+    )
+
     private data class PublishedObservation(
         val elements: RootShellDeviceController.ElementObservation? = null,
         val coordinateSpace: RootShellDeviceController.CoordinateSpace? = null,
@@ -2035,8 +2180,12 @@ internal class AgentLocalTools(
         val candidatesByPath: Map<String, String>,
     )
 
-    /** 手势经过状态胶囊时让它暂时穿透并淡出；滑动按起止点包围盒判断。 */
-    private fun <T> clearOverlay(vararg points: ScreenPoint, gesture: () -> T): T {
+    /** 手势经过状态胶囊时让它暂时穿透并淡出；滑动按起止点包围盒判断。
+     *  虚拟屏内操作不触碰物理屏胶囊，直接放行（与上游 clearOverlay 同义）。 */
+    private fun <T> clearOverlay(displayId: Int, vararg points: ScreenPoint, gesture: () -> T): T {
+        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            return gesture()
+        }
         val area = Rect(
             points.minOf { it.x },
             points.minOf { it.y },
@@ -2046,16 +2195,41 @@ internal class AgentLocalTools(
         return AgentOverlayClearance.around(area, gesture)
     }
 
-    private fun showTap(x: Int, y: Int) {
-        GestureIndicator.showTap(context, x, y)
+    /** 虚拟屏内的点击光效由虚拟屏自身渲染，物理屏仍走原 GestureIndicator。 */
+    private fun showTap(x: Int, y: Int, displayId: Int = Display.DEFAULT_DISPLAY) {
+        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            VirtualDisplayController.emitTapEffect(x, y, longPress = false)
+        } else {
+            GestureIndicator.showTap(context, x, y)
+        }
     }
 
-    private fun showLongPress(x: Int, y: Int, durationMs: Int) {
-        GestureIndicator.showLongPress(context, x, y, durationMs)
+    private fun showLongPress(
+        x: Int,
+        y: Int,
+        durationMs: Int,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ) {
+        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            VirtualDisplayController.emitTapEffect(x, y, longPress = true)
+        } else {
+            GestureIndicator.showLongPress(context, x, y, durationMs)
+        }
     }
 
-    private fun showSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int) {
-        GestureIndicator.showSwipe(context, x1, y1, x2, y2, durationMs)
+    private fun showSwipe(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Int,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ) {
+        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            VirtualDisplayController.emitSwipeEffect(x1, y1, x2, y2, durationMs)
+        } else {
+            GestureIndicator.showSwipe(context, x1, y1, x2, y2, durationMs)
+        }
     }
 
     private data class AppInfo(
@@ -2065,11 +2239,16 @@ internal class AgentLocalTools(
     )
 
     private companion object {
+        /** 画布路径补 Root 探测的等待上限：超时即按当前 rootAvailable() 继续，不拖住工具链。 */
+        const val ROOT_PROBE_WAIT_MS = 2_000L
+
+        /** 启动确认轮询窗口：超时返回 pending，让模型先观察再操作。 */
+        const val LAUNCH_CONFIRM_TIMEOUT_MS = 3_000L
+
         /** 唯一事实源在 [Expert.MAX_PROMPT_CHARS]，这里只做别名，避免两处口径漂移。 */
         const val MAX_EXPERT_PROMPT_CHARS = Expert.MAX_PROMPT_CHARS
 
         val DEVICE_DIRECT_TOOL_NAMES = io.github.mangi.eta.agent.model.AgentPhoneToolCatalog.direct + setOf(
-            "virtual_screen",
             "set_alarm",
             "set_timer",
             "device_status",

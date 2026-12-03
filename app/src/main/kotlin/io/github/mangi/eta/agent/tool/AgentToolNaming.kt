@@ -55,7 +55,6 @@ internal object AgentToolNaming {
         "get_current_context" to "屏幕与界面|读当前时间与位置",
         "search_apps" to "屏幕与界面|查找已装应用",
         "launch_app" to "屏幕与界面|启动应用（真机）",
-        "lingscreen_open_app" to "屏幕与界面|启动应用（灵屏自动化）",
         "open_uri" to "屏幕与界面|把链接交给其他应用",
         "observe_screen" to "屏幕与界面|观察屏幕",
         "tap" to "屏幕与界面|按坐标点击",
@@ -78,7 +77,6 @@ internal object AgentToolNaming {
         "wait_for_package" to "屏幕与界面|等应用到前台",
         "open_system_panel" to "屏幕与界面|开通知栏或快捷开关",
         "press_key" to "屏幕与界面|按系统键",
-        "virtual_screen" to "屏幕与界面|灵屏控制",
         "inspect_app" to "屏幕与界面|查看应用信息",
         "app_state_control" to "屏幕与界面|停用或冻结应用",
 

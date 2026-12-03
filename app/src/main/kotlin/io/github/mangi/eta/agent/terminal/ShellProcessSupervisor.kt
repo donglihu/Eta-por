@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.terminal
 
+import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.safeLogType
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -56,10 +58,16 @@ internal class ShellProcessSupervisor(
             "Linux 工具环境仅支持 root identity"
         }
         if (environment.isLinux && identity == "root" && LinuxEnvironmentPaths.backendOf(linuxRootfsPath) == LinuxExecutionBackend.PROOT) return null
-        if (identity == "root" && !rootAvailable()) return null
+        if (identity == "root" && !rootAvailable()) {
+            logStartRejected("root_unavailable", identity)
+            return null
+        }
         val ownershipFile = runCatching {
             File.createTempFile("eta-terminal-", ".owner")
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: run {
+            logStartRejected("ownership_file_unavailable", identity)
+            return null
+        }
         val ownershipToken = UUID.randomUUID().toString().replace("-", "")
         val launcher = try {
             buildTrackedShellLauncher(
@@ -74,11 +82,13 @@ internal class ShellProcessSupervisor(
                 ptyCols = ptyCols,
                 ptyRows = ptyRows,
             )
-        } catch (_: IllegalArgumentException) {
+        } catch (rejected: IllegalArgumentException) {
             ownershipFile.delete()
+            logStartRejected("launcher_invalid_argument", identity, rejected)
             return null
-        } catch (_: java.io.IOException) {
+        } catch (rejected: java.io.IOException) {
             ownershipFile.delete()
+            logStartRejected("launcher_io", identity, rejected)
             return null
         }
         val process = runCatching {
@@ -91,8 +101,9 @@ internal class ShellProcessSupervisor(
                 builder.environment()["HOME"] = TerminalRuntime.userWorkspacePath
             }
             builder.redirectErrorStream(mergeStderr).start()
-        }.getOrElse {
+        }.getOrElse { throwable ->
             ownershipFile.delete()
+            logStartRejected("spawn_failed", identity, throwable)
             return null
         }
         val metadata = ProcessMetadata(identity, ownershipFile, ownershipToken)
@@ -108,6 +119,7 @@ internal class ShellProcessSupervisor(
         if (!accepted) {
             terminateAndReap(process, metadata)
             metadata.ownershipFile.delete()
+            logStartRejected("closing_during_start", identity)
             return null
         }
         val ownership = resolveProcessOwnership(metadata)
@@ -117,9 +129,23 @@ internal class ShellProcessSupervisor(
         if (ownership == null || !stillAccepted) {
             terminateAndReap(process, metadata)
             unregisterProcess(process)
+            logStartRejected(if (ownership == null) "ownership_unresolved" else "closed_after_start", identity)
             return null
         }
         return process
+    }
+
+    /**
+     * 启动被拒的唯一日志出口：把 identity 与 rootAvailable 判定值一起落日志。
+     * Root 桥建屏失败最常见的根因就是这里静默 return null，日志里看不到任何痕迹。
+     */
+    private fun logStartRejected(reason: String, identity: String, throwable: Throwable? = null) {
+        AndroidAgentLogger.warn(
+            "Shell process start rejected: reason=$reason identity=$identity " +
+                "rootAvailable=${rootAvailable()} " +
+                "exception=${throwable?.safeLogType() ?: "none"} " +
+                "security=${throwable is SecurityException}",
+        )
     }
 
     internal fun ownershipOf(process: Process): ShellProcessOwnership? {

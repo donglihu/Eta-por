@@ -396,13 +396,12 @@ internal object AutoBackupRunner {
         else -> bytes.toString() + " B"
     }
 
-    /** 轻量指纹：只读三个计数，不碰数据库文件本身。取不到时返回空串（空串不做跳过判断）。 */
+    /** 轻量指纹：只读两个计数，不碰数据库文件本身。取不到时返回空串（空串不做跳过判断）。 */
     private suspend fun fingerprint(context: Context): String = runCatching {
         val database = EtaDatabase.get(context)
         val conversations = database.conversationDao().conversationCount()
         val messages = database.conversationDao().messageCount()
-        val usage = database.tokenUsageDao().recordCount()
-        "c=$conversations;m=$messages;u=$usage"
+        "c=$conversations;m=$messages"
     }.getOrDefault("")
 
     private suspend fun runNow(

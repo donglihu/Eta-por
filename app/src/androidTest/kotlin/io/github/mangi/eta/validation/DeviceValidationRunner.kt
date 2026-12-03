@@ -34,7 +34,7 @@ import io.github.mangi.eta.core.AgentLogger
 import io.github.mangi.eta.data.datastore.SettingsDataStore
 import io.github.mangi.eta.data.model.AppearanceSettings
 import io.github.mangi.eta.ui.app.AgentAppTheme
-import io.github.mangi.eta.ui.screens.tasks.VirtualScreenSettingsScreen
+import io.github.mangi.eta.ui.screens.tasks.VirtualScreenAppConflictDialog
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.io.File
@@ -353,7 +353,6 @@ class DeviceValidationRunner : Instrumentation() {
         runOnMainSync {
             viewer.setContent {
                 AgentAppTheme(AppearanceSettings(), applyInterfaceScale = true) {
-                    VirtualScreenSettingsScreen(onBack = {})
                     VirtualScreenAppConflictDialog()
                 }
             }

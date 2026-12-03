@@ -1,5 +1,6 @@
 package io.github.mangi.eta.config
 
+import io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -29,12 +30,46 @@ class PrefsDefaultsTest {
                 Prefs.Keys.AGENT_THINKING_ENABLED to true,
                 Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED to true,
                 Prefs.Keys.AGENT_SUBAGENT_ENABLED to true,
+                // 虚拟屏后端开关：默认 false（与 Prefs.Keys.BOOLEAN_DEFAULTS 同源，规格 §5）。
+                // 默认关是刻意的：坐标工具尚未消费 activeDisplayId，后台画布对用户不可见、对模型点不着，
+                // 只有用户在设置页显式开启后才走虚拟屏（第三轮复审必修 1）。
+                Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED to false,
+            Prefs.Keys.OVERLAY_FLUID_DOWNGRADE to false,
             ),
             Prefs.Keys.BOOLEAN_DEFAULTS,
         )
         assertFalse(
             Prefs.Keys.BOOLEAN_DEFAULTS.containsKey(Prefs.Keys.POWER_KEY_ASSISTANT_TARGET),
         )
+    }
+
+    @Test
+    fun defaultVirtualDisplayFlagKeepsLaunchOnMainScreen() {
+        // 默认安装（用户没动开关）时 launch_app 必须留在主屏：开关默认 false，路由层直接判 virtual_disabled。
+        val defaultEnabled = Prefs.Keys.BOOLEAN_DEFAULTS[Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED]
+        assertEquals(false, defaultEnabled)
+        val defaultPlan = CanvasRoutingPolicy.decideLaunchPlan(
+            virtualDisplayEnabled = defaultEnabled == true,
+            backendAvailable = true,
+            requested = CanvasRoutingPolicy.RequestedDisplay.AUTO,
+            targetPackage = "com.tencent.mm",
+            foregroundPackageOnMainDisplay = "com.miui.home",
+            ownPackage = "io.github.mangi.eta",
+        )
+        assertEquals(CanvasRoutingPolicy.CanvasTarget.MAIN_DISPLAY, defaultPlan.target)
+        assertEquals("virtual_disabled", defaultPlan.reason)
+
+        // 用户显式打开开关且后端可用，才轮到后台画布（本任务不改变 decideLaunchPlan 语义，只改默认值）。
+        val enabledPlan = CanvasRoutingPolicy.decideLaunchPlan(
+            virtualDisplayEnabled = true,
+            backendAvailable = true,
+            requested = CanvasRoutingPolicy.RequestedDisplay.AUTO,
+            targetPackage = "com.tencent.mm",
+            foregroundPackageOnMainDisplay = "com.miui.home",
+            ownPackage = "io.github.mangi.eta",
+        )
+        assertEquals(CanvasRoutingPolicy.CanvasTarget.VIRTUAL_DISPLAY, enabledPlan.target)
+        assertEquals("auto_virtual", enabledPlan.reason)
     }
 
     @Test
@@ -69,6 +104,10 @@ class PrefsDefaultsTest {
                 Prefs.Keys.AGENT_THINKING_ENABLED,
                 Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED,
                 Prefs.Keys.AGENT_SUBAGENT_ENABLED,
+                // 该键必须留在 LOCAL_AGENT_KEYS：设置页写本地、reconcile 推送到 RemotePreferences，
+                // hook 侧 Prefs.isEnabled 才读得到（见 Prefs.isEnabled 的 localAgent ?: remote 分支）。
+                Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED,
+            Prefs.Keys.OVERLAY_FLUID_DOWNGRADE,
             ),
             Prefs.Keys.LOCAL_AGENT_KEYS,
         )

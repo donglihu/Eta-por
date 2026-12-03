@@ -39,7 +39,6 @@ import io.github.mangi.eta.agent.roleplay.RoleplayMessageLink
 import io.github.mangi.eta.agent.roleplay.RoleplayMessageState
 import io.github.mangi.eta.data.datastore.SettingsDataStore
 import io.github.mangi.eta.data.repository.CharacterRepository
-import io.github.mangi.eta.data.usage.TokenUsageRecorder
 import io.github.mangi.eta.agent.runtime.AgentEvent
 import io.github.mangi.eta.agent.runtime.AgentExecutionService
 import io.github.mangi.eta.agent.runtime.AgentExternalArchivePayload
@@ -3581,21 +3580,6 @@ internal class AgentAppState(
                 val usage = event.usage.toUi()
                 if (!usage.isEmpty) conversationIdForRun(runId)?.let { id -> conversationsById[id]?.let {
                     updateConversation(id, it.copy(lastModelUsage = usage))
-                    scope.launch(Dispatchers.IO) {
-                        TokenUsageRecorder.recordUsage(
-                            context = appContext,
-                            conversationId = id,
-                            modelId = it.modelId,
-                            contextTokens = usage.contextTokens,
-                            inputTokens = usage.inputTokens,
-                            outputTokens = usage.outputTokens,
-                            reasoningTokens = usage.reasoningTokens,
-                            cachedTokens = usage.cachedTokens,
-                            cacheWriteTokens = usage.cacheWriteTokens,
-                            requestKind = usage.requestKind,
-                            durationMs = usage.requestDurationMs,
-                        )
-                    }
                 } }
                 updateRunTrace(runId) { messages -> runMessageProjector.applyEvent(runId, event, messages) }
             }

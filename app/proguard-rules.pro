@@ -70,6 +70,21 @@
 -keep class io.github.mangi.eta.agent.display.RootDisplayCommandMain {
     public static void main(java.lang.String[]);
 }
+# 虚拟屏桥接入口同样由 app_process 以固定类名启动；类名或成员被裁剪/改写，
+# 子进程加载阶段即抛 ClassNotFoundException 并 SIGABRT（真机实测连续崩溃）。
+-keep class io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayCommandMain {
+    <init>(...);
+    *;
+}
+# 特权子进程经受保护的 ContentProvider 按名取 Surface，登记表整体保留避免被内联/裁剪。
+-keep class io.github.mangi.eta.agent.virtualdisplay.VirtualDisplaySurfaceRegistry {
+    <init>(...);
+    *;
+}
+# 虚拟屏点按光效入口：验收要在 release dex 里按名核对（R8 默认会改名）。
+-keepclassmembers class io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController {
+    public void emitTapEffect(int, int, boolean);
+}
 -keep class io.github.mangi.eta.agent.display.VirtualScreenRootTextInput {
     public static void main(java.lang.String[]);
 }

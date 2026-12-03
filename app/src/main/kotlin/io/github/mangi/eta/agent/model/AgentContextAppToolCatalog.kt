@@ -50,7 +50,7 @@ internal object AgentContextAppToolCatalog {
             .put(
                 AgentToolSchema.function(
                     name = "launch_app",
-                    description = "在【真机】上启动一个已安装 Android 应用，用户能立刻在自己手机上看到。用户说「打开微信」「切到某应用」这类一次性指令时用它。不会创建灵屏会话，后续点击也留在真机。优先提供 package_name；只有应用名时允许模糊匹配，匹配多个会返回候选而不会启动。",
+                    description = "启动一个已安装 Android 应用。默认在【真机】主屏打开，用户能立刻看到，后续点击也留在真机；不会创建灵屏会话。当用户在设置里开启「后台虚拟屏」且画布可见（有悬浮窗权限）时，普通调用可能被判到后台虚拟屏执行，此时返回 JSON 的 canvas=virtual、canvas_reason 给出判定依据、display_id 是那块屏；canvas=virtual 时坐标与文本工具已经跟着这块屏走：先按返回的 display_id 调用 observe_screen，再正常 tap / swipe / type_text（不要把截图上的坐标直接当 screen 坐标）。canvas=main 且 canvas_reason 为 canvas_not_visible / virtual_disabled / main_only_package / already_on_main 都表示留在主屏。优先提供 package_name；只有应用名时允许模糊匹配，匹配多个会返回候选而不会启动。",
                     parameters = JSONObject()
                         .put("type", "object")
                         .put(
@@ -68,29 +68,35 @@ internal object AgentContextAppToolCatalog {
                                         .put("type", "string")
                                         .put("description", "应用显示名，例如 QQ")
                                 )
+                                .put(
+                                    "display",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("enum", JSONArray().put("auto").put("virtual").put("main"))
+                                        .put(
+                                            "description",
+                                            "可选画布倾向，默认 auto。auto：已开启后台虚拟屏且画布可见时可能进后台画布；" +
+                                                "virtual：要求后台画布（条件不满足会回退主屏并在 canvas_reason 说明）；" +
+                                                "main：强制主屏，不碰后台画布。其它取值返回 INVALID_ARGUMENT。"
+                                        )
+                                )
                         )
                 )
             )
             .put(
                 AgentToolSchema.function(
-                    name = "lingscreen_open_app",
-                    description = "在【灵屏】（独立虚拟屏）里打开应用，画面出现在悬浮窗中，真机屏幕不受影响。仅在需要在该应用内连续操作（点击、输入、翻页、下单、填写表单）时使用；需要用户亲眼确认或只需打开看一眼时，改用 launch_app。调用后本次任务的后续 UI 工具都会作用于灵屏。灵屏未开启时返回 LINGSCREEN_DISABLED。",
+                    name = "present_to_user",
+                    description = "将后台虚拟屏中已经准备就绪的应用画面无缝放大并移交到物理主屏前台，供用户直接查看、完成验证或确认付款。当任务在虚拟屏内已完成前置操作、到达收银台/二维码/结果页，或遇到安全窗口需要用户本人操作时调用。",
                     parameters = JSONObject()
                         .put("type", "object")
                         .put(
                             "properties",
                             JSONObject()
                                 .put(
-                                    "package_name",
+                                    "reason",
                                     JSONObject()
                                         .put("type", "string")
-                                        .put("description", "精确 Android 包名，例如 com.tencent.mm")
-                                )
-                                .put(
-                                    "app_name",
-                                    JSONObject()
-                                        .put("type", "string")
-                                        .put("description", "应用显示名，例如 微信")
+                                        .put("description", "可选，向用户呈现画面的简短原因，例如“已到达支付确认页”")
                                 )
                         )
                 )
@@ -98,7 +104,7 @@ internal object AgentContextAppToolCatalog {
             .put(
                 AgentToolSchema.function(
                     name = "open_uri",
-                    description = "把一个确定有效的 URI 显式交给 Android 外部应用处理，例如 https、tel、geo 或应用 deep link。它不用于读取网页或网页交互。不要编造 URI。",
+                    description = "把一个确定有效的 URI 显式交给 Android 外部应用处理，例如 https、tel、geo 或应用 deep link。它不用于读取网页或网页交互。不要编造 URI。与 launch_app 共用同一套画布判定（本工具固定 auto，不接受 display 参数）：开启后台虚拟屏且画布可见时可能在后台画布打开并返回 canvas=virtual 与 display_id，否则 canvas=main、canvas_reason 说明原因（canvas_not_visible / virtual_disabled / backend_unavailable / already_on_main 等）；canvas=virtual 时坐标工具已跟着该屏走：先 observe_screen 拿到该屏的节点/截图，再正常 tap / swipe / type_text。",
                     parameters = JSONObject()
                         .put("type", "object")
                         .put(

@@ -1,6 +1,7 @@
 package io.github.mangi.eta.agent.overlay
 
 import io.github.mangi.eta.agent.runtime.AgentEvent
+import io.github.mangi.eta.agent.tool.AgentToolRequirements
 
 /**
  * Decides when the system-level operation overlay should become visible.
@@ -9,6 +10,9 @@ import io.github.mangi.eta.agent.runtime.AgentEvent
  * all have good homes in the main conversation UI. The global overlay is
  * reserved for tools that actively inspect or drive the foreground Android
  * interface.
+ *
+ * 工具名集合已迁移到 [AgentToolRequirements]（gui / foregroundDriver / 前台意图兜底），
+ * 这里只保留事件→判定口径，不再硬编码工具名字面量。
  */
 internal object AgentOverlayVisibilityPolicy {
     fun shouldRevealFor(event: AgentEvent): Boolean = when (event) {
@@ -54,40 +58,25 @@ internal object AgentOverlayVisibilityPolicy {
             event.name.isForegroundOperationTool()
 
     private fun String?.isForegroundOperationTool(): Boolean =
-        this?.trim()?.lowercase() in foregroundOperationTools
+        AgentToolRequirements.requiresGuiControl(this)
 
     private fun String?.isForegroundDrivingTool(): Boolean =
-        this?.trim()?.lowercase() in foregroundDrivingTools
+        AgentToolRequirements.drivesForeground(this)
 
     private fun String?.requiresEntrySurfaceDismissal(): Boolean =
-        this?.trim()?.lowercase() in entrySurfaceDismissalTools
+        AgentToolRequirements.requiresGuiControl(this) ||
+            AgentToolRequirements.hasForegroundIntentFallback(this)
 
-    private val foregroundDrivingTools = setOf(
-        "launch_app",
-        "lingscreen_open_app",
-        "open_uri",
-        "tap",
-        "tap_area",
-        "tap_element",
-        "long_press",
-        "long_press_element",
-        "swipe",
-        "scroll",
-        "scroll_element",
-        "type_text",
-        "input_text",
-        "replace_text",
-        "clear_text",
-        "paste_text",
-        "press_key",
-        "open_system_panel",
-    )
+    /**
+     * Eta 前台让位判定（上游同名函数的本地口径）：
+     * 胶囊浮窗栈只跟随后台虚拟屏任务——虚拟屏激活且 Eta 不在前台时才展示；
+     * 纯主屏/普通回复任务一律不弹浮窗，只走 RunProgressNotifier 通知。
+     * [handoffSource] 仅为上游签名对齐保留，本地展示口径不依赖它。
+     */
+    internal fun shouldSuppressOverlayInEtaUi(
+        handoffSource: String?,
+        etaUiInForeground: Boolean,
+        virtualDisplayActive: Boolean = false,
+    ): Boolean = !virtualDisplayActive || etaUiInForeground
 
-    private val foregroundOperationTools = setOf(
-        "observe_screen",
-        *foregroundDrivingTools.toTypedArray(),
-    )
-
-    private val entrySurfaceDismissalTools =
-        foregroundOperationTools + setOf("set_alarm", "set_timer")
 }

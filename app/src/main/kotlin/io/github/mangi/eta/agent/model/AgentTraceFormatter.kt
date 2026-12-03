@@ -35,7 +35,7 @@ internal class AgentTraceFormatter {
             "get_clipboard" -> "读取剪贴板"
             "search_apps" -> summarizeQueryArguments("搜索应用", toolCall.argumentsJson)
             "launch_app" -> "打开应用"
-            "lingscreen_open_app" -> "在灵屏打开应用"
+            "present_to_user" -> "呈现到主屏"
             "get_current_context" -> "读取时间与位置"
             "observe_screen" -> summarizeObservationArguments(toolCall.argumentsJson)
             "tap" -> summarizePointArguments("点击屏幕", toolCall.argumentsJson)
@@ -303,7 +303,7 @@ internal class AgentTraceFormatter {
             "memory_get", "memory_write", "character_memory_get", "character_memory_write" ->
                 json?.let { summarizeMemoryResult(toolName, it) } ?: "完成"
             "search_apps" -> json?.let(::summarizeSearchAppsResult) ?: "完成"
-            "launch_app", "lingscreen_open_app" -> json?.let(::summarizeLaunchAppResult) ?: "已打开"
+            "launch_app" -> json?.let(::summarizeLaunchAppResult) ?: "已打开"
             "skills_list", "skills_list_curated", "skills_inspect_github", "skills_install_from_github" -> json?.let {
                 summarizeSkillResult(toolName, it) ?: summarizeGenericResult(it, result)
             } ?: "完成"

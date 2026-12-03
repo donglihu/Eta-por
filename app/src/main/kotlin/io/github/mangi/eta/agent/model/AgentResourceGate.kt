@@ -63,7 +63,7 @@ internal object AgentResourceGate {
      * 屏幕槽 key 来源：默认全局 `main`；生产侧由 `AgentRuntimeRunExecutor` 注入
      * 「该会话有活跃灵屏 → `ls:<conversationKey>`」。
      *
-     * 为什么需要注入：灵屏是**按 owner 多开**的（`VirtualScreenSession.isActive(owner)`），
+     * 为什么需要注入：灵屏是**按 owner 多开**的（display 层的 isActive(owner) 判定），
      * 两个会话各有一块屏。槽位若恒定 `main`，A 会话在滑屏时 B 会话的屏幕动作会排同一个队，
      * 等满 [DEFAULT_WAIT_MS] 后退化成 RESOURCE_BUSY——并发会话的收益被抹平。
      * 注入点必须放在 runtime 包（那边本来就依赖 `agent/display`），model 包不反向依赖显示层。

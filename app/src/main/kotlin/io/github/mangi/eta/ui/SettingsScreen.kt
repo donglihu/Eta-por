@@ -12,7 +12,6 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AccountTree
-import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
@@ -512,11 +511,7 @@ private fun SettingsPageContent(
                         onClick = { onNavigate(AppRoute.Tasks) },
                     )
                     EtaPreferenceDivider()
-                    EtaArrowPreference(
-                        title = stringResource(R.string.lingscreen_entry_title),
-                        startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Smartphone, tint = EtaPreferenceColors.Blue) },
-                        onClick = { onNavigate(AppRoute.VirtualScreen) },
-                    )
+                    VirtualDisplayBackendPref()
                     EtaPreferenceDivider()
                     EtaArrowPreference(
                         title = stringResource(R.string.route_subagents),
@@ -914,18 +909,6 @@ private fun SettingsPageContent(
                     )
                     EtaPreferenceDivider()
                     EtaArrowPreference(
-                        title = "日志",
-                        summary = "实时日志 · 等级筛选 · 搜索 · 复制",
-                        startAction = {
-                            EtaPreferenceIcon(
-                                icon = Icons.Rounded.Terminal,
-                                tint = EtaPreferenceColors.Blue,
-                            )
-                        },
-                        onClick = { onNavigate(AppRoute.LogViewer) },
-                    )
-                    EtaPreferenceDivider()
-                    EtaArrowPreference(
                         title = stringResource(R.string.diag_patrol_title),
                         summary = stringResource(R.string.diag_patrol_entry_summary),
                         startAction = {
@@ -936,39 +919,6 @@ private fun SettingsPageContent(
                         },
                         onClick = { onNavigate(AppRoute.DiagnosticsPatrol) },
                     )
-                }
-            }
-
-            item(key = "section_about") {
-                if (!sectionVisible("section_about")) return@item
-                EtaPreferenceGroupTitle(stringResource(R.string.ui_about_bed172))
-                EtaPreferenceGroup {
-                    EtaArrowPreference(
-                        title = stringResource(R.string.usage_stats_title),
-                        summary = stringResource(R.string.usage_stats_summary),
-                        startAction = {
-                            EtaPreferenceIcon(
-                                icon = Icons.Rounded.BarChart,
-                                tint = EtaPreferenceColors.Green,
-                            )
-                        },
-                        onClick = { onNavigate(AppRoute.TokenUsage) },
-                    )
-
-                    EtaPreferenceDivider()
-                    EtaArrowPreference(
-                        title = stringResource(R.string.data_usage_title),
-                        summary = stringResource(R.string.data_usage_summary),
-                        startAction = {
-                            EtaPreferenceIcon(
-                                icon = Icons.Rounded.Inventory2,
-                                tint = EtaPreferenceColors.Blue,
-                            )
-                        },
-                        onClick = { onNavigate(AppRoute.DataUsage) },
-                    )
-
-
                 }
             }
         }
@@ -990,6 +940,32 @@ private fun SettingsPageContent(
  * 配置来源由调用方按能力边界传入。Hook 开关仍可能因 LSPosed 未连接而禁用；Agent
  * Runtime 开关始终使用 App 本地配置。
  */
+/** 后台虚拟屏执行：AI 在后台虚拟屏里打开应用；关闭后一律走物理主屏。开关值存 Agent 本地配置，hook 侧经 RemotePreferences 读同一个键。 */
+@Composable
+private fun VirtualDisplayBackendPref() {
+    val agentPrefs = remember { Prefs.localAgentPreferences() }
+    val key = Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED
+    val default = Prefs.Keys.BOOLEAN_DEFAULTS[key] ?: true
+    var enabled by remember(agentPrefs) {
+        mutableStateOf(agentPrefs?.getBoolean(key, default) ?: default)
+    }
+    EtaSwitchPreference(
+        title = stringResource(R.string.virtual_display_backend_enable),
+        checked = enabled,
+        enabled = agentPrefs != null,
+        onCheckedChange = { value ->
+            val target = agentPrefs ?: return@EtaSwitchPreference
+            if (target.edit().putBoolean(key, value).commit()) {
+                enabled = value
+                // 复用既有通道：本地 Agent 配置 -> RemotePreferences（LSPosed 数据库）；
+                // hook 侧每次 createVirtualDisplay 都重读 Prefs.isEnabled，下一次建屏即生效。
+                Prefs.reconcileAgentPreferences(EtaApp.serviceInstance)
+            }
+        },
+        startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Layers) },
+    )
+}
+
 /** 流体云常驻：与灵屏解耦，属于全局流体云行为。 */
 @Composable
 private fun FluidPinnedPref() {
@@ -1177,6 +1153,13 @@ private fun FluidDowngradePref() {
             io.github.mangi.eta.agent.runtime.FluidNotificationPolicy.set(value)
             scope.launch {
                 SettingsDataStore.updateSettings { it.copy(overlayFluidDowngrade = value) }
+                // 同步一份到 RemotePreferences：Hook 侧（vivo Copilot 进程）的任务灵动岛读这份配置，
+                // DataStore 只有 Eta 进程可见。写失败只影响外部接管的岛，通知降级本身不受影响。
+                runCatching {
+                    Prefs.remotePreferencesForUi(EtaApp.serviceInstance)?.let { remotePrefs ->
+                        Prefs.putBooleanForUi(remotePrefs, Prefs.Keys.OVERLAY_FLUID_DOWNGRADE, value)
+                    }
+                }
                 runCatching {
                     context.startService(
                         Intent(context, io.github.mangi.eta.agent.runtime.AgentRuntimeService::class.java)
@@ -1428,12 +1411,12 @@ private val SETTINGS_SEARCH_INDEX = listOf(
             R.string.settings_section_extensions,
             R.string.ui_memory_b55ff5,
             R.string.automation_title,
-            R.string.lingscreen_entry_title,
+            R.string.virtual_display_backend_enable,
             R.string.route_subagents,
             R.string.route_skills,
             R.string.route_mcp_servers,
         ),
-        keywords = "扩展 自动化 上下文 记忆 memory 记忆注入 自动任务 定时 计划 触发 automation 灵屏 屏幕 小窗 子智能体 子代理 subagent skills 技能 mcp 服务器 server",
+        keywords = "扩展 自动化 上下文 记忆 memory 记忆注入 自动任务 定时 计划 触发 automation 后台虚拟屏 虚拟屏 屏幕 小窗 子智能体 子代理 subagent skills 技能 mcp 服务器 server",
     ),
     SettingsSearchEntry(
         sectionKey = "section_persona",
@@ -1495,15 +1478,6 @@ private val SETTINGS_SEARCH_INDEX = listOf(
             R.string.diag_patrol_title,
         ),
         keywords = "诊断 维护 自检 体检 一致性 诊断与日志 日志 崩溃 诊断包 导出 分享 极致自动排查 自动排查 巡检 排查 定时巡检 周期 保留 份数 提醒 异常 报告 测试 隐私 同意 训练 撤回",
-    ),
-    SettingsSearchEntry(
-        sectionKey = "section_about",
-        labels = listOf(
-            R.string.ui_about_bed172,
-            R.string.usage_stats_title,
-            R.string.data_usage_title,
-        ),
-        keywords = "关于 版本 版本号 更新 开源 许可 协议全文 用量 统计 token 消耗 花费 数据占用 清理 数据库 缓存 大小 存储",
     ),
 )
 

@@ -94,6 +94,11 @@ internal class AgentRuntimeIslandBridge(
         if (closed) return@onMain
         clearCurrent()
         // VivoHooks already owns the early/native takeover lifecycle and its island.
+        // 「通知不进流体云」降级开关同样管住 vivo 原子岛：降级时不接管流体云，普通通知照发。
+        if (!FluidNotificationPolicy.allowsFluid()) {
+            unbind()
+            return@onMain
+        }
         if (request.handoff?.source == VivoHandoff.SOURCE || !supportsCopilot()) {
             unbind()
             return@onMain
@@ -154,6 +159,17 @@ internal class AgentRuntimeIslandBridge(
         sendCurrent()
         main.removeCallbacks(release)
         main.postDelayed(release, if (state == VivoIslandNotifications.State.CANCELLED) 5_000L else 30_000L)
+    }
+
+    /** 「流体云通知降级」开关切换（设置页 ACTION_REFRESH_FLUID）：降级立即撤岛；恢复则把当前会话重新推上去。 */
+    fun onFluidPolicyChanged() = onMain {
+        if (closed) return@onMain
+        if (FluidNotificationPolicy.allowsFluid()) {
+            current?.let { sendCurrent() }
+        } else if (current?.state == VivoIslandNotifications.State.RUNNING) {
+            clearCurrent()
+            unbind()
+        }
     }
 
     fun close() = onMain {

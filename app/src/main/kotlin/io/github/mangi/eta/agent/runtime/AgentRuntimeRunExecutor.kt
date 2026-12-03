@@ -259,7 +259,6 @@ internal class AgentRuntimeRunExecutor(
                 context = appContext,
                 logger = AndroidAgentLogger,
                 browserRunId = request.runId,
-                virtualScreenOwner = request.virtualScreenOwner,
                 isRunCancelled = { runController.isCancelled },
                 // 上游 36b1c77f：read_image 等图片摄入按当前渠道预算编码（Anthropic 3.5 MB / 其它 8 MB）。
                 imageBudgetProvider = {

@@ -36,17 +36,17 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.device.RootAccess
-import io.github.mangi.eta.agent.display.VirtualScreenRoutingPolicy
-import io.github.mangi.eta.agent.display.VirtualScreenSession
-import io.github.mangi.eta.agent.display.VirtualScreenNotification
 import io.github.mangi.eta.agent.media.AgentImageCodec
 import io.github.mangi.eta.agent.model.AgentModelClient
+import io.github.mangi.eta.agent.overlay.AgentCapsuleDelegate
+import io.github.mangi.eta.agent.overlay.AgentCapsuleWindowHost
 import io.github.mangi.eta.agent.overlay.AgentHapticFeedback
 import io.github.mangi.eta.agent.overlay.AgentOverlayPhase
 import io.github.mangi.eta.agent.overlay.AgentOverlayState
 import io.github.mangi.eta.agent.overlay.AgentOverlayStatus
 import io.github.mangi.eta.agent.overlay.AgentOverlayVisibilityPolicy
 import io.github.mangi.eta.agent.overlay.applyEvent
+import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.ModuleConfig
@@ -110,10 +110,46 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         state.value = state.value.copy(runningSessions = trimmed)
     }
 
-    /** 任务收尾：只记状态；悬浮胶囊已移除，不再弹任何窗口。 */
+    /**
+     * 任务收尾：改显上游同款半屏结果卡片（复制/完成/打开画面），并撤掉胶囊与边缘光。
+     * 弹卡条件收紧为虚拟屏任务（本 run 用过虚拟屏且快照仍 active）；非虚拟屏任务
+     * 完成/停止一律不弹卡，只保留 TaskCompletionNotifier 完成通知。
+     * keepVisible 旧语义（主屏前台工具触发卡片）随口径收紧一并作废，仅为调用点兼容保留。
+     */
+    @Suppress("UNUSED_PARAMETER")
     private fun enterFinalState(finalState: AgentOverlayState, keepVisible: Boolean = false) {
         state.value = finalState
         hasExecutedForegroundTool = false
+        AgentCapsuleWindowHost.setMainScreenOperating(false)
+        val snapshot = VirtualDisplayController.snapshots.value
+        val hasVdApp = snapshot.active && snapshot.packageName.isNotBlank()
+        if (!hasVdApp) {
+            // 老大口径：结果卡只在本次运行实际用过虚拟屏（快照 active 且有前台包名）时弹；
+            // 纯主屏任务一律不弹浮层卡片，直接收尾，只保留 TaskCompletionNotifier 完成通知。
+            mainHandler.post { dismissAndStop() }
+            return
+        }
+        runCatching {
+            AgentCapsuleWindowHost.showResultCard(
+                owner = this,
+                delegate = capsuleDelegate,
+                finalState = finalState,
+                hasVirtualDisplayApp = hasVdApp,
+                onOpenVirtualApp = if (hasVdApp) {
+                    {
+                        kotlin.concurrent.thread(name = "eta-vd-result-handoff", isDaemon = true) {
+                            runCatching { VirtualDisplayController.handoffToMainDisplay(this@AgentRuntimeService) }
+                        }
+                    }
+                } else {
+                    null
+                },
+            )
+        }.onFailure { throwable ->
+            AndroidAgentLogger.warnThrottled("runtime_result_card_failed") {
+                "Agent runtime result card failed: type=${throwable.safeLogType()}"
+            }
+        }
     }
 
     /** 没有任务在跑就退出服务；并发时不能把别人的 run 一起带走。 */
@@ -146,7 +182,60 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                     this@AgentRuntimeService,
                     next.status.takeIf { runningSessionCount() > 0 },
                 )
+                // 上游胶囊/边缘光浮窗随状态同步出现与收起；Eta 前台且无虚拟屏时让位。
+                AgentCapsuleWindowHost.onRunStateChanged(
+                    this@AgentRuntimeService,
+                    capsuleDelegate,
+                    next,
+                )
             }
+    }
+
+    /**
+     * 上游胶囊浮窗的本地控制桥：暂停/继续/停止/补充直接复用本地运行时已有动作。
+     */
+    private val capsuleDelegate = object : AgentCapsuleDelegate {
+        override fun controlRunId(): String? = sessions.keys.firstOrNull()
+
+        override fun onPause(runId: String?) = requestPause(runId)
+
+        override fun onResume() = requestResume(controlRunId())
+
+        override fun onStop(runId: String?) {
+            val id = runId ?: controlRunId()
+            if (id == null) {
+                requestStop()
+            } else {
+                cancelRun(id)
+            }
+        }
+
+        override fun onSupplement(text: String) {
+            val runId = controlRunId()
+            val conversationId = runId?.let { runningSessionInfo[it]?.conversationId }.orEmpty()
+            requestSupplement(text, conversationId)
+        }
+
+        override fun onOpenEta() {
+            AgentCapsuleWindowHost.openEtaConversation(this@AgentRuntimeService, resultConversationId)
+        }
+
+        override fun onResultDismissed() {
+            mainHandler.post {
+                if (runningSessionCount() == 0 && pendingStartRequests.isEmpty() && VirtualDisplayController.snapshots.value.active) {
+                    // 上轮任务的虚拟屏没人接手（用户没点「打开画面」）：必须归还，
+                    // 否则快照一直 active，新会话的胶囊会凭空带着上一任务的画布。
+                    kotlin.concurrent.thread(name = "eta-vd-result-release", isDaemon = true) {
+                        runCatching { VirtualDisplayController.release(this@AgentRuntimeService) }
+                    }
+                }
+                dismissAndStop()
+            }
+        }
+
+        override fun hasActiveRuns(): Boolean = runningSessionCount() > 0
+
+        override fun etaUiInForeground(): Boolean = MainActivity.isInForeground
     }
     private var hasExecutedForegroundTool = false
     /**
@@ -212,7 +301,11 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             ACTION_PAUSE_RUN -> requestPause(intent.getStringExtra(EXTRA_RUN_ID))
             ACTION_RESUME_RUN -> requestResume(intent.getStringExtra(EXTRA_RUN_ID))
             ACTION_STOP_RUN -> cancelRun(intent.getStringExtra(EXTRA_RUN_ID).orEmpty())
-            ACTION_REFRESH_FLUID -> RunProgressNotifier.refreshIdle(this, fluidPinned())
+            ACTION_REFRESH_FLUID -> {
+                RunProgressNotifier.refreshFluidPolicy(this, fluidPinned())
+                // 灵动岛桥跟随「流体云通知降级」开关：降级立即撤岛，恢复则重推当前会话。
+                islandBridge.onFluidPolicyChanged()
+            }
             ACTION_SUPPLEMENT_RUN -> requestSupplement(
                 intent.getStringExtra(EXTRA_SUPPLEMENT_TEXT).orEmpty(),
                 intent.getStringExtra(EXTRA_SUPPLEMENT_CONVERSATION_ID).orEmpty(),
@@ -264,6 +357,12 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 }
             }
         islandBridge.close()
+        AgentCapsuleWindowHost.removeAll()
+        runCatching {
+            if (VirtualDisplayController.snapshots.value.active) {
+                VirtualDisplayController.release(this)
+            }
+        }
         resultIo.shutdownNow()
         // 不移除 mainHandler 回调：onDestroy 后执行线程的事件投递与收尾回调仍需执行，
         // 若全量移除会丢掉尚未执行的 postTerminalOverlay，导致会话卡在 sessions 里。
@@ -582,14 +681,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 ?.let { AgentUiHandoffPayload.from(it.payload).title }
                 .orEmpty(),
             eventSink = { event ->
-                val current = sessionFor(request.runId)
-                if (current != null && event is AgentEvent.ToolStarted &&
-                    (event.name in VirtualScreenRoutingPolicy.uiTools || event.name == "virtual_screen") &&
-                    SettingsDataStore.cachedVirtualScreenEnabled()
-                ) {
-                    current.virtualUiRouted.set(true)
-                }
-                val virtualScreen = current?.let { usesVirtualUi(it) } == true
+                // 灵屏已下线：不再有按会话的虚拟 UI 路由，事件一律按主屏口径外发。
+                val virtualScreen = false
                 RunProgressNotifier.note(request.runId, event)
                 islandBridge.update(request.runId, event, virtualScreen)
                 sendEventTo(replyTo, event, virtualScreen)
@@ -599,7 +692,6 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 sendResultTo(replyTo, result)
             },
         )
-        session.virtualUiRouted.set(VirtualScreenSession.isOwnedBy(request.virtualScreenOwner))
         // Root 入口保留原有绑定服务生命周期；新增 FGS 不能成为厂商后台入口的新前置权限。
         val allowBoundFallback = RootAccess.isGranted || automated
         val executionHeld = AgentExecutionService.acquire(
@@ -746,11 +838,9 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         if (sessionFor(session.runId) !== session) return
         val revealsOperation = AgentOverlayVisibilityPolicy.shouldRevealFor(event)
         val dismissesEntrySurface = AgentOverlayVisibilityPolicy.shouldDismissEntrySurfaceFor(event)
-        val virtualScreenEnabled = (revealsOperation || dismissesEntrySurface || event is AgentEvent.ToolStarted) &&
-            SettingsDataStore.cachedVirtualScreenEnabled()
-        val virtualUi = usesVirtualUi(session, virtualScreenEnabled)
-        val revealsForegroundOperation = !virtualUi && revealsOperation
-        val requiresEntrySurfaceDismissal = !virtualUi && dismissesEntrySurface
+        // 灵屏已下线：前台光效与入口窗口不再按虚拟屏路由分流，口径回到主屏。
+        val revealsForegroundOperation = revealsOperation
+        val requiresEntrySurfaceDismissal = dismissesEntrySurface
         val entrySurfaceReady = if (requiresEntrySurfaceDismissal && entrySurfaceGuard != null) {
             runCatching { entrySurfaceGuard.dismissOnce() }.getOrDefault(false)
         } else {
@@ -758,20 +848,39 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         }
         mainHandler.post {
             if (sessionFor(session.runId) !== session) return@post
+            // 边沿值必须先于置位捕获，否则首个前台工具的 ToolStarted 已把标志置 true，
+            // 震动边沿恒为 false 永不触发（审核员必修③）。
+            val firstForegroundUse = !hasExecutedForegroundTool
             if (
-                !virtualUi && AgentOverlayVisibilityPolicy.shouldRecordForegroundExecution(
+                AgentOverlayVisibilityPolicy.shouldRecordForegroundExecution(
                     event,
                     entrySurfaceReady,
                 )
             ) {
                 hasExecutedForegroundTool = true
             }
+            // 边缘光只跟随主屏操作：前台 GUI 工具执行期间点亮，工具结束/转入虚拟屏即熄灭。
+            when (event) {
+                is AgentEvent.ToolStarted ->
+                    AgentCapsuleWindowHost.setMainScreenOperating(
+                        AgentOverlayVisibilityPolicy.isForegroundOperationTool(event.name),
+                    )
+                is AgentEvent.ToolFinished,
+                is AgentEvent.HostedToolStarted,
+                is AgentEvent.HostedToolFinished,
+                -> AgentCapsuleWindowHost.setMainScreenOperating(false)
+                else -> Unit
+            }
             if (session.isTerminal) return@post
             runCatching {
                 state.value = state.value.applyEvent(event)
                 syncRunningSessions()
                 if (revealsOperation && entrySurfaceReady) {
-                    AgentHapticFeedback.perform(this, AgentHapticFeedback.Type.RUN_STARTED)
+                    // 上游口径：只在本次 run 首次命中前台工具时震一次（hasExecutedForegroundTool
+                    // false→true 的边沿），不要每个 tap/swipe 都连续震动。
+                    if (firstForegroundUse) {
+                        AgentHapticFeedback.perform(this, AgentHapticFeedback.Type.RUN_STARTED)
+                    }
                 }
             }.onFailure { throwable ->
                 AndroidAgentLogger.warnThrottled("runtime_overlay_event_failed") {
@@ -837,7 +946,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             // 之前它排在那句 return 后面，等于永远不发——实测通知渠道压根没被创建过。
             io.github.mangi.eta.core.EtaTrace.log(
                 "completion.route",
-                "routed=" + session.virtualUiRouted.get() + " ok=" + result.ok + " runId=" + session.runId,
+                "ok=" + result.ok + " runId=" + session.runId,
             )
             // 所有对话跑完都发结束通知：以前只有灵屏路由的 run 才有，
             // 普通对话切走后用户不知道结果。ID 与会话绑定，并发不会互相覆盖。
@@ -1248,10 +1357,16 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     private fun refreshOverlayPhase() {
         val running = runningSessionCount()
         val paused = RunControl.state.value.pausedRuns.count { sessions.containsKey(it) }
+        val wasPaused = state.value.phase == AgentOverlayPhase.PAUSED
+        val nowRunning = running > 0 && paused < running
         state.value = state.value.copy(
-            phase = if (running > 0 && paused >= running) AgentOverlayPhase.PAUSED
-            else AgentOverlayPhase.RUNNING,
-            status = if (paused > 0) AgentOverlayStatus.Paused else AgentOverlayStatus.Reasoning,
+            phase = if (nowRunning) AgentOverlayPhase.RUNNING else AgentOverlayPhase.PAUSED,
+            // 上游口径：PAUSED→恢复显示「继续中」而不是跳回「思考中」。
+            status = when {
+                paused > 0 -> AgentOverlayStatus.Paused
+                nowRunning && wasPaused -> AgentOverlayStatus.Continuing
+                else -> AgentOverlayStatus.Reasoning
+            },
         )
     }
 
@@ -1392,9 +1507,6 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     private fun fluidPinned(): Boolean = runCatching {
         runBlocking { SettingsDataStore.settings() }.overlayFluidPinned
     }.getOrDefault(false)
-
-    private fun usesVirtualUi(session: AgentRuntimeSession, virtualScreenEnabled: Boolean = false): Boolean =
-        (session.virtualUiRouted.get() || virtualScreenEnabled) && !session.mainScreenFallbackApproved.get()
 
     private fun finishedNoticeState(finalState: AgentOverlayState): AgentOverlayState {
         val failed = finalState.phase == io.github.mangi.eta.agent.overlay.AgentOverlayPhase.FAILED

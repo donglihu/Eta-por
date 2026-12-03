@@ -36,13 +36,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -57,9 +55,6 @@ import io.github.mangi.eta.ui.components.CharacterAvatar
 import io.github.mangi.eta.ui.components.ConversationSidePaneScaffold
 import io.github.mangi.eta.ui.components.MiuixBackButton
 import io.github.mangi.eta.ui.components.RoleplayChatUi
-import io.github.mangi.eta.ui.components.ShortcutIcon
-import io.github.mangi.eta.ui.components.openVirtualScreen
-import io.github.mangi.eta.ui.components.rememberVirtualScreenMenuEntries
 import io.github.mangi.eta.ui.components.TopBarBackdrop
 import io.github.mangi.eta.ui.components.captureForTopBar
 import io.github.mangi.eta.ui.components.rememberTopBarBackdrop
@@ -438,35 +433,13 @@ private fun TopBarOverflowMenu(
             alignment = PopupPositionProvider.Align.End,
             onDismissRequest = { showMenu = false },
         ) {
-            val context = LocalContext.current
-            val scope = rememberCoroutineScope()
-            val virtualEntries = rememberVirtualScreenMenuEntries()
             val openTerminalText = stringResource(R.string.action_open_terminal)
             val stopKimiWebText = stringResource(R.string.capability_kimi_stop)
             val openBrowserText = stringResource(R.string.action_open_browser)
-            // 灵屏入口与收藏应用平铺在菜单最上方：点开菜单就能直达，不再有二级页面。
+            // 灵屏已下线：顶栏菜单不再挂灵屏入口与收藏应用直达。
             // 菜单项与动作成对：原来按下标硬分发，插一项就会串位（点「打开浏览器」打到别处）。
             val kimiMenuIcon = if (canStopKimiWeb) Icons.Rounded.Stop else Icons.Rounded.Code
             val rows = buildList<Pair<DropdownItem, () -> Unit>> {
-                virtualEntries.forEach { entry ->
-                    add(
-                        DropdownItem(
-                            text = entry.label,
-                            icon = { modifier ->
-                                val bitmap = entry.icon
-                                if (bitmap != null) {
-                                    ShortcutIcon(bitmap, modifier.size(TopBarMenuIconSize))
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Smartphone,
-                                        contentDescription = null,
-                                        modifier = modifier.size(TopBarMenuIconSize),
-                                    )
-                                }
-                            },
-                        ) to { openVirtualScreen(context, scope, entry.component) },
-                    )
-                }
                 add(
                     DropdownItem(
                         text = openTerminalText,
@@ -579,8 +552,6 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.ConversationBranches -> stringResource(R.string.branch_graph_title)
     is AppRoute.SystemEnhance -> stringResource(R.string.route_system_enhancements)
     is AppRoute.Settings -> stringResource(R.string.route_settings)
-    is AppRoute.TokenUsage -> stringResource(R.string.usage_stats_title)
-    is AppRoute.DataUsage -> stringResource(R.string.data_usage_title)
     is AppRoute.SelfCheck -> "功能自检"
     is AppRoute.DiagnosticsPatrol -> stringResource(R.string.diag_patrol_title)
     is AppRoute.DiagnosticsCenter -> "诊断与日志"
@@ -604,7 +575,6 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.DataBackup -> stringResource(R.string.data_backup_title)
     is AppRoute.Memory -> stringResource(R.string.route_memory)
     is AppRoute.Tasks -> stringResource(R.string.automation_title)
-    is AppRoute.VirtualScreen -> stringResource(R.string.virtual_screen_title)
     is AppRoute.LinuxEnvironment -> stringResource(R.string.route_linux_environment)
     is AppRoute.Workspace -> stringResource(R.string.capability_workspace)
     is AppRoute.SharedFolders -> stringResource(R.string.route_shared_folders)
@@ -620,7 +590,6 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.ExpertCenter -> "专家"
     is AppRoute.ExpertDetail -> "专家详情"
     is AppRoute.SkillStore -> "技能商店"
-    is AppRoute.LogViewer -> "日志"
     is AppRoute.Git -> "Git"
     is AppRoute.GitDiff -> route.filePath.substringAfterLast('/')
     is AppRoute.GitCredentials -> stringResource(R.string.git_credentials_and_identity)

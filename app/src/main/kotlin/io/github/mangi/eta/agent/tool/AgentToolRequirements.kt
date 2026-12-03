@@ -36,6 +36,13 @@ internal data class LocalToolRequirement(
     val colorOs: Boolean = false,
     val vivoAlternative: Boolean = false,
     /**
+     * 会操作/观察前台界面（foreground operation，含 observe_screen）。
+     * 浮窗可见性（AgentOverlayVisibilityPolicy）从这两个布尔位取集合，不再各自硬编码工具名。
+     */
+    val gui: Boolean = false,
+    /** 主动驱动前台界面（foreground driving，[gui] 去掉 observe_screen）。 */
+    val foregroundDriver: Boolean = false,
+    /**
      * 资源域：**没有默认值**，每个登记点必须显式给出。
      *
      * 之前它有 `= ToolDomain.NONE` 默认值，加上 `register(root, vararg names)` 无域重载，
@@ -130,7 +137,7 @@ internal object AgentToolRequirements {
             RootRequirement.NONE, ToolDomain.SCREEN,
             "observe_screen", "tap", "tap_area", "tap_smart", "tap_element", "long_press",
             "long_press_element", "swipe", "scroll", "scroll_element", "type_text",
-            "open_uri", "launch_app", "lingscreen_open_app", "wait_for_text", "wait_for_package",
+            "open_uri", "launch_app", "wait_for_text", "wait_for_package",
             // 展开通知栏/系统面板会改变屏幕内容，与 press_key 同级：屏幕槽，不是 NONE。
             "open_system_panel",
         )
@@ -182,7 +189,6 @@ internal object AgentToolRequirements {
             "search_recording_summaries", "search_system_memories", "search_saved_places",
             "search_qq_chat_images", "search_wechat_chat_images",
         )
-        register(RootRequirement.REQUIRED, ToolDomain.SCREEN, "virtual_screen")
         register(
             RootRequirement.REQUIRED, ToolDomain.DEVICE,
             "set_setting", "set_device_state", "app_state_control",
@@ -227,6 +233,18 @@ internal object AgentToolRequirements {
             "replace_text", "clear_text", "paste_text", "press_key", "open_system_panel",
             "wait_for_text", "wait_for_package",
         ).forEach { name -> put(name, getValue(name).copy(accessibility = true)) }
+        // 浮窗可见性判定集合（原 AgentOverlayVisibilityPolicy 硬编码迁移至此，判定结果不变）：
+        // gui = foreground operation（observe_screen + 全部驱动类）；foregroundDriver = 去掉 observe_screen。
+        listOf(
+            "observe_screen", "launch_app", "open_uri", "tap", "tap_area", "tap_element", "long_press",
+            "long_press_element", "swipe", "scroll", "scroll_element", "type_text", "input_text",
+            "replace_text", "clear_text", "paste_text", "press_key", "open_system_panel",
+        ).forEach { name -> put(name, getValue(name).copy(gui = true)) }
+        listOf(
+            "launch_app", "open_uri", "tap", "tap_area", "tap_element", "long_press",
+            "long_press_element", "swipe", "scroll", "scroll_element", "type_text", "input_text",
+            "replace_text", "clear_text", "paste_text", "press_key", "open_system_panel",
+        ).forEach { name -> put(name, getValue(name).copy(foregroundDriver = true)) }
         mapOf(
             "recent_notifications" to ToolSystemAccess.NOTIFICATIONS,
             "search_notification_history" to ToolSystemAccess.NOTIFICATIONS,
@@ -269,6 +287,15 @@ internal object AgentToolRequirements {
         requireNotNull(find(name)) { "Missing tool requirements: $name" }.rootRequirement
 
     fun requiresAccessibility(name: String): Boolean = find(name)?.accessibility == true
+
+    /** 会操作/观察前台界面（含 observe_screen）；浮窗的 ToolFinished 展示口径。 */
+    fun requiresGuiControl(name: String?): Boolean = name?.let(::find)?.gui == true
+
+    /** 主动驱动前台界面（不含 observe_screen）；浮窗的 ToolStarted 展示口径。 */
+    fun drivesForeground(name: String?): Boolean = name?.let(::find)?.foregroundDriver == true
+
+    /** 无 gui 权也能改变前台呈现的意图兜底（对齐上游 hasForegroundIntentFallback）。 */
+    fun hasForegroundIntentFallback(name: String?): Boolean = name == "set_alarm" || name == "set_timer"
 
     /**
      * 最近一次 [project] 里被过滤掉的未登记工具名。

@@ -160,9 +160,58 @@ class AgentAccessibilityService : AccessibilityService() {
      * 一次观察与其节点句柄组成不可变快照。调用方必须把同一实例传回节点动作，
      * 避免其他运行或 wait_for_text 的临时观察改写 index 含义。
      */
-    fun captureNodeSnapshot(maxNodes: Int, displayId: Int = android.view.Display.DEFAULT_DISPLAY): NodeSnapshot? = runOnMainSync {
+    /**
+     * 一次观察只查询目标显示屏，状态、窗口与节点来自同一次选窗（对齐上游 observeNodeSnapshot）。
+     * 本地没有 AccessibilityQueryExecutor，超时/忙碌语义由 callOnMainSync 的三种结果映射：
+     * 主线程正忙 -> BUSY，未投递/未开始 -> SERVICE_UNAVAILABLE，已开始但结果未知 -> TIMEOUT。
+     */
+    fun observeNodeSnapshot(
+        maxNodes: Int,
+        displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        includeNodes: Boolean = true,
+    ): NodeSnapshotObservation {
+        if (instance !== this) return NodeSnapshotObservation(NodeSnapshotStatus.SERVICE_UNAVAILABLE)
+        // 本地 callOnMainSync 在主线程上内联执行（旧 runOnMainSync 语义），这里不做上游的主线程 BUSY 早退：
+        // BUSY 仅保留枚举位对齐上游；主线程无响应由 NOT_STARTED/OUTCOME_UNKNOWN 映射给出。
         val startedAt = SystemClock.elapsedRealtime()
-        val root = rootForDisplay(displayId) ?: return@runOnMainSync null
+        return when (val result = callOnMainSync {
+            captureNodeObservationOnce(maxNodes, displayId, includeNodes, startedAt)
+        }) {
+            is MainThreadCallResult.Completed ->
+                result.value ?: NodeSnapshotObservation(NodeSnapshotStatus.SERVICE_UNAVAILABLE)
+            MainThreadCallResult.NOT_STARTED ->
+                NodeSnapshotObservation(NodeSnapshotStatus.SERVICE_UNAVAILABLE)
+            MainThreadCallResult.OUTCOME_UNKNOWN ->
+                NodeSnapshotObservation(NodeSnapshotStatus.TIMEOUT)
+        }
+    }
+
+    fun captureNodeSnapshot(maxNodes: Int, displayId: Int = android.view.Display.DEFAULT_DISPLAY): NodeSnapshot? =
+        observeNodeSnapshot(maxNodes, displayId).snapshot
+
+    private fun captureNodeObservationOnce(
+        maxNodes: Int,
+        displayId: Int,
+        includeNodes: Boolean,
+        startedAt: Long,
+    ): NodeSnapshotObservation {
+        val window = windowsOnAllDisplays.get(displayId).orEmpty()
+            .filter { it.displayId == displayId && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedWith(compareByDescending<AccessibilityWindowInfo> { it.isFocused }.thenByDescending { it.layer })
+            .firstOrNull()
+        val root = rootForDisplay(displayId)
+        if (window == null && root == null) return NodeSnapshotObservation(NodeSnapshotStatus.NO_WINDOW)
+        val observedWindow = ObservedWindow(
+            packageName = root?.packageName?.toString()?.takeIf(String::isNotBlank),
+            windowId = root?.windowId ?: window?.id ?: -1,
+            displayId = displayId,
+            focused = window?.isFocused ?: false,
+            active = window?.isActive ?: false,
+        )
+        if (root == null) {
+            return NodeSnapshotObservation(NodeSnapshotStatus.ROOT_UNAVAILABLE, window = observedWindow)
+        }
+        if (!includeNodes) return NodeSnapshotObservation(NodeSnapshotStatus.AVAILABLE, window = observedWindow)
         val nodeLimit = maxNodes.coerceIn(1, 120)
         val indexedNodes = mutableListOf<IndexedNode>()
         val traversal = NodeTraversalState(
@@ -189,10 +238,15 @@ class AgentAccessibilityService : AccessibilityService() {
         ).also { snapshot ->
             AndroidAgentLogger.debug {
                 "Agent accessibility action=observe_tree observation=${snapshot.id} " +
-                    "nodes=${snapshot.nodes.size} visited=${traversal.visitedNodes} " +
+                    "display=$displayId nodes=${snapshot.nodes.size} visited=${traversal.visitedNodes} " +
                     "truncated=${traversal.truncated} " +
                     "elapsed_ms=${SystemClock.elapsedRealtime() - startedAt}"
             }
+            return NodeSnapshotObservation(
+                status = if (snapshot.nodes.isEmpty()) NodeSnapshotStatus.EMPTY else NodeSnapshotStatus.AVAILABLE,
+                snapshot = snapshot,
+                window = observedWindow,
+            )
         }
     }
 
@@ -544,9 +598,13 @@ class AgentAccessibilityService : AccessibilityService() {
         return executeScroll(scrollable, direction, targetIndex = index, amount = amount, displayId = snapshot.displayId)
     }
 
-    internal fun scrollCurrent(direction: ScrollDirection, amount: ScrollAmount = ScrollAmount.PAGE): ScrollActionResult {
+    internal fun scrollCurrent(
+        direction: ScrollDirection,
+        amount: ScrollAmount = ScrollAmount.PAGE,
+        displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+    ): ScrollActionResult {
         val target = runOnMainSync {
-            rootForDisplay(android.view.Display.DEFAULT_DISPLAY)?.let { root -> findBestScrollableNode(root, direction) }
+            rootForDisplay(displayId)?.let { root -> findBestScrollableNode(root, direction) }
         } ?: return ScrollActionResult.failure(
             direction = direction,
             code = "NO_ACTIVE_WINDOW",
@@ -816,8 +874,11 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     /** 优先直接按选区写入，只有目标拒绝 SET_TEXT 时才回退系统粘贴。 */
-    fun pasteText(text: String): NodeActionResult = runNodeActionOnMainSync {
-        val node = findFocusedEditableNode()
+    fun pasteText(
+        text: String,
+        displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+    ): NodeActionResult = runNodeActionOnMainSync {
+        val node = findFocusedEditableNode(displayId)
             ?: return@runNodeActionOnMainSync NodeActionResult.failure(
                 "NO_FOCUSED_EDITABLE",
                 "没有获得输入焦点的可编辑节点",
@@ -2144,6 +2205,27 @@ class AgentAccessibilityService : AccessibilityService() {
             )
         }
     }
+
+    /** 一次节点树观察的终态（对齐上游 NodeSnapshotStatus）。 */
+    enum class NodeSnapshotStatus {
+        AVAILABLE, EMPTY, NO_WINDOW, ROOT_UNAVAILABLE, TIMEOUT, BUSY, SERVICE_UNAVAILABLE, QUERY_FAILED,
+    }
+
+    /** 一次选窗得到的窗口元数据（对齐上游 ObservedWindow）。 */
+    data class ObservedWindow(
+        val packageName: String?,
+        val windowId: Int,
+        val displayId: Int,
+        val focused: Boolean,
+        val active: Boolean,
+    )
+
+    /** 观察结果：状态必填，快照与窗口按实际取得情况附带。 */
+    data class NodeSnapshotObservation(
+        val status: NodeSnapshotStatus,
+        val snapshot: NodeSnapshot? = null,
+        val window: ObservedWindow? = null,
+    )
 
     class NodeSnapshot internal constructor(
         val id: String,

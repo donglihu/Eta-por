@@ -103,19 +103,10 @@ sealed interface AppRoute : NavKey {
     data object Tasks : AppRoute
 
     @Serializable
-    data object TokenUsage : AppRoute
-
-    @Serializable
-    data object DataUsage : AppRoute
-
-    @Serializable
     data object SelfCheck : AppRoute
 
     @Serializable
     data object DiagnosticsCenter : AppRoute
-
-    @Serializable
-    data object LogViewer : AppRoute
 
     @Serializable
     data object DiagnosticsPatrol : AppRoute
@@ -166,8 +157,6 @@ sealed interface AppRoute : NavKey {
     /** 分支图：以当前会话所在树的根为起点，全屏画布展示分叉关系。 */
     @Serializable
     data object ConversationBranches : AppRoute
-    @Serializable
-    data object VirtualScreen : AppRoute
 
     @Serializable
     data object LinuxEnvironment : AppRoute

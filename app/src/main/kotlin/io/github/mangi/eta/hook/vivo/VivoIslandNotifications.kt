@@ -20,6 +20,7 @@ import io.github.mangi.eta.agent.display.VirtualScreenRoutingPolicy
 import io.github.mangi.eta.agent.overlay.toolDisplayNameResource
 import io.github.mangi.eta.agent.runtime.AgentEvent
 import io.github.mangi.eta.agent.voice.EtaAssistantOverlayService
+import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.AgentLogger
 import io.github.mangi.eta.core.ModuleConfig
 import io.github.mangi.eta.core.safeLogType
@@ -58,6 +59,14 @@ internal class VivoIslandNotifications(
         }
     }
 
+    /** 「流体云通知降级」运行中切换：立即隐藏当前岛（listener 由本实例字段强引用，注入进程生命周期内有效）。 */
+    private val fluidPreferenceListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            if (Prefs.fluidDowngradeEnabled()) {
+                main.post { session?.takeIf { !it.hidden && !it.terminal }?.let(::hide) }
+            }
+        }
+
     init {
         this.context.registerReceiver(
             receiver, IntentFilter().apply {
@@ -66,6 +75,8 @@ internal class VivoIslandNotifications(
                 addDataScheme("eta-vivo-island")
             }, Context.RECEIVER_NOT_EXPORTED,
         )
+        // remote 未注入（框架离线）时注册失败即降级：开关切换不即时隐藏，下次 start 才生效。
+        Prefs.registerRemoteListener(fluidPreferenceListener)
     }
 
     // 接收器不注销：本实例是 Xposed 注入进程里的常驻单例，进程结束即随进程回收。
@@ -89,6 +100,8 @@ internal class VivoIslandNotifications(
         externalOpen: PendingIntent? = null,
         externalStop: PendingIntent? = null,
     ) = onMain {
+        // 「流体云通知降级」开启（Hook 进程读 RemotePreferences）：任务不进灵动岛，Eta 侧只保留普通通知。
+        if (Prefs.fluidDowngradeEnabled()) return@onMain
         session?.let(::hide)
         main.removeCallbacks(expire)
         session = Session(

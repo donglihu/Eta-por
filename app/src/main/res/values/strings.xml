@@ -333,6 +333,10 @@
   <string name="voice_request_failed">请求失败，请重试。</string>
   <string name="overlay_supplement">补充</string>
   <string name="overlay_send">发送</string>
+  <string name="overlay_idle">空闲 · 等待任务</string>
+  <string name="overlay_capsule_toggle">%1$s，点击展开控制</string>
+  <string name="overlay_supplement_hint">补充一句，插进当前运行…</string>
+  <string name="overlay_result_open_virtual_app">打开画面</string>
   <string name="overlay_stopping">停止中</string>
   <string name="overlay_paused">已暂停</string>
   <string name="overlay_continuing">继续执行</string>
@@ -1420,8 +1424,9 @@
     <string name="automation_monitor_summary">已启用的事件任务在此服务运行期间接收本地事件。</string>
     <string name="automation_running">正在执行</string>
     <string name="virtual_screen_title">灵屏 · GUI Agent</string>
-    <string name="virtual_screen_enable">启用灵屏</string>
-    <string name="virtual_screen_enable_summary">需要 Root 与 Android 14+。开启后 AI 打开应用、点击界面都在独立灵屏里进行，不影响你手机上的同名应用。同时只跑一个灵屏任务，已有任务在用时第二个会收到「正被占用」，不会抢占。</string>
+    <string name="virtual_display_settings_title">后台虚拟屏</string>
+    <string name="virtual_display_backend_enable">后台虚拟屏执行</string>
+    <string name="virtual_display_backend_summary">AI 在后台虚拟屏里打开应用；关闭后一律走物理主屏</string>
     <string name="virtual_screen_off_enable">允许熄屏执行</string>
     <string name="virtual_screen_off_summary">明确允许虚拟任务在主屏熄屏或锁定时继续，可能访问应用内容并增加耗电；不会解锁主屏。默认关闭。</string>
     <string name="virtual_screen_view">查看灵屏</string>
@@ -1448,8 +1453,6 @@
     <string name="automation_cancelled">已取消</string>
     <string name="automation_interrupted">已中断，未重放</string>
     <string name="automation_config_required">需要配置模型</string>
-    <string name="virtual_screen_fallback_enable">允许请求回退主屏</string>
-    <string name="virtual_screen_fallback_summary">灵屏无法执行时暂停任务，并在通知中请求允许。只有点击「允许本次任务」后才会改用主屏，并重新观察。默认关闭。</string>
     <string name="virtual_screen_fallback_channel">主屏回退授权</string>
     <string name="virtual_screen_fallback_notification_title">需要允许回退主屏</string>
     <string name="virtual_screen_fallback_notification_body">%1$s：%2$s。是否允许本次任务改用主屏？任务已暂停，点击允许后会重新观察主屏再执行。</string>
@@ -1617,24 +1620,6 @@
     <string name="route_skills" translatable="false">Skills</string>
     <string name="speech_api_key" translatable="false">API Key</string>
 
-  <string name="usage_stats_title">用量统计</string>
-  <string name="usage_stats_summary">本地统计，不外传</string>
-  <string name="usage_range_today">今日</string>
-  <string name="usage_range_month">近 30 天</string>
-  <string name="usage_requests">请求次数</string>
-  <string name="usage_input">输入 token</string>
-  <string name="usage_output">输出 token</string>
-  <string name="usage_reasoning">推理 token</string>
-  <string name="usage_cached">缓存 token</string>
-  <string name="usage_cache_write">缓存写入 token</string>
-  <string name="usage_uncached_input">未命中输入 token</string>
-  <string name="usage_compaction_requests">压缩摘要请求</string>
-  <string name="usage_subagent_requests">子智能体请求</string>
-  <string name="usage_context">上下文 token（峰值）</string>
-  <string name="usage_by_conversation">按会话 · 近 30 天</string>
-  <string name="usage_by_model">按模型 · 近 30 天</string>
-  <string name="usage_unknown_model">未记录模型</string>
-  <string name="usage_empty">还没有用量记录，跑一轮对话后再来看。</string>
   <string name="context_panel_label">上下文已用</string>
   <string name="context_panel_system_prompt">系统提示词</string>
   <string name="context_panel_tool_definitions">工具定义</string>
@@ -1649,32 +1634,6 @@
   <string name="token_panel_tool_duration">工具调用用时</string>
   <string name="token_panel_ttft">首 token 平均（TTFT）</string>
   <string name="token_panel_tps">输出速度（TPS）</string>
-  <string name="usage_times">%1$d 次</string>
-  <string name="usage_row_tokens">输入 %1$s / 输出 %2$s · %3$d 次</string>
-  <string name="usage_trend_title">近 30 天每日用量</string>
-  <string name="usage_export_share">导出 CSV 并分享</string>
-  <string name="usage_export_share_summary">含时间、会话、模型与各项 token 数</string>
-  <string name="usage_export_share_title">分享用量 CSV</string>
-  <string name="usage_export_failed">导出失败，请重试</string>
-  <string name="data_usage_title">数据占用</string>
-  <string name="data_usage_summary">数据库大小与清理</string>
-  <string name="data_usage_version">版本</string>
-  <string name="data_usage_database">数据库大小</string>
-  <string name="data_usage_conversations">会话</string>
-  <string name="data_usage_messages">消息</string>
-  <string name="data_usage_usage_records">用量记录</string>
-  <string name="data_usage_usage_range">记录时间范围</string>
-  <string name="data_usage_archive">归档运行</string>
-  <string name="data_usage_count_value">%1$d 条</string>
-  <string name="data_usage_size_value">%1$s</string>
-  <string name="data_usage_range_value">%1$s 起</string>
-  <string name="data_usage_clear_usage_old">清理 90 天前的用量记录</string>
-  <string name="data_usage_clear_usage_all">清空全部用量记录</string>
-  <string name="data_usage_clear_archive">清空归档运行</string>
-  <string name="data_usage_confirm_title">确认清理</string>
-  <string name="data_usage_confirm_message">该操作不可撤销，确定继续？</string>
-  <string name="data_usage_done">已清理 %1$d 项</string>
-  <string name="data_usage_none">无</string>
   <string name="data_backup_auto">自动备份</string>
   <string name="data_backup_auto_enable">自动定期备份</string>
   <string name="data_backup_auto_enable_summary">按周期把数据备份到共享目录的 Eta备份／，超过保留份数时删掉最旧的。</string>
@@ -2357,29 +2316,14 @@
     <string name="memory_injected_disabled">记忆已关闭，不注入</string>
     <string name="prompt_snapshot_base_picker_title">选择对比基准</string>
     <string name="prompt_snapshot_base_close">关闭</string>
-    <string name="lingscreen_float_enable">显示悬浮窗</string>
-    <string name="lingscreen_float_summary">常驻小窗实时显示灵屏画面。它只做观察：你的点击不会写进灵屏，避免误触掉别人的按钮；要亲手操作请长按画面进入接管。</string>
     <string name="lingscreen_end_session">结束当前会话</string>
     <string name="lingscreen_defaults_note">其余按默认执行：应用冲突自动处理、空闲 20 分钟回收、60fps 出帧、默认不回退到主屏。</string>
-    <string name="lingscreen_edge_collapse">贴边自动折叠</string>
-    <string name="lingscreen_edge_collapse_summary">把浮窗拖到屏幕左右边缘松手即收起成应用图标；停手 2 秒后缩成渐变条，点一下回到操作 app 图标，再点展开。</string>
     <string name="lingscreen_fluid_pinned">流体云常驻</string>
     <string name="lingscreen_fluid_pinned_summary">空闲时留一条快捷入口</string>
     <string name="lingscreen_fluid_downgrade">通知不进流体云</string>
     <string name="lingscreen_fluid_downgrade_summary">只留普通通知，不占胶囊</string>
     <string name="lingscreen_entry_title">灵屏</string>
-    <string name="lingscreen_keep_screen_on">操作时不息屏</string>
-    <string name="lingscreen_keep_screen_on_summary">灵屏会话存在期间保持手机屏幕常亮，避免 Agent 操作到一半被息屏打断；会话结束自动释放。</string>
-    <string name="lingscreen_export_log">导出灵屏日志</string>
-    <string name="lingscreen_usage_title">使用说明</string>
-    <string name="lingscreen_usage_body">· 双击浮窗：在 96 / 144 / 200 / 272 四档之间循环切换大小
-· 拖动浮窗：搬动位置；拖到左右边缘松手即收起
-· 收起状态：停手 2 秒后缩成渐变条，点一下回到操作 app 图标，再点展开
-· 长按画面：进入全屏接管。此时 Agent 停手，由你亲手操作，退出后 Agent 会先重新读屏再继续
-· 接管页 ⌨：向灵屏里的应用输入文字；✕ 或系统返回键结束接管
-· 流体云：点卡片回 App；点「接管」进全屏；用「暂停 / 继续」「终止」控制任务
-· 任务结束：浮窗自动收起，不会把最后一帧留在屏幕上
-· 只跑一个灵屏任务：第二个任务会收到「正被占用」，不会串台</string>
+    
     <!-- 设置页分组重排（方案 A）新增文案 -->
     <string name="settings_section_model_capabilities">模型能力</string>
     <string name="settings_section_extensions">扩展与自动化</string>
@@ -2822,4 +2766,10 @@
     <string name="git_commit_ai_generating">正在生成…</string>
     <string name="git_toast_hash_copied">已复制到剪贴板</string>
     <!-- /git:branches-log -->
+    <!-- 上游虚拟屏 StageCard（agent/overlay/VirtualDisplayStageCard.kt 引用，2026-12-02 移植） -->
+    <string name="overlay_virtual_canvas_auto">后台画布</string>
+    <string name="overlay_virtual_canvas_takeover">手动接管</string>
+    <string name="overlay_virtual_takeover">接管</string>
+    <string name="overlay_virtual_continue">继续</string>
+    <string name="overlay_virtual_fullscreen">全屏</string>
 </resources>

@@ -125,6 +125,8 @@ class MainActivity : ComponentActivity() {
      */
     override fun onResume() {
         super.onResume()
+        isInForeground = true
+        io.github.mangi.eta.agent.overlay.AgentCapsuleWindowHost.onEtaUiVisibilityChanged()
         val now = System.currentTimeMillis()
         if (now - lastAutoBackupCheckAt < AUTO_BACKUP_CHECK_INTERVAL_MS) return
         lastAutoBackupCheckAt = now
@@ -142,6 +144,12 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         updateAssistantHandoff(intent)
         handleShareIntent(intent)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        isInForeground = false
+        io.github.mangi.eta.agent.overlay.AgentCapsuleWindowHost.onEtaUiVisibilityChanged()
     }
 
     /** 系统分享面板送进来的文字／图片，先暂存起来，界面就绪后由 AgentAppRoot 取走。 */
@@ -307,6 +315,10 @@ class MainActivity : ComponentActivity() {
         /** 前台补查自动备份的最小间隔。 */
         private const val AUTO_BACKUP_CHECK_INTERVAL_MS = 5 * 60 * 1000L
         const val ACTION_OPEN_TERMINAL = "io.github.mangi.eta.action.OPEN_TERMINAL"
+        /** Eta 聊天页是否在前台：胶囊浮窗在 Eta 前台且虚拟屏未激活时让位（上游同款口径）。 */
+        @Volatile
+        var isInForeground: Boolean = false
+            private set
         const val ACTION_OPEN_LINUX_ENVIRONMENT = "io.github.mangi.eta.action.OPEN_LINUX_ENVIRONMENT"
         const val ACTION_VIEW_EXECUTION = "io.github.mangi.eta.action.VIEW_EXECUTION"
         const val EXTRA_EXECUTION_SOURCE = "io.github.mangi.eta.extra.EXECUTION_SOURCE"

@@ -49,14 +49,13 @@ internal object AgentToolGroups {
         ),
         Group(
             id = "screen",
-            summary = "屏幕观察与 GUI 操作：观察节点/截图、点击、长按、滑动、滚动、文本输入、系统按键、剪贴板、灵屏会话。",
+            summary = "屏幕观察与 GUI 操作：观察节点/截图、点击、长按、滑动、滚动、文本输入、系统按键、剪贴板。",
             toolNames = setOf(
                 "observe_screen", "tap", "tap_area", "tap_smart", "tap_element",
                 "long_press", "long_press_element", "swipe", "scroll", "scroll_element",
                 "type_text", "press_key", "open_system_panel",
                 "get_clipboard", "set_clipboard",
-                "virtual_screen", "lingscreen_open_app",
-            ),
+                ),
         ),
         Group(
             id = "file",

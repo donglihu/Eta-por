@@ -5,7 +5,6 @@ import android.os.Handler
 import android.os.Looper
 import io.github.mangi.eta.agent.skill.SkillRuntime
 import io.github.mangi.eta.agent.device.RootAccess
-import io.github.mangi.eta.agent.display.VirtualScreenFloatWindow
 import io.github.mangi.eta.agent.display.VscrDiag
 import io.github.mangi.eta.agent.terminal.TerminalRuntime
 import io.github.mangi.eta.config.Prefs
@@ -81,7 +80,8 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
         applicationScope.launch { TerminalRuntime.backgroundJobs(this@EtaApp).resume() }
         SettingsDataStore.init(this)
         runCatching { VscrDiag.init(this) }
-        VirtualScreenFloatWindow.init(this)
+        // 上游虚拟屏卡片宿主已由 AgentCapsuleWindowHost（胶囊展开画廊视窗）接管：
+        // 旧的独立 StageHost 不再初始化，避免与胶囊内画廊视窗双窗重复渲染；文件保留可回滚。
         // 待答/待审批卡片：上一次被杀掉时没答完的那条要能捡回来，
         // 否则模型在等、用户回来却什么都看不到。
         runCatching { io.github.mangi.eta.agent.display.dashboard.AgentConfirmGuard.init(this) }

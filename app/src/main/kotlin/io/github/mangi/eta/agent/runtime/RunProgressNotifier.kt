@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.overlay.AgentCapsuleWindowHost
 import io.github.mangi.eta.agent.overlay.toolDisplayNameResource
 import io.github.mangi.eta.agent.voice.EtaAssistantOverlayService
 import io.github.mangi.eta.core.EtaTrace
@@ -340,6 +341,11 @@ internal object RunProgressNotifier {
     private fun postCard(card: RunCard) {
         val app = appContext ?: return
         if (!active || card.runId in delegatedRuns) return
+        // 系统胶囊浮窗正在展示运行状态：进度通知横幅让位，避免「通知胶囊 + 浮窗胶囊」两条并挂。
+        if (AgentCapsuleWindowHost.isPresenting()) {
+            runCatching { manager(app).cancel(SessionNotificationIds.idFor(card.key)) }
+            return
+        }
         runCatching { manager(app).notify(SessionNotificationIds.idFor(card.key), build(app, card)) }
     }
 

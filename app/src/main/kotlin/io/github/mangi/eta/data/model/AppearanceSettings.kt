@@ -36,6 +36,24 @@ enum class AppearanceThemeMode(val persistedValue: String) {
     }
 }
 
+/**
+ * 上游 mariusarva/Eta 的界面皮肤枚举，随胶囊/结果卡浮层整套移植。
+ * 本地主界面未接入皮肤切换，浮层统一走默认值 COUI，与上游视觉一致。
+ */
+@Serializable
+enum class AppearanceUiStyle(val persistedValue: String) {
+    COUI("coui"),
+    MIUIX("miuix");
+
+    val isCoui: Boolean
+        get() = this == COUI
+
+    companion object {
+        fun fromPersistedValue(value: String?): AppearanceUiStyle =
+            entries.firstOrNull { it.persistedValue == value } ?: COUI
+    }
+}
+
 @Serializable
 enum class AppearancePaletteStyle(val persistedValue: String) {
     TONAL_SPOT("tonal_spot"),

@@ -40,6 +40,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.app.PendingIntent
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.overlay.AgentCapsuleWindowHost
 import io.github.mangi.eta.agent.display.dashboard.AgentControlMode
 import io.github.mangi.eta.agent.display.dashboard.AgentControlStore
 import io.github.mangi.eta.agent.display.dashboard.AgentDashboardView
@@ -392,6 +393,9 @@ internal object VirtualScreenFloatWindow {
     }
 
     private fun show(next: VirtualDisplayInfo, settings: Settings) {
+        // 虚拟屏浮窗已由上游胶囊栈（AgentCapsuleWindowHost 画廊视窗）接管：
+        // 运行时任务进行中不再叠加旧浮窗，避免「返回后台出现两个胶囊」。
+        if (AgentCapsuleWindowHost.suppressesLegacyFloatWindow()) return
         if (!canOverlay()) { requestOverlayPermission(); return }
         hide()
         // 浮窗展开可见 = 人眼在看：25fps / q80。

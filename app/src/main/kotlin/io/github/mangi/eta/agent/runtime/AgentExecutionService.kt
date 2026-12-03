@@ -186,12 +186,14 @@ internal class AgentExecutionService : Service() {
             )
         }
         // Agent run 期间把运行总卡片提升为 Live Update：状态栏胶囊、锁屏与流体云都读这张卡。
+        // 「流体云通知降级」开启时不申请提升：这张卡退化为普通常驻通知，不进流体云。
         if (status != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             // 不用无进度的 ProgressStyle：那会渲染出一条空进度白条。改用 BigTextStyle 承载状态文本。
-            builder
-                .setStyle(Notification.BigTextStyle().bigText(contentText))
-                .setShortCriticalText(status.shortText())
-            builder.extras.putBoolean("android.requestPromotedOngoing", true)
+            builder.setStyle(Notification.BigTextStyle().bigText(contentText))
+            if (FluidNotificationPolicy.allowsFluid()) {
+                builder.setShortCriticalText(status.shortText())
+                builder.extras.putBoolean("android.requestPromotedOngoing", true)
+            }
         }
         return builder.build()
     }

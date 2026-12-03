@@ -151,6 +151,12 @@ internal object AgentTextSystemToolCatalog {
                                         .put("enum", JSONArray().put("contains").put("exact").put("prefix").put("regex"))
                                         .put("description", "匹配方式，默认 contains。")
                                 )
+                                .put(
+                                    "display_id",
+                                    JSONObject()
+                                        .put("type", "integer")
+                                        .put("description", "可选：目标显示屏 ID。缺省时使用当前上下文画布（后台虚拟屏或主屏）。")
+                                )
                         )
                         .put("required", JSONArray().put("text"))
                 )

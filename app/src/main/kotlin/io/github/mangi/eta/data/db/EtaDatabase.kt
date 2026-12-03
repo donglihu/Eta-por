@@ -12,7 +12,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import java.io.File
 
 /** 结构版本的唯一来源：@Database 与自检页共用，文案里不再写字面量。 */
-internal const val ETA_DB_SCHEMA_VERSION = 36
+internal const val ETA_DB_SCHEMA_VERSION = 37
 
 /**
  * 隔离动作本身失败时的可观测出口。
@@ -47,7 +47,6 @@ internal class EtaDatabaseQuarantineException(
         UserPersonaEntity::class,
         AgentTaskEntity::class,
         AgentTaskRunEntity::class,
-        TokenUsageRecordEntity::class,
     ],
     version = ETA_DB_SCHEMA_VERSION,
     exportSchema = false,
@@ -60,7 +59,6 @@ internal abstract class EtaDatabase : RoomDatabase() {
     abstract fun mcpServerDao(): McpServerDao
     abstract fun characterDao(): CharacterDao
     abstract fun agentTaskDao(): AgentTaskDao
-    abstract fun tokenUsageDao(): TokenUsageDao
 
     companion object {
         @Volatile
@@ -120,6 +118,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
                         MIGRATION_33_34,
                         MIGRATION_34_35,
                         MIGRATION_35_36,
+                        MIGRATION_36_37,
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { createTextChunkCleanup(db) }
@@ -789,6 +788,17 @@ internal abstract class EtaDatabase : RoomDatabase() {
          */
         internal val MIGRATION_35_36 = Migration(35, 36) { database ->
             database.addColumnIfMissing("conversation_messages", "tool_started_at", "INTEGER")
+        }
+
+        /**
+         * 37：下线用量统计与数据占用。
+         *
+         * 设置里不再提供这两个入口，统计页、数据占用页与写入端一并删除，用量表失去唯一
+         * 读写方。这里把表与索引清掉，避免旧库里留一张再也没人写、没人读的死表。
+         * 用 IF EXISTS，两条来源路径（装机版 36 起、旧库一次跳多级）都能安全落库。
+         */
+        internal val MIGRATION_36_37 = Migration(36, 37) { database ->
+            database.execSQL("DROP TABLE IF EXISTS token_usage_records")
         }
 
         /** 只在列不存在时 ALTER，供 [MIGRATION_32_33] 合并两条来源路径。 */

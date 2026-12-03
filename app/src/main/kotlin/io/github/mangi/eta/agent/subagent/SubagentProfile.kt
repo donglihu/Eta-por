@@ -20,7 +20,7 @@ internal data class SubagentProfile(
     val toolHighlights: List<String>,
     val roleInstruction: String,
     private val allowWriteFilesAndTerminal: Boolean = false,
-    /** 是否允许屏幕/浏览器/灵屏工具（目前只有 screen 这类专用 Subagent 打开）。 */
+    /** 是否允许屏幕/浏览器/虚拟屏工具（目前只有 screen 这类专用 Subagent 打开）。 */
     val allowScreenTools: Boolean = false,
     val builtin: Boolean = true,
     val override: Boolean = false,
@@ -47,7 +47,7 @@ internal data class SubagentProfile(
         ) {
             return false
         }
-        // screen 这类专用 Subagent 可以使用屏幕/灵屏工具，并可把成功流程沉淀成技能。
+        // screen 这类专用 Subagent 可以使用屏幕/虚拟屏工具，并可把成功流程沉淀成技能。
         if (allowScreenTools && (toolName in GUI_TOOLS || toolName == "skills_manage")) return true
         if (!allowScreenTools && toolName in GUI_TOOLS) return false
         val customAllowlist = explicitTools
@@ -88,9 +88,8 @@ internal data class SubagentProfile(
             AgentSubagentToolCatalog.PROFILE_TOOL_NAME,
         )
 
-        /** 屏幕/浏览器/灵屏工具：默认禁，只有 screen 这类专用 Subagent 才放开。 */
+        /** 屏幕/浏览器/虚拟屏工具：默认禁，只有 screen 这类专用 Subagent 才放开。 */
         private val GUI_TOOLS = setOf(
-            "virtual_screen",
             "observe_screen",
             "release_gui",
             "tap",
@@ -240,23 +239,23 @@ internal data class SubagentProfile(
         )
 
         /**
-         * 灵屏操作专用 Subagent。
+         * 后台虚拟屏操作专用 Subagent。
          *
-         * 与 explore/coder/plan 不同，它允许屏幕与灵屏工具，因为职责就是在灵屏里完成多步界面操作；
+         * 与 explore/coder/plan 不同，它允许屏幕与虚拟屏工具，因为职责就是在后台虚拟屏里完成多步界面操作；
          * 但仍禁用递归派发、改记忆、装技能与常驻后台。操作纪律写在 roleInstruction：
          * 先观察、优先无障碍节点操作、每步验证、失败再退坐标，并把跑通的流程沉淀成技能。
          */
         val SCREEN = SubagentProfile(
             name = TYPE_SCREEN,
-            summary = "灵屏界面操作：无障碍优先、逐动验证、成功流程沉淀技能",
+            summary = "后台虚拟屏界面操作：无障碍优先、逐动验证、成功流程沉淀技能",
             whenToUse = "GUI operator running inside the virtual screen. Use it for multi-step UI tasks in third-party apps: " +
                 "open app, navigate pages, fill forms, toggle switches, verify results. It prefers accessibility node actions " +
                 "and falls back to coordinate taps only when node actions fail, then records proven flows as skills.",
             toolHighlights = listOf(
-                "virtual_screen", "observe_screen", "tap_smart", "tap_element", "scroll_element",
+                "observe_screen", "tap_smart", "tap_element", "scroll_element",
                 "tap_area", "scroll", "type_text", "press_key", "wait_for_text", "skills_manage",
             ),
-            roleInstruction = "你是灵屏操作 Subagent（screen）。你负责在灵屏（独立 display）里完成多步界面任务，" +
+            roleInstruction = "你是后台虚拟屏操作 Subagent（screen）。你负责在后台虚拟屏（独立 display）里完成多步界面任务，" +
                 "并把真正跑通的流程沉淀成技能。\n\n" +
                 "操作纪律（必须按顺序）：\n" +
                 "1. 动手前先 observe_screen 读取当前界面节点，确认目标在哪里；不清楚就多观察一次，不要盲点。\n" +
@@ -279,7 +278,7 @@ internal data class SubagentProfile(
                 "失败时给出卡住的位置、已尝试的路径与当前界面证据。",
             allowWriteFilesAndTerminal = false,
             allowScreenTools = true,
-            // 只用灵屏：不放开内置浏览器，避免子代理绕开灵屏直接用离屏 WebView。
+            // 只用后台虚拟屏：不放开内置浏览器，避免子代理绕开虚拟屏直接用离屏 WebView。
             disallowedTools = setOf("browser_use"),
             builtin = true,
         )

@@ -36,6 +36,11 @@ internal object Prefs {
         const val DOUBLE_FINGER_CIRCLE_TO_SEARCH = "double_finger_circle_to_search"
         const val LOCKSCREEN_VOICE_COMMAND = "lockscreen_voice_command"
         const val SCREEN_ON_VOICE_COMMAND = "screen_on_voice_command"
+        /**
+         * 「流体云通知降级」：打开后 Eta 各处通知不再申请 promoted ongoing，
+         * Hook 侧（vivo Copilot 进程）也不再渲染 Eta 任务灵动岛。默认 false。
+         */
+        const val OVERLAY_FLUID_DOWNGRADE = "overlay_fluid_downgrade"
         const val AGENT_CUSTOM_MODEL = "agent_custom_model"
         const val AGENT_REQUIRE_PREFIX = "agent_require_prefix"
         /** 借用小布自身模型：只读旁路小布下行的 StreamTextCard，不改小布行为。 */
@@ -95,6 +100,7 @@ internal object Prefs {
          */
         const val AGENT_RESOURCE_GATE_ENABLED = "agent_resource_gate_enabled"
         const val AGENT_RUNTIME_CONFIG_JSON = "agent_runtime_config_json"
+        const val AGENT_VIRTUAL_DISPLAY_ENABLED = "agent_virtual_display_enabled"
 
         /** 全部布尔开关及其默认值。 */
         val BOOLEAN_DEFAULTS: Map<String, Boolean> = mapOf(
@@ -118,6 +124,11 @@ internal object Prefs {
             AGENT_THINKING_ENABLED to true,
             AGENT_AUTO_COMPACTION_ENABLED to true,
             AGENT_SUBAGENT_ENABLED to true,
+            // 默认关：后台虚拟屏会把常规 launch_app 的画面搬到独立 display，属于改变用户所见的行为，
+            // 必须由用户在设置页显式开启。坐标工具已按 activeDisplayId 跟随该屏，开启后 AI 可正常操作。
+            AGENT_VIRTUAL_DISPLAY_ENABLED to false,
+            // 必须显式登记默认值：isEnabled 对未登记键回退 true，漏登记会让「降级」默认全开。
+            OVERLAY_FLUID_DOWNGRADE to false,
         )
 
         /** 由 Eta Runtime 最终裁决、不要求 Xposed 框架在线的开关。 */
@@ -130,6 +141,10 @@ internal object Prefs {
             AGENT_THINKING_ENABLED,
             AGENT_AUTO_COMPACTION_ENABLED,
             AGENT_SUBAGENT_ENABLED,
+            AGENT_VIRTUAL_DISPLAY_ENABLED,
+            // 「流体云通知降级」同口径：设置页写本地、reconcile 推送到 RemotePreferences，
+            // hook 侧（vivo Copilot 进程）Prefs.fluidDowngradeEnabled 才读得到。
+            OVERLAY_FLUID_DOWNGRADE,
         )
     }
 
@@ -175,6 +190,9 @@ internal object Prefs {
         val preferences = if (key in Keys.LOCAL_AGENT_KEYS) localAgent ?: remote else remote
         return preferences?.getBoolean(key, default) ?: default
     }
+
+    /** 「流体云通知降级」是否开启（Hook 进程据此停止渲染 Eta 任务灵动岛）。 */
+    fun fluidDowngradeEnabled(): Boolean = isEnabled(Keys.OVERLAY_FLUID_DOWNGRADE)
 
     fun getString(key: String): String {
         return remote?.getString(key, "") ?: ""

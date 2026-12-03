@@ -51,7 +51,6 @@ class AgentResourceGateTest {
         assertEquals(ToolDomain.SCREEN, AgentToolRequirements.domainOf("tap"))
         assertEquals(ToolDomain.SCREEN, AgentToolRequirements.domainOf("observe_screen"))
         assertEquals(ToolDomain.SCREEN, AgentToolRequirements.domainOf("press_key"))
-        assertEquals(ToolDomain.SCREEN, AgentToolRequirements.domainOf("virtual_screen"))
         assertEquals(ToolDomain.SHELL, AgentToolRequirements.domainOf("terminal"))
         assertEquals(ToolDomain.FS_WRITE, AgentToolRequirements.domainOf("write_file"))
         assertEquals(ToolDomain.FS_WRITE, AgentToolRequirements.domainOf("skills_manage"))
