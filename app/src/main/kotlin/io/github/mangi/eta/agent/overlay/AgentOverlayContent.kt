@@ -150,6 +150,15 @@ internal fun AgentOverlayGlow(
     state: AgentOverlayState,
     corners: ScreenCornerRadii,
     virtualDisplay: VirtualDisplaySnapshot = VirtualDisplaySnapshot.Inactive,
+    /**
+     * 本次运行是否正在**物理主屏**上做前台 GUI 操作。
+     *
+     * 流光表达的语义是「AI 此刻正在你眼前这块屏幕上动手」，所以它必须跟着真实的前台操作走：
+     * - 纯后台任务（终端、检索、写文件）或虚拟屏里干活时，物理屏幕属于用户，不该有任何光效；
+     * - 虚拟屏任务结束后画布被释放，`virtualDisplay.active` 变回 false，
+     *   若仍按 phase 判定，就会在新任务返回后台时凭空冒出四边流光（实测复现）。
+     */
+    foregroundOperationActive: Boolean = true,
 ) {
     if (virtualDisplay.materializingToMain) {
         VirtualDisplayMaterializeOverlay(snapshot = virtualDisplay, corners = corners)
@@ -157,6 +166,8 @@ internal fun AgentOverlayGlow(
     }
     // 后台虚拟屏激活时，物理屏幕属于用户，不绘制四边流光。
     if (virtualDisplay.active) return
+    // 本次运行没有在物理主屏做过前台操作：屏幕同样属于用户，保持干净。
+    if (!foregroundOperationActive) return
     val phase = state.phase
     if (phase != AgentOverlayPhase.RUNNING && phase != AgentOverlayPhase.PAUSED) return
     val running = phase == AgentOverlayPhase.RUNNING

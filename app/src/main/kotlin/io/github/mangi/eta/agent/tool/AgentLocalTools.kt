@@ -1278,24 +1278,22 @@ internal class AgentLocalTools(
     }
 
     /**
-     * 上游 present_to_user：把后台虚拟屏画面破壁移交到物理主屏前台；非虚拟屏画布时为 no-op 确认。
+     * present_to_user：**只回报「画面已就绪、可呈现」，不再自动把虚拟屏应用搬到物理主屏**。
+     *
+     * 早前这里直接调 handoffToMainDisplay：模型在任务收尾时按工具描述「到达结果页就呈现」
+     * 调用它，用户看到的就是「任务一结束，屏幕被强制切到那个应用的全屏画面」。
+     * 是否把后台画布搬到眼前必须由用户决定（点胶囊里的「全屏」或结果卡的「打开应用」），
+     * 因此这里只把状态交回去，真正的迁移仍由那两个显式入口触发。
      */
     private fun presentToUser(args: JSONObject): String {
-        val context = requireContext()
         val reason = args.optString("reason").trim()
         val vdSnapshot = io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController.snapshots.value
         val wasVirtual = vdSnapshot.active ||
             io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy.isVirtualDisplay(activeDisplayId)
-        val presented = if (wasVirtual) {
-            io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController.handoffToMainDisplay(
-                context, rootAvailable,
-            )
-        } else {
-            true
-        }
-        activeDisplayId = Display.DEFAULT_DISPLAY
+        // 画布还在后台虚拟屏：保持不动，交由用户点击全屏按钮时才迁移。
+        val presented = !wasVirtual
         logger.info(
-            "Agent local tool action=present_to_user presented=$presented " +
+            "Agent local tool action=present_to_user presented=$presented manual_only=true " +
                 "from=${vdSnapshot.packageName.ifBlank { "main" }}",
         )
         return JSONObject()
@@ -1304,6 +1302,8 @@ internal class AgentLocalTools(
             .put("canvas", io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy.CanvasTarget.MAIN_DISPLAY.wireName)
             .put("display_id", Display.DEFAULT_DISPLAY)
             .put("presented", presented)
+            .put("manual_only", true)
+            .put("note", "画面已就绪，等待用户自行点开；不要重复调用本工具")
             .apply {
                 if (vdSnapshot.appName.isNotBlank()) put("app_name", vdSnapshot.appName)
                 if (vdSnapshot.packageName.isNotBlank()) put("package_name", vdSnapshot.packageName)

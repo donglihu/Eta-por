@@ -104,15 +104,36 @@ internal object AgentToolSearch {
                 .map { Hit(it.name, it.groupId, Int.MAX_VALUE) }
             if (prefixHits.isNotEmpty()) return prefixHits
         }
-        val terms = text.split(' ').filter(String::isNotEmpty)
-        val required = terms.filter { it.length > 1 && it.startsWith("+") }.map { it.drop(1) }
-        val keywords = if (required.isEmpty()) terms else required + terms.filter { it.length <= 1 || !it.startsWith("+") }
-        val patterns = keywords.associateWith { term -> Regex("\\b${Regex.escape(term)}\\b") }
+        // 查询侧也要分词：候选名被拆成 parts，查询却按整串比，
+        // 于是模型照抄带下划线的原始工具名（apk_workspace_open）必然 0 分 → NO_MATCHING_TOOLS。
+        // 这里把整串与它的分词结果都作为关键词，整串额外给权重，保证精确抄名也能命中。
+        val rawTerms = text.split(' ').filter(String::isNotEmpty)
+        val expanded = rawTerms.flatMap { term ->
+            val stripped = term.removePrefix("+")
+            if (stripped.contains('_') || stripped.contains('.') || stripped.contains('-')) {
+                listOf(term, stripped) + stripped.split('_', '.', '-').filter(String::isNotEmpty)
+            } else {
+                listOf(term)
+            }
+        }.distinct()
+        val required = expanded.filter { it.length > 1 && it.startsWith("+") }.map { it.drop(1) }
+        val keywords = if (required.isEmpty()) {
+            expanded
+        } else {
+            required + expanded.filter { it.length <= 1 || !it.startsWith("+") }
+        }
+        // \b 基于 ASCII \w：中文词两侧都是非 \w，词边界恒不成立，描述里的中文关键词永远匹配不上。
+        // 含非 ASCII 的词改用纯 contains。
+        val patterns = keywords.associateWith { term ->
+            if (term.all { it.code < 128 }) Regex("\\b${Regex.escape(term)}\\b") else null
+        }
         return candidates.asSequence()
             .map { candidate -> candidate to tokenize(candidate) }
             .mapNotNull { (candidate, tokenized) ->
                 val description = candidate.description?.lowercase().orEmpty()
-                val hint = candidate.searchHint?.lowercase().orEmpty()
+                // 组 id（如 mcp:a8c4c85c）与组摘要也算可匹配文本：
+                // 模型常按「服务器/组」而不是按单个工具名搜索，早前这类查询必然 0 分。
+                val hint = (candidate.searchHint.orEmpty() + " " + candidate.groupId).lowercase()
                 // 必含词不满足直接淘汰：这是模型表达「必须是这类工具」的手段。
                 val matched = required.all { term ->
                     tokenized.parts.any { part -> part.contains(term) } ||
@@ -132,6 +153,8 @@ internal object AgentToolSearch {
                         tokenized.coarse.contains(term) -> score += 10 + mcpBonus
                         tokenized.coarse.any { part -> part.contains(term) } -> score += 3 + mcpBonus
                     }
+                    // 整串（含下划线原样抄名）命中给高权重：这是精确抄名的最强信号。
+                    if (tokenized.parts.joinToString("_") == term) score += 12 + mcpBonus
                     if (tokenized.full.contains(term) && score == 0) score += 3
                     if (hint.isNotEmpty() && patterns[term]?.containsMatchIn(hint) == true) score += 4
                     if (patterns[term]?.containsMatchIn(description) == true) score += 2
@@ -203,18 +226,30 @@ internal object AgentToolSearchCatalog {
         return payload.toString()
     }
 
-    fun noMatches(query: String, knownGroups: List<String>): String = JSONObject()
-        .put("ok", false)
-        .put("code", "NO_MATCHING_TOOLS")
-        .put("query", query)
-        .put("available_groups", JSONArray(knownGroups.sorted()))
-        .put(
-            "message",
-            "没有匹配的延迟工具。本轮目录里已有的工具不在此搜索范围、无需加载。" +
-                "检查拼写、换更宽泛的关键词，或明确知道要哪一组时用 " +
-                AgentToolGroupCatalog.USE_GROUP + " 直接整组打开。",
-        )
-        .toString()
+    fun noMatches(query: String, knownGroups: List<String>, openedGroups: List<String> = emptyList()): String =
+        JSONObject()
+            .put("ok", false)
+            .put("code", "NO_MATCHING_TOOLS")
+            .put("query", query)
+            .put("available_groups", JSONArray(knownGroups.sorted()))
+            .apply {
+                if (openedGroups.isNotEmpty()) put("opened_groups", JSONArray(openedGroups.sorted()))
+            }
+            .put(
+                "message",
+                "没有匹配的延迟工具。" +
+                    (if (openedGroups.isNotEmpty()) {
+                        // 已开组的工具已经转正下发，再搜当然搜不到；早前文案只提「本轮目录里已有的
+                        // 工具」，模型会误以为搜索坏了而反复重试。
+                        "已打开的组（${openedGroups.sorted().joinToString(",")}）里的工具已转正，" +
+                            "直接按工具全名调用即可，不需要再搜索；"
+                    } else {
+                        "本轮目录里已有的工具不在此搜索范围、无需加载；"
+                    }) +
+                    "其余情况检查拼写、换更宽泛的关键词（支持下划线原样抄名与中文描述词），" +
+                    "或明确知道要哪一组时用 " + AgentToolGroupCatalog.USE_GROUP + " 直接整组打开。",
+            )
+            .toString()
 
     fun invalidQuery(): String = JSONObject()
         .put("ok", false)

@@ -204,6 +204,14 @@ internal object AgentModelClient {
             AgentToolGroupView.static()
         }
         val groupSession = if (groupLoadingEnabled) AgentToolGroupSession(groupView) else null
+        // 组摘要快照：搜索语料把它当作可匹配文本，让「按服务器/组搜索」也能命中。
+        val groupSummaries: Map<String, String> = if (groupLoadingEnabled) {
+            mcpGroupSummaries ?: mcpServerGroups.mapValues { (_, names) ->
+                "MCP 服务器动态组（${names.size} 个工具）"
+            }
+        } else {
+            emptyMap()
+        }
         // 首轮预开组（P2-6，移植 expressive 的 predictFromText）：会话首个 run（无历史）按
         // 用户文本预开强信号组，省一次 run 中途的开组轮。只并入静态延迟组；MCP 动态组与
         // 任务的相关性没法从文本可靠预判，仍由模型显式打开。
@@ -299,7 +307,7 @@ internal object AgentModelClient {
                 toolSearchCorpus += AgentToolSearch.Candidate(
                     name = name,
                     description = function.optString("description").takeIf { it.isNotBlank() },
-                    searchHint = null,
+                    searchHint = groupSummaries[group],
                     mcp = name.startsWith("mcp_"),
                     groupId = group,
                     parameters = function.optJSONObject("parameters") ?: JSONObject(),
@@ -318,7 +326,9 @@ internal object AgentModelClient {
                 toolSearchCorpus += AgentToolSearch.Candidate(
                     name = name,
                     description = function.optString("description").takeIf { it.isNotBlank() },
-                    searchHint = null,
+                    // 组摘要参与匹配：模型常按「服务器/组」搜索（如按服务器展示名），
+                    // 只给 null 时这类查询必然 0 分，最后报 NO_MATCHING_TOOLS。
+                    searchHint = groupSummaries[group],
                     mcp = true,
                     groupId = group,
                     parameters = function.optJSONObject("parameters") ?: JSONObject(),

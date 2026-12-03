@@ -157,7 +157,11 @@ internal object AgentLiveActivityBridge {
             .setDeleteIntent(dismissIntent(app, spec))
         actionsFor(spec).forEach { builder.addAction(action(app, spec, it)) }
         // 降级开关打开时，仪表盘这张也只做普通通知，不进流体云。
-        if (Build.VERSION.SDK_INT >= LIVE_SDK && FluidNotificationPolicy.allowsFluid()) {
+        // SystemLiveUpdatePolicy 关闭时一律不提升：系统胶囊会与 Eta 自绘悬浮胶囊重复。
+        if (io.github.mangi.eta.agent.runtime.SystemLiveUpdatePolicy.ENABLED &&
+            Build.VERSION.SDK_INT >= LIVE_SDK &&
+            FluidNotificationPolicy.allowsFluid()
+        ) {
             builder.setShortCriticalText(capsule(spec))
             builder.setRequestPromotedOngoing(true)
         }

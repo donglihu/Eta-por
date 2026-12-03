@@ -316,7 +316,17 @@ internal class AgentToolGroupView private constructor(
 
         val body = if (qualified) parts[2] else name
         // 请求若已带摘要但不匹配，可能指向被移除的旧工具；不可把它改投同名新工具。
-        if (qualified && mcpDigest.containsMatchIn(body)) return null
+        // （摘要由 serverId+工具名决定，同一工具不会无故换摘要：对不上就是名字抄错了，
+        //  必须让模型回回执里重新取全名，而不是猜一个「最像」的改投过去。）
+        if (qualified && mcpDigest.containsMatchIn(body)) {
+            // 死路只出现在错误文案上：这里把「怎么拿到正确全名」直接写进 trace，
+            // 排查时不用再猜是拼写错还是组没开。
+            io.github.mangi.eta.core.EtaTrace.log(
+                "tool.mcp.hash_mismatch",
+                "requested=$name candidates=${scope.size}",
+            )
+            return null
+        }
         val normalized = body.replace(nonAliasCharacter, "_").trim('_')
         return scope.filter {
             it.rawName.equals(body, ignoreCase = true) ||

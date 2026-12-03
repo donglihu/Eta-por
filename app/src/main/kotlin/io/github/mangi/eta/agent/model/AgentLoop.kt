@@ -718,7 +718,11 @@ internal class AgentLoop(
                 round = round,
                 call = call,
                 result = AgentModelClient.ToolResult(
-                    AgentToolSearchCatalog.noMatches(query, session.view.deferredGroups.map { it.id }),
+                    AgentToolSearchCatalog.noMatches(
+                        query = query,
+                        knownGroups = session.view.deferredGroups.map { it.id },
+                        openedGroups = session.openedGroups().toList(),
+                    ),
                 ),
             )
         }

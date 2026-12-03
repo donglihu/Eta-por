@@ -25,6 +25,18 @@ internal class AgentExecutionService : Service() {
     private val stopQueue = ExecutionStopQueue { failure ->
         AndroidAgentLogger.warn("Execution task stop failed: type=${failure.safeLogType()}")
     }
+
+    /**
+     * 暂停/继续的投递线程。
+     *
+     * 必须离开主线程：onStartCommand 跑在主线程，而 AgentRuntimeClient 底层的
+     * AgentRuntimeConnection.acquire 有主线程断言，直接调用会抛 IllegalStateException
+     * 并被 withRuntimeMessenger 静默吞掉 —— 暂停指令根本没送到运行进程，
+     * 表现为「点了暂停但运行没停」（随后运行跑完，看起来像被中断）。
+     */
+    private val pauseDispatch = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "eta-execution-pause").apply { isDaemon = true }
+    }
     private val owner = ownerSequence.incrementAndGet()
     private var foregroundActive = false
     @Volatile private var startRejected = false
@@ -39,6 +51,10 @@ internal class AgentExecutionService : Service() {
     private var stopPendingIntent: PendingIntent? = null
     private var openPendingIntent: PendingIntent? = null
     private var openPendingAction: String? = null
+
+    /** 暂停/继续按钮的缓存：文案（暂停/继续）与目标 runId 任一变化就重建。 */
+    private var pausePendingIntent: PendingIntent? = null
+    private var pausePendingKey: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -76,6 +92,27 @@ internal class AgentExecutionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopTasks()
+        } else if (intent?.action == ACTION_TOGGLE_PAUSE) {
+            val targetRunId = intent.getStringExtra(EXTRA_TOGGLE_RUN_ID).orEmpty()
+            val pausedNow = runPaused
+            if (targetRunId.isNotBlank()) {
+                pauseDispatch.execute {
+                    runCatching {
+                        val client = AgentRuntimeClient(this, AndroidAgentLogger)
+                        if (pausedNow) client.resumeRun(targetRunId) else client.pauseRun(targetRunId)
+                    }.onFailure { throwable ->
+                        AndroidAgentLogger.warn(
+                            "Execution pause dispatch failed: type=${throwable.safeLogType()}",
+                        )
+                    }
+                }
+                // 乐观翻转本地暂停态再刷新：真正状态会由 RuntimeService 回写，
+                // 但这里先翻一次，避免点完按钮后通知还停在旧文案上（看起来像点了没反应）。
+                runPaused = !pausedNow
+                pausePendingIntent = null
+                pausePendingKey = null
+            }
+            refreshNotification()
         } else {
             ensureForeground()
             refreshNotification()
@@ -87,6 +124,7 @@ internal class AgentExecutionService : Service() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        runCatching { pauseDispatch.shutdownNow() }
         // 销毁时同样收回本服务拥有的任务。回收在独立有界工作线程上完成，不阻塞 Main。
         stopQueue.close(leases.drainOwner(owner))
         super.onDestroy()
@@ -164,12 +202,57 @@ internal class AgentExecutionService : Service() {
         return created
     }
 
+    /**
+     * 暂停/继续动作：与 App 内运行键同一套控制通道（MSG_PAUSE / MSG_RESUME）。
+     *
+     * 文案与目标 runId 一起进 key：暂停态翻转后必须重建，否则按钮会一直停在「暂停」，
+     * 看起来像点了没生效。
+     */
+    private fun pausePendingIntent(runId: String): PendingIntent? {
+        val label = if (runPaused) "继续" else "暂停"
+        val key = "$runId|$label"
+        pausePendingIntent?.let { cached -> if (pausePendingKey == key) return cached }
+        val created = try {
+            PendingIntent.getService(
+                this, 3,
+                Intent(this, AgentExecutionService::class.java)
+                    .setAction(ACTION_TOGGLE_PAUSE)
+                    .putExtra(EXTRA_TOGGLE_RUN_ID, runId),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } catch (failure: RuntimeException) {
+            AndroidAgentLogger.warnThrottled("execution_pending_intent_pause_failed") {
+                "Execution notification pause PendingIntent failed: type=${failure.safeLogType()}"
+            }
+            null
+        }
+        pausePendingIntent = created
+        pausePendingKey = key
+        return created
+    }
+
+    /** 「插入」：拉起轻量输入弹层，提交后走 supplement 通道。 */
+    private fun insertPendingIntent(): PendingIntent? = try {
+        PendingIntent.getActivity(
+            this, 4,
+            Intent(this, SupplementActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                .putExtra(SupplementActivity.EXTRA_TITLE, getString(R.string.execution_title)),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    } catch (failure: RuntimeException) {
+        AndroidAgentLogger.warnThrottled("execution_pending_intent_insert_failed") {
+            "Execution notification insert PendingIntent failed: type=${failure.safeLogType()}"
+        }
+        null
+    }
+
     private fun notification(): Notification {
         val status = runStatus
         // 正在装 Linux 工具时，点击通知直接落到 Linux 工具环境页，而不是停在首页。
         val open = openPendingIntent(linuxBusy = io.github.mangi.eta.agent.terminal.LinuxInstallRunner.busy)
         val stop = stopPendingIntent()
-        val taskCount = leases.count()
+        val taskCount = if (activeRunCount > 0) activeRunCount else leases.count()
         val contentText = status?.localizedText(resources)
             ?: resources.getQuantityString(R.plurals.execution_summary, taskCount, taskCount)
         val builder = Notification.Builder(this, CHANNEL)
@@ -180,20 +263,39 @@ internal class AgentExecutionService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
         open?.let { builder.setContentIntent(it) }
+
+        // Android 通知最多渲染 3 个 action，超出的直接不显示。
+        // 有 run 时三个位置分给 暂停/继续、插入、停止；「打开」交给 contentIntent。
+        val runId = primaryRunId
+        if (runId != null) {
+            pausePendingIntent(runId)?.let { pause ->
+                builder.addAction(
+                    Notification.Action.Builder(null, if (runPaused) "继续" else "暂停", pause).build(),
+                )
+            }
+            insertPendingIntent()?.let { insert ->
+                builder.addAction(Notification.Action.Builder(null, "插入", insert).build())
+            }
+        }
         stop?.let { stopIntent ->
             builder.addAction(
                 Notification.Action.Builder(null, getString(R.string.execution_stop), stopIntent).build()
             )
         }
         // Agent run 期间把运行总卡片提升为 Live Update：状态栏胶囊、锁屏与流体云都读这张卡。
-        // 「流体云通知降级」开启时不申请提升：这张卡退化为普通常驻通知，不进流体云。
-        if (status != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+        // 系统 Live Update 胶囊的位置由 ROM 决定、应用无法移动，会和 Eta 自绘悬浮胶囊并存，
+        // 因此由 [SystemLiveUpdatePolicy] 统一关闭提升；关闭后这里只当普通常驻通知。
+        if (SystemLiveUpdatePolicy.ENABLED && status != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             // 不用无进度的 ProgressStyle：那会渲染出一条空进度白条。改用 BigTextStyle 承载状态文本。
             builder.setStyle(Notification.BigTextStyle().bigText(contentText))
             if (FluidNotificationPolicy.allowsFluid()) {
                 builder.setShortCriticalText(status.shortText())
                 builder.extras.putBoolean("android.requestPromotedOngoing", true)
             }
+        } else if (status != null) {
+            // 不提升时也要保证第二行有内容：只有标题时系统按紧凑单行卡片排版，
+            // 按钮行会压到图标与标题上（HyperOS 通知中心可复现）。
+            builder.setStyle(Notification.BigTextStyle().bigText(contentText))
         }
         return builder.build()
     }
@@ -211,23 +313,43 @@ internal class AgentExecutionService : Service() {
         private const val CHANNEL = "eta_execution"
         private const val NOTIFICATION_ID = 1107
         private const val ACTION_STOP = "io.github.mangi.eta.action.STOP_USER_EXECUTION"
+        private const val ACTION_TOGGLE_PAUSE = "io.github.mangi.eta.action.TOGGLE_RUN_PAUSE"
+        private const val EXTRA_TOGGLE_RUN_ID = "io.github.mangi.eta.extra.TOGGLE_RUN_ID"
         private val leases = ExecutionLeaseRegistry()
         private val ownerSequence = AtomicLong()
         private val mainHandler = Handler(Looper.getMainLooper())
         @Volatile private var instance: AgentExecutionService? = null
         private var runStatus: AgentOverlayStatus? = null
         private var publishedStatusText: String? = null
+        private var activeRunCount = 0
+
+        /** 当前主运行的 runId 与暂停态：通知上的暂停/插入按钮都按它投递。 */
+        private var primaryRunId: String? = null
+        private var runPaused = false
 
         /**
          * Agent run 的当前状态，供通知与状态栏胶囊展示；null 表示没有 Agent run 在跑。
-         * 只在显示文字变化时刷新通知，避免流式事件把通知更新频率推到系统限流。
+         *
+         * 只在离散展示字段变化时刷新通知，避免流式事件把通知更新频率推到系统限流。
+         * runId 与暂停态必须参与签名：暂停只改按钮文案，标题和计数都不变，
+         * 漏掉它时通知不会重建，暂停键会一直停在「暂停」而看起来像没生效。
          */
-        fun updateRunStatus(context: Context, status: AgentOverlayStatus?) {
+        fun updateRunStatus(
+            context: Context,
+            status: AgentOverlayStatus?,
+            activeRunCount: Int = 0,
+            primaryRunId: String? = null,
+            isPaused: Boolean = false,
+        ) {
             mainHandler.post {
                 runStatus = status
+                this.activeRunCount = activeRunCount
+                this.primaryRunId = primaryRunId
+                this.runPaused = isPaused
                 val text = status?.localizedText(context.resources)
-                if (text == publishedStatusText) return@post
-                publishedStatusText = text
+                val signature = "$text|$status|$activeRunCount|$primaryRunId|$isPaused"
+                if (signature == publishedStatusText) return@post
+                publishedStatusText = signature
                 instance?.takeIf { it.foregroundActive }?.refreshNotification()
             }
         }

@@ -263,9 +263,15 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             get() = holder.value
             set(next) {
                 holder.value = next
+                // 通知卡的三个动作都按「主运行」投递：没有 runId 时只留停止键，
+                // 有 runId 才能把暂停/继续与插入挂到具体那一次运行上。
+                val primary = sessions.entries.firstOrNull { (_, session) -> !session.isTerminal }?.value
                 AgentExecutionService.updateRunStatus(
                     this@AgentRuntimeService,
                     next.status.takeIf { runningSessionCount() > 0 },
+                    activeRunCount = runningSessionCount(),
+                    primaryRunId = primary?.runId,
+                    isPaused = primary != null && RunControl.state.value.isPaused(primary.runId),
                 )
                 // 上游口径：状态推进只更新通知与窗口内容；窗口显隐由会话开始/结束与
                 // Eta 前后台切换单独驱动（applyGuiControlState / handleEtaUiVisibilityChanged），
@@ -424,7 +430,16 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         serviceScope.launch {
             VirtualDisplayController.snapshots.collect { snapshot ->
                 val wasActive = virtualDisplayState.value.active
+                val previousDisplayId = virtualDisplayState.value.displayId
                 virtualDisplayState.value = snapshot
+                // 画布从无到有、或换了一块屏（新会话重新建屏）：胶囊必须回到收起态。
+                // 早前只在「画布消失」时复位，新会话进来会沿用上一轮的展开态——
+                // 窗口按画廊尺寸创建、胶囊里直接铺满整幅画面，微缩镜就再也看不到了。
+                if (snapshot.active && (!wasActive || snapshot.displayId != previousDisplayId)) {
+                    capsuleExpanded.value = false
+                    VirtualDisplayController.setStageExpanded(false)
+                    updateCapsuleWindowBounds(expanding = false)
+                }
                 if (wasActive != snapshot.active) {
                     if (!snapshot.active) VirtualDisplayController.setStageExpanded(false)
                     updateCapsuleWindowBounds()
@@ -1506,6 +1521,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         }
         RunProgressNotifier.refresh()
         refreshOverlayPhase()
+        publishExecutionNotification()
         updateKeepScreenOn()
     }
 
@@ -1517,7 +1533,25 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         }
         RunProgressNotifier.refresh()
         refreshOverlayPhase()
+        publishExecutionNotification()
         updateKeepScreenOn()
+    }
+
+    /**
+     * 把「主运行 + 暂停态」同步给执行通知卡。
+     *
+     * 暂停只改按钮文案与正文，标题和计数都不变；不同步这一步时通知不会重建，
+     * 按钮会一直停在「暂停」（看起来像点了没生效）。暂停/恢复后必须走一遍。
+     */
+    private fun publishExecutionNotification() {
+        val primary = sessions.entries.firstOrNull { (_, session) -> !session.isTerminal }?.value
+        AgentExecutionService.updateRunStatus(
+            this,
+            state.value.status.takeIf { runningSessionCount() > 0 },
+            activeRunCount = runningSessionCount(),
+            primaryRunId = primary?.runId,
+            isPaused = primary != null && RunControl.state.value.isPaused(primary.runId),
+        )
     }
 
     /** runId 为空 = 全部；指定了但已结束 = 什么都不做，别误伤别的会话。 */
@@ -1706,6 +1740,12 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 state = state.value,
                 corners = screenCornerRadii(),
                 virtualDisplay = virtualDisplayState.value,
+                // 只有「被展示的会话真的在物理主屏上操作」才画流光：
+                // 虚拟屏任务结束、画布释放后 phase 仍可能是 RUNNING，
+                // 只按 phase 判定会让新任务一返回后台四周就冒出光效（实测复现）。
+                foregroundOperationActive = displayedSession()
+                    ?.let { session -> !session.isTerminal && session.hasExecutedForegroundTool } == true &&
+                    !virtualDisplayState.value.active,
             )
         }
         val glowLp = glowLayoutParams()
@@ -2069,6 +2109,9 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     private fun removeAmbientWindows() {
         mainHandler.removeCallbacks(restoreCapsule)
         capsuleYielded.value = false
+        // 撤窗即收起：窗口重建时按收起态算尺寸，不继承上一轮的展开档。
+        capsuleExpanded.value = false
+        capsuleSupplementFocusable.value = false
         capsuleView?.keepScreenOn = false
         capsuleView?.let { view -> runCatching { windowManager?.removeView(view) } }
         glowView?.let { view -> runCatching { windowManager?.removeView(view) } }
@@ -2082,6 +2125,9 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         mainHandler.removeCallbacksAndMessages(hideToken)
         mainHandler.removeCallbacks(restoreCapsule)
         capsuleYielded.value = false
+        // 同 removeAmbientWindows：撤窗时把展开态与补充输入态一起复位。
+        capsuleExpanded.value = false
+        capsuleSupplementFocusable.value = false
         capsuleView?.keepScreenOn = false
         unregisterResultCardBack()
         resultCardView?.let { view -> runCatching { windowManager?.removeView(view) } }

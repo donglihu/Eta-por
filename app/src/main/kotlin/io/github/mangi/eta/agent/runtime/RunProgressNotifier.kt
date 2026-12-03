@@ -318,7 +318,11 @@ internal object RunProgressNotifier {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(launchIntent(app, "", SessionNotificationIds.IDLE_NOTIFICATION_ID))
             // 降级开关打开时不再申请提升：这张卡就只当普通常驻通知留着。
-            if (Build.VERSION.SDK_INT >= LIVE_UPDATE_SDK && FluidNotificationPolicy.allowsFluid()) {
+            // 系统胶囊整体关闭时同理，避免空闲态也占顶部视觉位。
+            if (SystemLiveUpdatePolicy.ENABLED &&
+                Build.VERSION.SDK_INT >= LIVE_UPDATE_SDK &&
+                FluidNotificationPolicy.allowsFluid()
+            ) {
                 builder.setShortCriticalText("空闲")
                 builder.setRequestPromotedOngoing(true)
             }
@@ -386,7 +390,12 @@ internal object RunProgressNotifier {
             .addAction(insertAction(app, card, cardId))
         // 会话进度卡才是真正会进流体云的那条，开关开着就必须跳过提升——
         // 之前只给空闲卡加了判断，这里漏了，导致「通知不进流体云」看着没生效。
-        if (Build.VERSION.SDK_INT >= LIVE_UPDATE_SDK && FluidNotificationPolicy.allowsFluid()) {
+        // SystemLiveUpdatePolicy 再压一层：系统胶囊与 Eta 自绘悬浮胶囊展示同一句话，
+        // 提升后顶部会同时出现两条（黑色系统胶囊 + 白色 Eta 胶囊），所以整体关掉提升。
+        if (SystemLiveUpdatePolicy.ENABLED &&
+            Build.VERSION.SDK_INT >= LIVE_UPDATE_SDK &&
+            FluidNotificationPolicy.allowsFluid()
+        ) {
             builder.setShortCriticalText(if (paused) "已暂停" else card.actionShort)
             builder.setRequestPromotedOngoing(true)
         }

@@ -172,14 +172,22 @@ internal object AgentToolGroupCatalog {
                 "$CALL.arguments 必须是 JSON 对象字符串，例如 {\"tool\":\"tap\",\"arguments\":\"{}\"}",
             )
         // tool 是标准选择器；一旦给了它，其他平铺键可以是目标工具自己的参数。
-        val explicitTool = args.opt("tool")
+        // 键名做大小写归一：模型偶尔写 Tool / TOOL / toolName，语义与 tool 完全相同，
+        // 按精确键名判死会让一条完全可执行的调用白报「缺少 tool 字段」。
+        val explicitTool = args.opt("tool") ?: args.optIgnoreCase("tool") ?: args.optIgnoreCase("toolName")
         if (args.has("tool") && explicitTool !is String) {
             return EffectiveCall.Rejected("INVALID_TOOL_ARGUMENTS", "$CALL.tool 必须是工具真名字符串")
         }
+        // 信封套一层（{"arguments":{"tool":"x","arguments":"{}"}} 或
+        // {"arguments":"{\"tool\":\"x\",\"arguments\":\"{}\"}"}）是模型最常见的写法之一。
+        // 顶层只看到 arguments 时先解开这一层再判定，否则会误报「没有明确目标」。
+        val unwrapped = unwrapNestedEnvelope(args)
+        val effectiveArgs = unwrapped ?: args
         val canonical = (explicitTool as? String)?.trim().orEmpty()
-        val nestedFunction = args.optJSONObject("function")
-        val alias = args.stringField("tool_name")
-        val functionName = nestedFunction?.stringField("name") ?: args.stringField("function")
+            .ifEmpty { (effectiveArgs.opt("tool") as? String)?.trim().orEmpty() }
+        val nestedFunction = effectiveArgs.optJSONObject("function")
+        val alias = effectiveArgs.stringField("tool_name")
+        val functionName = nestedFunction?.stringField("name") ?: effectiveArgs.stringField("function")
         if (canonical.isEmpty() && alias.isNotEmpty() && functionName.isNotEmpty() && alias != functionName) {
             return EffectiveCall.Rejected(
                 "INVALID_TOOL_ARGUMENTS", "$CALL 内的目标字段互相冲突；请只使用 tool 字段指定一个工具",
@@ -189,7 +197,7 @@ internal object AgentToolGroupCatalog {
             canonical.isNotEmpty() -> "tool"
             functionName.isNotEmpty() -> "function"
             alias.isNotEmpty() -> "tool_name"
-            hasLegacyNamedEnvelope(args) -> "name"
+            hasLegacyNamedEnvelope(effectiveArgs) -> "name"
             else -> return EffectiveCall.Rejected(
                 "INVALID_TOOL_ARGUMENTS",
                 "$CALL 缺少 tool 字段（本次没有明确目标，未执行）；从 $SEARCH 或开组回执取得完整名后重发。" +
@@ -199,7 +207,7 @@ internal object AgentToolGroupCatalog {
         val tool = when (targetKey) {
             "tool" -> canonical
             "function" -> functionName
-            else -> args.stringField(targetKey)
+            else -> effectiveArgs.stringField(targetKey)
         }
         val mcpMatch = if (view.groupOf(tool) == null) view.matchMcpName(tool) else null
         mcpTargetProblem(mcpMatch)?.let { (code, message) -> return EffectiveCall.Rejected(code, message) }
@@ -226,7 +234,7 @@ internal object AgentToolGroupCatalog {
             )
             else -> {
                 val functionEnvelope = nestedFunction.takeIf { targetKey == "function" }
-                val outerArguments = args.has("arguments")
+                val outerArguments = effectiveArgs.has("arguments")
                 val nestedArguments = functionEnvelope?.has("arguments") == true
                 if (outerArguments && nestedArguments) {
                     return EffectiveCall.Rejected(
@@ -235,9 +243,9 @@ internal object AgentToolGroupCatalog {
                 }
                 // 没有封装参数时，保留平铺业务键，只移除实际充当选择器的键。
                 val raw = when {
-                    outerArguments -> args.opt("arguments")
+                    outerArguments -> effectiveArgs.opt("arguments")
                     nestedArguments -> functionEnvelope?.opt("arguments")
-                    else -> JSONObject(args.toString()).apply {
+                    else -> JSONObject(effectiveArgs.toString()).apply {
                         remove(targetKey)
                         if (targetKey == "function" && alias == tool) remove("tool_name")
                         if (targetKey != "tool") remove("tool")
@@ -263,11 +271,47 @@ internal object AgentToolGroupCatalog {
 
     private fun JSONObject.stringField(key: String): String = (opt(key) as? String)?.trim().orEmpty()
 
-    /** 单独的 name 可能是业务参数；兼容它的前提是外层确实长得像命名调用封装。 */
+    /**
+     * 单独的 name 可能是业务参数；兼容它的前提是外层确实长得像命名调用封装。
+     *
+     * 早前要求「除 name/arguments/tool 之外一个键都不许有」，于是
+     * `{"name":"tap","arguments":"{}","reason":"..."}` 这种多带一个业务键的合法调用被判成
+     * 「缺少 tool 字段」。现在只要求「name 非空 + arguments 类型合法」，
+     * 额外键当作目标工具自己的平铺参数保留（与 tool 分支的处理一致）。
+     */
     private fun hasLegacyNamedEnvelope(args: JSONObject): Boolean {
         val arguments = args.opt("arguments")
-        return (arguments is JSONObject || arguments is String) && args.stringField("name").isNotEmpty() &&
-            args.keys().asSequence().all { it == "name" || it == "arguments" || it == "tool" }
+        return (arguments is JSONObject || arguments is String) && args.stringField("name").isNotEmpty()
+    }
+
+    /** 大小写不敏感取字段：模型写 Tool / TOOL / toolName 时语义相同。 */
+    private fun JSONObject.optIgnoreCase(key: String): Any? {
+        val direct = opt(key)
+        if (direct != null) return direct
+        val match = keys().asSequence().firstOrNull { it.equals(key, ignoreCase = true) } ?: return null
+        return opt(match)
+    }
+
+    /**
+     * 解开「信封套在 arguments 里」的一层。
+     *
+     * 两种写法都真实出现过：
+     * 1. `{"arguments":{"tool":"tap","arguments":"{}"}}`
+     * 2. `{"arguments":"{\"tool\":\"tap\",\"arguments\":\"{}\"}"}`
+     *
+     * 只在顶层没有可用选择器时解一层（不递归），避免把目标工具自己的
+     * `arguments.tool` 业务字段误当成转发信封。
+     */
+    private fun unwrapNestedEnvelope(args: JSONObject): JSONObject? {
+        if (args.has("tool") || args.has("tool_name") || args.has("function") || args.has("name")) return null
+        val inner = when (val raw = args.opt("arguments")) {
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrNull()
+            else -> null
+        } ?: return null
+        val hasSelector = inner.has("tool") || inner.has("tool_name") ||
+            inner.has("function") || inner.has("name")
+        return inner.takeIf { hasSelector }
     }
 
     /** 类型诊断用于落盘定位缺字段与类型错误，不包含任何参数值。 */
