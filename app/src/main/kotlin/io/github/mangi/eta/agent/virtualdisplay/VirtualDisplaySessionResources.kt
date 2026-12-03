@@ -4,7 +4,6 @@ import android.content.Context
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
-import android.os.Build
 import android.os.HandlerThread
 import io.github.mangi.eta.agent.device.DeviceToolContract
 import io.github.mangi.eta.agent.terminal.ShellProcessSupervisor
@@ -89,16 +88,7 @@ internal class RootVirtualDisplayBridge private constructor(
                 val apkPath = appContext.applicationInfo.sourceDir
                 val command = "CLASSPATH=${DeviceToolContract.quote(apkPath)} app_process /system/bin " +
                     "io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayCommandMain"
-                val started = supervisor.startShellProcess("root", command, mergeStderr = true)
-                if (started == null) {
-                    // 子进程根本没起来（identity=root 但 rootAvailable() 判负、或 Supervisor 正在关闭）。
-                    AndroidAgentLogger.warn(
-                        "Virtual display bridge start rejected: identity=root " +
-                            "rootAvailable=${rootAvailable()} sdk=${Build.VERSION.SDK_INT} " +
-                            "class=VirtualDisplayCommandMain",
-                    )
-                    return null
-                }
+                val started = supervisor.startShellProcess("root", command, mergeStderr = true) ?: return null
                 process = started
                 val readyLatch = CountDownLatch(1)
                 val disconnected = AtomicBoolean(false)
@@ -155,18 +145,14 @@ internal class RootVirtualDisplayBridge private constructor(
                             resolvedDisplayId = id,
                             disconnected = disconnected.get(),
                             alive = started.isAlive,
-                        ) + " rootAvailable=${rootAvailable()} sdk=${Build.VERSION.SDK_INT} identity=root",
+                        ),
                     )
                     return null
                 }
                 accepted = true
                 return RootVirtualDisplayBridge(id, started, supervisor, disconnected)
             } catch (exception: Exception) {
-                AndroidAgentLogger.warn(
-                    "Virtual display bridge failed: type=${exception.safeLogType()} " +
-                        "security=${exception is SecurityException} identity=root " +
-                        "rootAvailable=${rootAvailable()} sdk=${Build.VERSION.SDK_INT}",
-                )
+                AndroidAgentLogger.warn("Virtual display bridge failed: type=${exception.safeLogType()}")
                 return null
             } finally {
                 VirtualDisplaySurfaceRegistry.unregister(token)

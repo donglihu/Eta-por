@@ -202,9 +202,7 @@ private class PressIndicatorView(
     private val density = resources.displayMetrics.density
 
     init {
-        // 白色落点：和系统「显示点按操作反馈」那种小白点一致，
-        // 不再用蓝色空心圈——那个在深色界面上像准星，看不清真实落点。
-        paint.color = 0xFFFFFFFF.toInt()
+        paint.color = 0xFF2879FB.toInt() // Premium tech blue
     }
 
     override fun startIndicatorAnimation(onFinished: () -> Unit) {
@@ -239,19 +237,27 @@ private class PressIndicatorView(
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
-        // 实心小白点：半径按「手指落点」的尺度给（约 6dp），长按略大一点。
-        val dotRadius = if (kind == PressKind.LONG_PRESS) 7f * density else 5.5f * density
+        val ringRadius = 20f * density
+
+        // 与目标控件保持清晰的空心边界，内部只给一层很轻的落点着色。
+        paint.style = Paint.Style.FILL
+        paint.alpha = if (kind == PressKind.LONG_PRESS) 0x38 else 0x2A
+        canvas.drawCircle(cx, cy, ringRadius, paint)
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = if (kind == PressKind.LONG_PRESS) 2.5f * density else 2f * density
+        paint.alpha = 255
+        canvas.drawCircle(cx, cy, ringRadius, paint)
 
         paint.style = Paint.Style.FILL
-        paint.alpha = 235
-        canvas.drawCircle(cx, cy, dotRadius, paint)
+        paint.alpha = 230
+        canvas.drawCircle(cx, cy, if (kind == PressKind.LONG_PRESS) 4f * density else 3f * density, paint)
 
         if (kind == PressKind.LONG_PRESS) {
-            // 长按再补一圈很淡的扩散环，提示「按住不放」。
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = density
-            paint.alpha = 90
-            canvas.drawCircle(cx, cy, 13f * density, paint)
+            paint.alpha = 110
+            canvas.drawCircle(cx, cy, 25f * density, paint)
         }
     }
 }

@@ -25,8 +25,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,8 +51,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -89,7 +85,6 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
-import kotlin.math.hypot
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -116,8 +111,6 @@ internal fun AgentOverlayCapsule(
     onFullscreenVirtualDisplay: () -> Unit = {},
     onTapVirtualCanvas: (Float, Float, Boolean) -> Unit = { _, _, _ -> },
     onSwipeVirtualCanvas: (Float, Float, Float, Float, Int) -> Unit = { _, _, _, _, _ -> },
-    /** 本地扩展：拖动胶囊头部时的窗口位移增量（上游胶囊固定不可拖，本地按需求放开）。 */
-    onDragBy: ((Float, Float) -> Unit)? = null,
 ) {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
@@ -248,41 +241,6 @@ internal fun AgentOverlayCapsule(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = onToggleExpanded,
-                        )
-                        .then(
-                            if (onDragBy != null) {
-                                // 过 touch slop 才接管为拖动；短按留给上面的 clickable 展开胶囊。
-                                // 不能用 detectDragGestures：它从 down 起就消费全部事件，会把点击吃掉。
-                                Modifier.pointerInput(onDragBy) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        var total = Offset.Zero
-                                        var dragging = false
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull { it.id == down.id }
-                                                ?: event.changes.firstOrNull()
-                                            if (change == null) break
-                                            if (change.isConsumed) break
-                                            val delta = change.positionChange()
-                                            if (!dragging) {
-                                                total += delta
-                                                if (hypot(total.x, total.y) > viewConfiguration.touchSlop) {
-                                                    dragging = true
-                                                    onDragBy(total.x, total.y)
-                                                    total = Offset.Zero
-                                                }
-                                            } else {
-                                                onDragBy(delta.x, delta.y)
-                                            }
-                                            if (dragging) change.consume()
-                                            if (!change.pressed) break
-                                        }
-                                    }
-                                }
-                            } else {
-                                Modifier
-                            },
                         )
                         .semantics { contentDescription = expandDescription }
                         .padding(

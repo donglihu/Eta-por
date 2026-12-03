@@ -80,8 +80,8 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
         applicationScope.launch { TerminalRuntime.backgroundJobs(this@EtaApp).resume() }
         SettingsDataStore.init(this)
         runCatching { VscrDiag.init(this) }
-        // 上游虚拟屏卡片宿主已由 AgentCapsuleWindowHost（胶囊展开画廊视窗）接管：
-        // 旧的独立 StageHost 不再初始化，避免与胶囊内画廊视窗双窗重复渲染；文件保留可回滚。
+        // 上游虚拟屏卡片（VirtualDisplayStageCard）由胶囊展开后的画廊视窗渲染，
+        // 旧的独立 StageHost 已随胶囊栈还原一并删除，避免双窗重复渲染。
         // 待答/待审批卡片：上一次被杀掉时没答完的那条要能捡回来，
         // 否则模型在等、用户回来却什么都看不到。
         runCatching { io.github.mangi.eta.agent.display.dashboard.AgentConfirmGuard.init(this) }

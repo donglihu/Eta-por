@@ -274,6 +274,8 @@
   <string name="overlay_pause">暂停</string>
   <string name="overlay_resume">继续</string>
   <string name="tool_observe_screen">观察屏幕</string>
+  <string name="tool_release_gui">释放手机操作权</string>
+  <string name="tool_present_to_user">呈现到主屏</string>
   <string name="tool_tap">点击</string>
   <string name="tool_tap_element">点击元素</string>
   <string name="tool_long_press">长按</string>
@@ -333,7 +335,6 @@
   <string name="voice_request_failed">请求失败，请重试。</string>
   <string name="overlay_supplement">补充</string>
   <string name="overlay_send">发送</string>
-  <string name="overlay_idle">空闲 · 等待任务</string>
   <string name="overlay_capsule_toggle">%1$s，点击展开控制</string>
   <string name="overlay_supplement_hint">补充一句，插进当前运行…</string>
   <string name="overlay_result_open_virtual_app">打开画面</string>

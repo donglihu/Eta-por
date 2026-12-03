@@ -21,6 +21,13 @@ internal class AgentRuntimeSession(
     /** 这次 run 属于哪条对话；系统入口/子智能体可能为空，结束通知就退回 runId。 */
     val conversationKey: String = "",
     /**
+     * 这次 run 的 handoff 来源（与上游 `request.handoff.source` 同义）。
+     *
+     * 浮窗让位判定要用它区分「Eta 聊天页发起」与「系统助手入口发起」，
+     * 因此随会话一起带走，不依赖已被清理的请求对象。
+     */
+    val handoffSource: String? = null,
+    /**
      * 派发那一刻的会话标题快照。
      *
      * 结束通知在主线程排队执行，而停止路径上撤卡（RunProgressNotifier.removeRun）和
@@ -32,6 +39,15 @@ internal class AgentRuntimeSession(
 ) {
     val virtualUiRouted = java.util.concurrent.atomic.AtomicBoolean(false)
     val mainScreenFallbackApproved = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * 本次 run 是否真的执行过前台 GUI 工具（上游 `Run.hasExecutedForegroundTool` 的本地等价）。
+     *
+     * 逐 run 记账，不能放在 Service 上：并发时 A 的收尾会被 B 的启动清零，
+     * 反过来 B 的迟到事件也会替 A 置位，结果卡判定随之张冠李戴。
+     */
+    @Volatile
+    var hasExecutedForegroundTool: Boolean = false
     private enum class State {
         RUNNING,
         COMMITTING,

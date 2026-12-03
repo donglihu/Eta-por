@@ -1158,7 +1158,7 @@ internal class AgentLocalTools(
         // 灵屏已下线：launch_app 只剩「上游后台虚拟屏」与「物理主屏」两条路。
         // 用户显式 display=main 走主屏；否则按上游契约决定是否在后台画布启动。
         var mainCanvasReason = CanvasRoutingPolicy.CanvasTarget.MAIN_DISPLAY.wireName
-        // 画布不可见就不许路由：无悬浮窗权限时 StageCard 建不出来（VirtualDisplayStageHost.applySnapshot 直接
+        // 画布不可见就不许路由：无悬浮窗权限时 StageCard 建不出来（胶囊画廊视窗直接
         // removeWindow），屏建了用户看不见、坐标工具又打主屏，等于静默黑洞。这里直接判掉，不建屏、不起 Root 桥。
         val canvasVisible = android.provider.Settings.canDrawOverlays(context)
         if (!canvasVisible) mainCanvasReason = "canvas_not_visible"
@@ -1232,8 +1232,7 @@ internal class AgentLocalTools(
                         .toString()
                 }
                 // 计划走后台画布但没建成：回退主屏，并把原因如实带回，别让模型以为它在虚拟屏上。
-                mainCanvasReason = VirtualDisplayController.lastCreateFailureReason()
-                    ?: "virtual_create_failed"
+                mainCanvasReason = "virtual_create_failed"
             } else {
                 mainCanvasReason = launchPlan.reason
             }
@@ -1382,8 +1381,7 @@ internal class AgentLocalTools(
                         .toString()
                 }
                 // 计划走后台画布但没建成：回退主屏并如实标注，与 launch_app 口径一致。
-                uriCanvasReason = VirtualDisplayController.lastCreateFailureReason()
-                    ?: "virtual_create_failed"
+                uriCanvasReason = "virtual_create_failed"
             } else {
                 uriCanvasReason = uriPlan.reason
             }

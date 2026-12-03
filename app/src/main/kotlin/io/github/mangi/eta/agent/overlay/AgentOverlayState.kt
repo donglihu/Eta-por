@@ -10,14 +10,6 @@ internal enum class AgentOverlayPhase { RUNNING, PAUSED, FINISHED, FAILED }
  * Agent 浮窗的渲染状态。由 [AgentEvent] 流累积而来，[AgentOverlayBubble] 直接消费。
  */
 @Immutable
-/** 悬浮胶囊展开后用于跳转的一条会话：running 表示还在跑，false 表示已完成但仍可点回去。 */
-internal data class AgentOverlayRunningSession(
-    val runId: String,
-    val conversationId: String,
-    val title: String,
-    val running: Boolean = true,
-)
-
 internal data class AgentOverlayState(
     val phase: AgentOverlayPhase = AgentOverlayPhase.RUNNING,
     val round: Int = 0,
@@ -28,9 +20,6 @@ internal data class AgentOverlayState(
      * 只保留尾部一小段，供用户扫一眼知道 Agent 在想什么；完整推理仍在会话里。
      */
     val thought: String = "",
-    /** 运行中的会话清单：执行通知与流体云用它描述并发。 */
-    val runningSessions: List<AgentOverlayRunningSession> = emptyList(),
-
 ) {
     companion object {
         val Initial = AgentOverlayState(status = AgentOverlayStatus.Reasoning)
@@ -47,7 +36,9 @@ internal data class AgentOverlayState(
  */
 internal fun AgentOverlayState.applyEvent(event: AgentEvent): AgentOverlayState {
     // 暂停在下一个检查点生效，之前已在途的工具结束等事件不能把文字切回运行态。
-    if (phase == AgentOverlayPhase.PAUSED && event !is AgentEvent.RunFinished && event !is AgentEvent.RunFailed) {
+    if (phase == AgentOverlayPhase.PAUSED && event !is AgentEvent.RunFinished &&
+        event !is AgentEvent.RunFailed
+    ) {
         return this
     }
     return projectEvent(event)
@@ -59,9 +50,6 @@ private fun AgentOverlayState.projectEvent(event: AgentEvent): AgentOverlayState
     is AgentEvent.ProviderRequestStarted -> copy(round = event.round).thinkingUnlessWorking()
     is AgentEvent.ModelRetryScheduled -> copy(round = event.round, detailText = event.displayMessage).thinkingUnlessWorking()
     is AgentEvent.ContextCompaction -> copy(detailText = event.displayMessage).thinkingUnlessWorking()
-    // 计划清单只影响会话面板，不影响浮层状态机。
-    is AgentEvent.PlanUpdated -> this
-    is AgentEvent.HistoryTrimmed -> this
 
     is AgentEvent.AssistantBlockDelta -> when (event.kind) {
         AgentEvent.AssistantBlockKind.TEXT -> appendStreamingText(event)
@@ -105,6 +93,9 @@ private fun AgentOverlayState.projectEvent(event: AgentEvent): AgentOverlayState
     is AgentEvent.UsageReceived,
     is AgentEvent.ToolImagesAttached,
     is AgentEvent.SubagentProgress,
+    // 计划清单与请求侧裁轮只影响会话面板，不影响浮层状态机。
+    is AgentEvent.PlanUpdated,
+    is AgentEvent.HistoryTrimmed,
     -> this
 }
 

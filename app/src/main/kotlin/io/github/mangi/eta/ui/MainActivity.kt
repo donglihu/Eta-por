@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isInForeground = true
-        io.github.mangi.eta.agent.overlay.AgentCapsuleWindowHost.onEtaUiVisibilityChanged()
+        AgentRuntimeService.onEtaUiVisibilityChanged()
         val now = System.currentTimeMillis()
         if (now - lastAutoBackupCheckAt < AUTO_BACKUP_CHECK_INTERVAL_MS) return
         lastAutoBackupCheckAt = now
@@ -149,7 +149,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         isInForeground = false
-        io.github.mangi.eta.agent.overlay.AgentCapsuleWindowHost.onEtaUiVisibilityChanged()
+        AgentRuntimeService.onEtaUiVisibilityChanged()
     }
 
     /** 系统分享面板送进来的文字／图片，先暂存起来，界面就绪后由 AgentAppRoot 取走。 */

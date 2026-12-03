@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -431,7 +430,6 @@ private fun VirtualTouchEffectOverlay(
         }
     }
 }
-
 
 /**
  * 破壁移交全屏放大过渡层（Seamless Materialize Overlay）。

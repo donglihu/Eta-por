@@ -27,7 +27,6 @@ import io.github.mangi.eta.agent.device.DeviceToolContract
 import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.terminal.ShellProcessSupervisor
 import io.github.mangi.eta.core.AndroidAgentLogger
-import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.safeLogType
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -57,25 +56,6 @@ internal object VirtualDisplayController {
 
     private val frameSequenceGenerator = AtomicLong(0L)
     private val touchSequenceGenerator = AtomicLong(0L)
-
-    /*
-     * 建屏失败原因码：只用于把 canvas_reason 从笼统的 virtual_create_failed 细化到可判定的那一档，
-     * 兜底语义仍是 FAILURE_GENERIC（"virtual_create_failed"），调用方拿不到细节时行为完全不变。
-     */
-    private const val FAILURE_PERMISSION = "virtual_create_failed_permission"
-    private const val FAILURE_ROOT = "virtual_create_failed_root"
-    private const val FAILURE_BACKEND = "virtual_create_failed_backend"
-    private const val FAILURE_GENERIC = "virtual_create_failed"
-
-    /** 最近一次建屏失败原因码；只在 ensureVirtualDisplay 内写，供调用方冒泡到 canvas_reason。 */
-    @Volatile
-    private var lastFailureReason: String? = null
-
-    /** in-process 建屏被吞掉的异常，用来判断是不是缺 ADD_TRUSTED_DISPLAY 的 SecurityException。 */
-    @Volatile
-    private var lastInProcessFailure: Throwable? = null
-
-    fun lastCreateFailureReason(): String? = lastFailureReason
 
     @Volatile
     private var highFrequencyPreview: Boolean = false
@@ -112,22 +92,9 @@ internal object VirtualDisplayController {
         context: Context,
         rootAvailable: () -> Boolean = { RootAccess.isGranted },
     ): Int? {
-        // 用户开关（设置页「启用后台虚拟屏后端」）是建屏的硬门控，必须排在最前：
-        // 关掉就一个像素都不建——不抓 ImageReader、不起 Root 桥、不碰 system_server。
-        // 返回 null 与「能力不可用」同一契约，调用方已有 `?: return null` 回退路径不变。
-        lastFailureReason = null
-        if (!Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED)) {
-            AndroidAgentLogger.warnThrottled("virtual_display_disabled_by_pref") {
-                "virtual_display_disabled_by_pref: skip createVirtualDisplay"
-            }
-            return failCreate(rootAvailable, FAILURE_BACKEND, "pref_disabled", "none")
-        }
-        if (!CanvasRoutingPolicy.supportsBackgroundDisplay(Build.VERSION.SDK_INT)) {
-            return failCreate(rootAvailable, FAILURE_BACKEND, "sdk_unsupported", "none")
-        }
+        if (!CanvasRoutingPolicy.supportsBackgroundDisplay(Build.VERSION.SDK_INT)) return null
         val appContext = context.applicationContext
-        val manager = appContext.getSystemService(DisplayManager::class.java)
-            ?: return failCreate(rootAvailable, FAILURE_BACKEND, "display_manager_missing", "none")
+        val manager = appContext.getSystemService(DisplayManager::class.java) ?: return null
         // 创建可包含 Binder 与 Root 等待；发布状态和释放不等待这把创建锁。
         synchronized(creationLock) {
             val existing = synchronized(lock) { sessionState.active }
@@ -147,8 +114,6 @@ internal object VirtualDisplayController {
             var rootBridge: RootVirtualDisplayBridge? = null
             var listener: DisplayManager.DisplayListener? = null
             var accepted = false
-            // 路径优先级：root_bridge 先，失败再 in-process；日志与 canvas_reason 都按这个口径报。
-            val triedChannels = if (rootAvailable()) "root_bridge,in_process" else "in_process"
             try {
                 val (width, height, densityDpi) = resolvePhysicalDisplayMetrics(appContext)
                 frameWorker.start()
@@ -166,31 +131,13 @@ internal object VirtualDisplayController {
                         if (ownsSession) releaseSession(appContext, rootAvailable, token)
                     }
                 }
-                val bridgeDisplayId = rootBridge?.displayId
-                val id = bridgeDisplayId ?: run {
-                    if (EtaApp.serviceInstance == null) {
-                        // root 桥没起来且 LSPosed 未注入：两条通道都不在。
-                        // root 有授权 => 桥自身失败（多为缺 ADD_TRUSTED_DISPLAY）；无授权 => root 通道不可用。
-                        val reason = if (rootAvailable()) FAILURE_PERMISSION else FAILURE_ROOT
-                        return failCreate(rootAvailable, reason, "no_backend_channel", triedChannels)
-                    }
+                val id = rootBridge?.displayId ?: run {
+                    if (EtaApp.serviceInstance == null) return null
                     inProcessDisplay = tryCreateInProcessVirtualDisplay(
                         appContext, frames.surface, width, height, densityDpi,
                     )
-                    inProcessDisplay?.display?.displayId
-                        ?: return failCreate(
-                            rootAvailable,
-                            if (lastInProcessFailure is SecurityException) FAILURE_PERMISSION else FAILURE_BACKEND,
-                            "in_process_create",
-                            triedChannels,
-                            lastInProcessFailure,
-                        )
+                    inProcessDisplay?.display?.displayId ?: return null
                 }
-                AndroidAgentLogger.info(
-                    "Virtual display create path=${if (bridgeDisplayId != null) "root_bridge" else "in_process"} " +
-                        "displayId=$id sdk=${Build.VERSION.SDK_INT} root=${rootAvailable()} " +
-                        "lsposed=${EtaApp.serviceInstance != null} tried=$triedChannels",
-                )
                 listener = object : DisplayManager.DisplayListener {
                     override fun onDisplayAdded(displayId: Int) = Unit
                     override fun onDisplayChanged(displayId: Int) {
@@ -212,14 +159,10 @@ internal object VirtualDisplayController {
                             "flags=0x${Integer.toHexString(flags)} " +
                             "missing=${CanvasRoutingPolicy.missingDisplayFlagsDescription(flags)}",
                     )
-                    lastFailureReason = FAILURE_GENERIC
                     return null
                 }
                 synchronized(lock) {
-                    if (rootBridge?.isAlive == false || !sessionState.activate(token, id)) {
-                        val reason = if (rootBridge?.isAlive == false) FAILURE_ROOT else FAILURE_GENERIC
-                        return failCreate(rootAvailable, reason, "bridge_died_or_activate_failed", triedChannels)
-                    }
+                    if (rootBridge?.isAlive == false || !sessionState.activate(token, id)) return null
                     displayResources = VirtualDisplaySessionResources(
                         frames, frameWorker, inProcessDisplay, rootBridge, manager, listener,
                     )
@@ -234,8 +177,8 @@ internal object VirtualDisplayController {
                 AndroidAgentLogger.info("Virtual display ready: displayId=$id size=${width}x$height")
                 return id
             } catch (exception: Exception) {
-                val reason = if (exception is SecurityException) FAILURE_PERMISSION else FAILURE_GENERIC
-                return failCreate(rootAvailable, reason, "exception", triedChannels, exception)
+                AndroidAgentLogger.warn("Virtual display creation failed: type=${exception.safeLogType()}")
+                return null
             } finally {
                 if (!accepted) {
                     synchronized(lock) { sessionState.invalidate(token) }
@@ -738,33 +681,7 @@ internal object VirtualDisplayController {
                 CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS,
             )
         }
-    }.getOrElse { throwable ->
-        lastInProcessFailure = throwable
-        AndroidAgentLogger.warn(
-            "Virtual display in-process create failed: type=${throwable.safeLogType()} " +
-                "security=${throwable is SecurityException} sdk=${Build.VERSION.SDK_INT}",
-        )
-        null
-    }
-
-    /** 建屏失败唯一出口：先记结构化原因码与运行条件，再返回 null（不改变任何控制流）。 */
-    private fun failCreate(
-        rootAvailable: () -> Boolean,
-        reason: String,
-        stage: String,
-        tried: String,
-        throwable: Throwable? = null,
-    ): Int? {
-        lastFailureReason = reason
-        AndroidAgentLogger.warn(
-            "Virtual display create failed: reason=$reason stage=$stage " +
-                "sdk=${Build.VERSION.SDK_INT} root=${rootAvailable()} " +
-                "lsposed=${EtaApp.serviceInstance != null} tried=$tried " +
-                "exception=${throwable?.safeLogType() ?: "none"} " +
-                "security=${throwable is SecurityException}",
-        )
-        return null
-    }
+    }.getOrNull()
 
     private fun moveVirtualTaskToMainDisplay(
         context: Context,

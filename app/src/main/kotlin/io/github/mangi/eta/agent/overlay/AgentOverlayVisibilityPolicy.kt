@@ -1,82 +1,55 @@
 package io.github.mangi.eta.agent.overlay
 
 import io.github.mangi.eta.agent.runtime.AgentEvent
+import io.github.mangi.eta.agent.runtime.AgentRuntimeWire
 import io.github.mangi.eta.agent.tool.AgentToolRequirements
 
-/**
- * Decides when the system-level operation overlay should become visible.
- *
- * Chat, reasoning, shell diagnostics, file reads, skill reads and app search
- * all have good homes in the main conversation UI. The global overlay is
- * reserved for tools that actively inspect or drive the foreground Android
- * interface.
- *
- * 工具名集合已迁移到 [AgentToolRequirements]（gui / foregroundDriver / 前台意图兜底），
- * 这里只保留事件→判定口径，不再硬编码工具名字面量。
- */
+/** 浮窗只跟随实际手机操作权；模型正在生成工具参数不表示已经可以操作前台。 */
 internal object AgentOverlayVisibilityPolicy {
+    /**
+     * 本地适配：上游此函数由 `AgentEvent.GuiControlChanged`（GuiControlCoordinator 的锁状态）驱动，
+     * 本地运行时是 sessions 并发模型、事件流里没有 GuiControlChanged，改为按工具名判定
+     * 「这是一次真正驱动物理前台的调用」。判定口径仍收敛在 [AgentToolRequirements]，与上游同源。
+     */
     fun shouldRevealFor(event: AgentEvent): Boolean = when (event) {
-        is AgentEvent.AssistantBlockStart ->
-            event.kind == AgentEvent.AssistantBlockKind.TOOL_CALL &&
-                event.name.isForegroundDrivingTool()
-        is AgentEvent.AssistantBlockEnd ->
-            event.kind == AgentEvent.AssistantBlockKind.TOOL_CALL &&
-                event.name.isForegroundDrivingTool()
-        is AgentEvent.AssistantReceived -> event.toolNames.any { it.isForegroundDrivingTool() }
-        is AgentEvent.ToolStarted -> event.name.isForegroundDrivingTool()
-        is AgentEvent.ToolFinished -> event.name.isForegroundOperationTool()
-        is AgentEvent.ToolImagesAttached -> event.toolName.isForegroundOperationTool()
+        is AgentEvent.ToolFinished -> isForegroundOperationTool(event.name)
+        is AgentEvent.ToolImagesAttached -> isForegroundOperationTool(event.toolName)
         else -> false
     }
 
     fun shouldDismissEntrySurfaceFor(event: AgentEvent): Boolean = when (event) {
-        is AgentEvent.AssistantBlockStart ->
-            event.kind == AgentEvent.AssistantBlockKind.TOOL_CALL &&
-                event.name.requiresEntrySurfaceDismissal()
-        is AgentEvent.AssistantBlockEnd ->
-            event.kind == AgentEvent.AssistantBlockKind.TOOL_CALL &&
-                event.name.requiresEntrySurfaceDismissal()
-        is AgentEvent.AssistantReceived -> event.toolNames.any { it.requiresEntrySurfaceDismissal() }
-        is AgentEvent.ToolStarted -> event.name.requiresEntrySurfaceDismissal()
-        is AgentEvent.ToolFinished -> event.name.requiresEntrySurfaceDismissal()
-        is AgentEvent.ToolImagesAttached -> event.toolName.requiresEntrySurfaceDismissal()
+        is AgentEvent.ToolFinished -> requiresEntrySurfaceDismissal(event.name)
+        is AgentEvent.ToolImagesAttached -> requiresEntrySurfaceDismissal(event.toolName)
         else -> false
     }
 
     internal fun isForegroundOperationTool(name: String?): Boolean =
-        name.isForegroundOperationTool()
+        AgentToolRequirements.requiresGuiControl(name)
 
     internal fun requiresEntrySurfaceDismissal(name: String?): Boolean =
-        name.requiresEntrySurfaceDismissal()
+        AgentToolRequirements.requiresGuiControl(name) || AgentToolRequirements.hasForegroundIntentFallback(name)
 
     internal fun shouldRecordForegroundExecution(
         event: AgentEvent,
         entrySurfaceReady: Boolean,
-    ): Boolean =
-        entrySurfaceReady &&
-            event is AgentEvent.ToolStarted &&
-            event.name.isForegroundOperationTool()
-
-    private fun String?.isForegroundOperationTool(): Boolean =
-        AgentToolRequirements.requiresGuiControl(this)
-
-    private fun String?.isForegroundDrivingTool(): Boolean =
-        AgentToolRequirements.drivesForeground(this)
-
-    private fun String?.requiresEntrySurfaceDismissal(): Boolean =
-        AgentToolRequirements.requiresGuiControl(this) ||
-            AgentToolRequirements.hasForegroundIntentFallback(this)
+    ): Boolean = entrySurfaceReady && event is AgentEvent.ToolFinished &&
+        requiresEntrySurfaceDismissal(event.name) && event.success != false
 
     /**
-     * Eta 前台让位判定（上游同名函数的本地口径）：
-     * 胶囊浮窗栈只跟随后台虚拟屏任务——虚拟屏激活且 Eta 不在前台时才展示；
-     * 纯主屏/普通回复任务一律不弹浮窗，只走 RunProgressNotifier 通知。
-     * [handoffSource] 仅为上游签名对齐保留，本地展示口径不依赖它。
+     * App 自身聊天页发起的任务，当用户仍停留在 Eta 前台且未启用后台虚拟屏时不再叠加系统浮窗，
+     * 避免遮挡已经在展示实时过程的对话流；若后台虚拟屏已激活，则保留顶部微缩镜胶囊供用户随时展开查看或接管。
      */
     internal fun shouldSuppressOverlayInEtaUi(
         handoffSource: String?,
         etaUiInForeground: Boolean,
         virtualDisplayActive: Boolean = false,
-    ): Boolean = !virtualDisplayActive || etaUiInForeground
+    ): Boolean = !virtualDisplayActive &&
+        etaUiInForeground &&
+        handoffSource == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE
 
+    internal fun shouldShowResultCard(
+        hasExecutedForegroundTool: Boolean,
+        handoffSource: String?,
+        etaUiInForeground: Boolean,
+    ): Boolean = hasExecutedForegroundTool && !shouldSuppressOverlayInEtaUi(handoffSource, etaUiInForeground, virtualDisplayActive = false)
 }
