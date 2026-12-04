@@ -140,31 +140,38 @@ class McpRunSnapshotProjectionTest {
         val alpha = server("alpha", "Alpha").copy(tools = (1..63).map { definition("fixture_$it") })
         val beta = server("beta", "Beta").copy(tools = listOf(definition("last_registered"), definition("first_omitted")))
         val snapshot = McpRunSnapshot.project(listOf(alpha to null, beta to null))
-        val omitted = snapshot.omittedToolNames.keys.single()
+        // 公平分配语义（2026-12-04）：floorShare = 64/2 = 32。
+        // 第一轮 alpha 取 32、beta 取 2（beta 只有 2 个，全注册），
+        // 第二轮 alpha 再补 30 直到 64 —— 这样 beta 不会像旧贪心那样被挤到只剩 1 个。
         assertEquals(64, snapshot.tools.size)
-        assertEquals("last_registered", snapshot.tools.last().definition.name)
-        val last = snapshot.tools.last().modelName
-        assertNotNull(snapshot.resolve(last))
-        assertEquals("last_registered", snapshot.originalToolNames()[last])
-        assertEquals("first_omitted", snapshot.omittedToolNames[omitted])
-        assertEquals(mapOf("beta" to 1), snapshot.omittedToolsByServer)
+        val betaNames = snapshot.serverGroups().getValue("mcp:beta")
+        assertEquals(2, betaNames.size)
+        assertEquals(
+            setOf("last_registered", "first_omitted"),
+            betaNames.map { snapshot.originalToolNames().getValue(it) }.toSet(),
+        )
+        // 超限只剩 alpha 的 1 个：63 个里只注册了 62 个。
+        val omitted = snapshot.omittedToolNames.keys.single()
+        assertEquals("fixture_63", snapshot.omittedToolNames.getValue(omitted))
+        assertEquals(mapOf("alpha" to 1), snapshot.omittedToolsByServer)
         assertNull(snapshot.resolve(omitted))
         assertFalse(omitted in snapshot.originalToolNames())
-        assertEquals(setOf(last), snapshot.serverGroups()["mcp:beta"])
         val all = JSONArray()
         snapshot.appendModelTools(all)
         assertEquals(64, names(all).size)
         assertFalse(omitted in names(all))
         val opened = JSONArray()
         snapshot.appendModelTools(opened, openedGroupIds = setOf("mcp:beta"))
-        assertEquals(listOf(last), names(opened))
+        assertEquals(2, names(opened).size)
+        assertTrue(betaNames.containsAll(names(opened)))
         val view = AgentToolGroupView.of(
             snapshot.serverGroups(), snapshot.serverGroupSummaries(), snapshot.truncationNotice(),
             snapshot.originalToolNames(), snapshot.omittedToolNames,
         )
         assertNull(view.groupOf(omitted))
         assertEquals(AgentToolGroupView.McpMatch.OmittedByLimit, view.matchMcpName(omitted))
-        assertEquals(AgentToolGroupView.McpMatch.OmittedByLimit, view.matchMcpName("first_omitted"))
+        // 公平分配下 beta 的两个工具都注册了，first_omitted 不再是超限项。
+        assertNotNull(view.matchMcpName("first_omitted"))
     }
 
     @Test

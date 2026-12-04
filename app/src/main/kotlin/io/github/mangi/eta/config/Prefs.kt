@@ -102,6 +102,18 @@ internal object Prefs {
         const val AGENT_RUNTIME_CONFIG_JSON = "agent_runtime_config_json"
         const val AGENT_VIRTUAL_DISPLAY_ENABLED = "agent_virtual_display_enabled"
 
+        /**
+         * 悬浮胶囊的窗口坐标（像素）；-1 表示还没拖动过，用默认的「状态栏下方居中」。
+         *
+         * 拖动只在收起态生效，位置跨进程重启保留：下次建窗直接落在用户放手的地方，
+         * 不会每次都跳回顶部（上游 21922a96 同一语义）。
+         */
+        const val AGENT_CAPSULE_X = "agent_capsule_x"
+        const val AGENT_CAPSULE_Y = "agent_capsule_y"
+
+        /** 胶囊是否被用户拖到屏幕边缘收成了小窗（贴边态）；跨重建保留。 */
+        const val AGENT_CAPSULE_EDGE = "agent_capsule_edge"
+
         /** 全部布尔开关及其默认值。 */
         val BOOLEAN_DEFAULTS: Map<String, Boolean> = mapOf(
             POWER_KEY_TAKEOVER to false,

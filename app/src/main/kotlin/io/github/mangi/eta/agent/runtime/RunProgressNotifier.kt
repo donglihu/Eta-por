@@ -317,9 +317,13 @@ internal object RunProgressNotifier {
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(launchIntent(app, "", SessionNotificationIds.IDLE_NOTIFICATION_ID))
-            // 降级开关打开时不再申请提升：这张卡就只当普通常驻通知留着。
-            // 系统胶囊整体关闭时同理，避免空闲态也占顶部视觉位。
-            if (SystemLiveUpdatePolicy.ENABLED &&
+            // 空闲卡不是「运行中的普通消息」：它没有会话在跑，提升上去就是一条
+            // 永远不动的系统胶囊。只在确实有普通运行、且没有虚拟屏占位时才提升。
+            if (SystemLiveUpdatePolicy.allowsPromotion(
+                    virtualDisplayActive = io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
+                        .snapshots.value.active,
+                    activeRunCount = runningCount,
+                ) &&
                 Build.VERSION.SDK_INT >= LIVE_UPDATE_SDK &&
                 FluidNotificationPolicy.allowsFluid()
             ) {
@@ -344,8 +348,16 @@ internal object RunProgressNotifier {
     private fun postCard(card: RunCard) {
         val app = appContext ?: return
         if (!active || card.runId in delegatedRuns) return
-        // 系统胶囊浮窗正在展示运行状态：进度通知横幅让位，避免「通知胶囊 + 浮窗胶囊」两条并挂。
-        if (AgentRuntimeService.isCapsulePresenting()) {
+        // 自绘悬浮胶囊正在展示同一条进度：进度通知横幅让位。
+        // 但只有「两类消息并存」或「虚拟屏消息」时才需要让位——普通消息时代胶囊不建，
+        // 灵动岛就是唯一的状态出口，不能连它一起撤掉（早前无条件让位导致普通消息没有灵动岛）。
+        if (AgentRuntimeService.isCapsulePresenting() &&
+            !SystemLiveUpdatePolicy.hasPlainMessage(
+                virtualDisplayActive = io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
+                    .snapshots.value.active,
+                activeRunCount = runningCount,
+            )
+        ) {
             runCatching { manager(app).cancel(SessionNotificationIds.idFor(card.key)) }
             return
         }
@@ -388,11 +400,14 @@ internal object RunProgressNotifier {
                 ),
             )
             .addAction(insertAction(app, card, cardId))
-        // 会话进度卡才是真正会进流体云的那条，开关开着就必须跳过提升——
-        // 之前只给空闲卡加了判断，这里漏了，导致「通知不进流体云」看着没生效。
-        // SystemLiveUpdatePolicy 再压一层：系统胶囊与 Eta 自绘悬浮胶囊展示同一句话，
-        // 提升后顶部会同时出现两条（黑色系统胶囊 + 白色 Eta 胶囊），所以整体关掉提升。
-        if (SystemLiveUpdatePolicy.ENABLED &&
+        // 会话进度卡才是真正会进流体云的那条。要不要提升按消息类型判定：
+        // 只有普通消息（无虚拟屏在跑）才顶到灵动岛；有虚拟屏消息或两类并存时不提升，
+        // 由自绘胶囊统一承载，避免顶部同时出现两条胶囊。
+        if (SystemLiveUpdatePolicy.allowsPromotion(
+                virtualDisplayActive = io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
+                    .snapshots.value.active,
+                activeRunCount = runningCount,
+            ) &&
             Build.VERSION.SDK_INT >= LIVE_UPDATE_SDK &&
             FluidNotificationPolicy.allowsFluid()
         ) {
@@ -427,6 +442,8 @@ internal object RunProgressNotifier {
     private fun insertAction(app: Context, card: RunCard, cardId: Int): Notification.Action {
         val intent = Intent(app, SupplementActivity::class.java)
             .putExtra(AgentRuntimeService.EXTRA_SUPPLEMENT_CONVERSATION_ID, card.conversationKey)
+            // 精确目标：并发时按 runId 投递，避免插进另一条会话（串台）。
+            .putExtra(AgentRuntimeService.EXTRA_RUN_ID, card.runId)
             .putExtra(SupplementActivity.EXTRA_TITLE, card.title)
             // 独立任务：否则会把 Eta 主界面一起带到前台，看起来像「点插入回到对话页」。
             .addFlags(

@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.virtualdisplay
 
+import android.annotation.SuppressLint
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
@@ -95,6 +96,15 @@ internal object VirtualDisplayCommandMain {
                 "hold_display" -> holdVirtualDisplay(request, reader)
                 "move_to_main" -> {
                     val result = moveTaskToMainDisplay(request)
+                    println(RESULT_PREFIX + result.toString())
+                    exitProcess(0)
+                }
+                "finish_tasks" -> {
+                    // 释放画布前先把里面的任务结束掉。
+                    // 不这么做的话，VirtualDisplay.release() 会让该 display 的 root task 被
+                    // ActivityTaskManager 自动迁到物理主屏并 resume —— 用户看到的就是
+                    // 「任务结束，屏幕被强制切到那个应用」（实测复现）。
+                    val result = finishTasksOnDisplay(request.optInt("display_id", -1))
                     println(RESULT_PREFIX + result.toString())
                     exitProcess(0)
                 }
@@ -208,6 +218,57 @@ internal object VirtualDisplayCommandMain {
             releaseRetainedDisplay()
         }
         exitProcess(0)
+    }
+
+    /**
+     * 结束指定 display 上的所有任务（等于从最近任务里划掉）。
+     *
+     * 必须在 release 画布**之前**做：否则 display 一消失，系统会把它上面最后一个
+     * root task 迁到物理主屏并 resume，用户看到「任务一结束，屏幕就被强制切到那个应用」。
+     *
+     * 只动目标 display 上的任务，不碰 Eta 自己的任务。
+     */
+    @SuppressLint("BlockedPrivateApi", "PrivateApi")
+    private fun finishTasksOnDisplay(displayId: Int): JSONObject {
+        if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            return JSONObject().put("ok", false).put("code", "INVALID_DISPLAY_ID")
+        }
+        val removed = mutableListOf<Int>()
+        val failed = mutableListOf<String>()
+        val taskIds = runCatching { tasksOnDisplay(displayId).map { it.taskId } }.getOrDefault(emptyList())
+        if (taskIds.isNotEmpty()) {
+            runCatching {
+                val service = Class.forName("android.app.ActivityTaskManager")
+                    .getDeclaredMethod("getService").invoke(null)
+                val remove = Class.forName("android.app.IActivityTaskManager")
+                    .getMethod("removeTask", Int::class.javaPrimitiveType)
+                taskIds.forEach { taskId ->
+                    runCatching { remove.invoke(service, taskId) }
+                        .onSuccess { removed += taskId }
+                        .onFailure { failure -> failed += "remove:$taskId:${failure.javaClass.simpleName}" }
+                }
+            }.onFailure { failure -> failed += "service:${failure.javaClass.simpleName}" }
+        }
+        return JSONObject()
+            .put("ok", failed.isEmpty())
+            .put("display_id", displayId)
+            .put("removed", removed.size)
+            .apply {
+                if (failed.isNotEmpty()) put("failed", failed.joinToString(","))
+            }
+    }
+
+    @SuppressLint("BlockedPrivateApi", "PrivateApi")
+    private fun tasksOnDisplay(displayId: Int): List<android.app.ActivityManager.RunningTaskInfo> {
+        val type = Class.forName("android.app.ActivityTaskManager")
+        val manager = type.getDeclaredMethod("getInstance").invoke(null)
+        @Suppress("UNCHECKED_CAST")
+        val tasks = type.getDeclaredMethod("getTasks", Int::class.javaPrimitiveType)
+            .invoke(manager, 1000) as List<android.app.ActivityManager.RunningTaskInfo>
+        return tasks.filter { info ->
+            runCatching { android.app.TaskInfo::class.java.getField("displayId").getInt(info) }
+                .getOrDefault(Display.INVALID_DISPLAY) == displayId
+        }
     }
 
     private fun releaseRetainedDisplay() {

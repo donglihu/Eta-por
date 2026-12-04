@@ -61,6 +61,8 @@ internal class SupplementActivity : ComponentActivity() {
         val conversationId = intent?.getStringExtra(AgentRuntimeService.EXTRA_SUPPLEMENT_CONVERSATION_ID)
             .orEmpty()
         val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "当前运行" }
+        // 精确目标：通知的「插入」按钮会带上这次运行的 runId，投递时优先用它。
+        val targetRunId = intent?.getStringExtra(AgentRuntimeService.EXTRA_RUN_ID).orEmpty()
         val appearance = runBlocking { AppearanceSettingsRepository.settings() }
 
         setContent {
@@ -162,7 +164,12 @@ internal class SupplementActivity : ComponentActivity() {
                                             .putExtra(
                                                 AgentRuntimeService.EXTRA_SUPPLEMENT_CONVERSATION_ID,
                                                 conversationId,
-                                            ),
+                                            )
+                                            .apply {
+                                                if (targetRunId.isNotBlank()) {
+                                                    putExtra(AgentRuntimeService.EXTRA_RUN_ID, targetRunId)
+                                                }
+                                            },
                                     )
                                     finish()
                                 },

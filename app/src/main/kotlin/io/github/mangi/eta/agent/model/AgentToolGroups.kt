@@ -275,6 +275,7 @@ internal class AgentToolGroupView private constructor(
         data class Registered(val modelName: String) : McpMatch
         data object OmittedByLimit : McpMatch
         data object Ambiguous : McpMatch
+
     }
 
     private data class McpCandidate(
@@ -284,7 +285,10 @@ internal class AgentToolGroupView private constructor(
         val body: String,
         val stem: String,
         val rawName: String?,
-    )
+    ) {
+        /** 该工具所属动态组 id，与开组状态同一口径。 */
+        val groupId: String get() = "${AgentToolGroups.MCP_GROUP_PREFIX}$serverPart"
+    }
 
     private val mcpDigest = Regex("_[0-9a-f]{8}$", RegexOption.IGNORE_CASE)
     private val nonAliasCharacter = Regex("[^A-Za-z0-9_-]")
@@ -328,11 +332,15 @@ internal class AgentToolGroupView private constructor(
             return null
         }
         val normalized = body.replace(nonAliasCharacter, "_").trim('_')
-        return scope.filter {
+        val matched = scope.filter {
             it.rawName.equals(body, ignoreCase = true) ||
                 normalized.isNotEmpty() && it.stem.equals(normalized, ignoreCase = true) ||
                 !qualified && it.body.equals(body, ignoreCase = true)
-        }.toMatch()
+        }
+        // 唯一命中的短名直接接受：它不可能「改投」到别的服务器——匹配集合里只有一台。
+        // 真正的跨服务器风险是「同名工具存在于多台服务器」（例如三台 GitHub 配置），
+        // 那种情况 matched.size > 1，由 toMatch() 判为 Ambiguous，宁可让模型抄全名。
+        return matched.toMatch()
     }
 
     private fun List<McpCandidate>.toMatch(): McpMatch? = when (size) {

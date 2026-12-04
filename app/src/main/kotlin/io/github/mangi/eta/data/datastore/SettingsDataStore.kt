@@ -121,6 +121,8 @@ internal object SettingsDataStore {
     private val VIRTUAL_SCREEN_FLOAT_ALPHA = floatPreferencesKey("virtual_screen_float_alpha")
     private val VIRTUAL_SCREEN_FLOAT_POS_X = intPreferencesKey("virtual_screen_float_pos_x")
     private val VIRTUAL_SCREEN_FLOAT_POS_Y = intPreferencesKey("virtual_screen_float_pos_y")
+    /** 运行通知大图标：Live Update 卡片靠它走「图标+标题+正文+按钮」模板，关掉后卡片会退化。 */
+    private val EXECUTION_LARGE_ICON = booleanPreferencesKey("execution_large_icon")
     private val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
     /** 可选后台保活开关：默认关闭，只有用户主动打开才常驻前台服务。 */
     private val KEEPALIVE_ENABLED = booleanPreferencesKey("keepalive_enabled")
@@ -698,4 +700,19 @@ internal object SettingsDataStore {
         ensureInitialized()
         dataStore.edit { it[CONVERSATION_TITLE_SETTINGS] = speechJson.encodeToString(settings) }
     }
+    /** 「运行通知大图标」开关；默认开（与上游同默认）。 */
+    suspend fun executionNotificationLargeIcon(): Boolean {
+        ensureInitialized()
+        return dataStore.data
+            .catch { cause ->
+                if (cause is IOException) emit(emptyPreferences()) else throw cause
+            }
+            .first()[EXECUTION_LARGE_ICON] ?: true
+    }
+
+    suspend fun setExecutionNotificationLargeIcon(enabled: Boolean) {
+        ensureInitialized()
+        dataStore.edit { it[EXECUTION_LARGE_ICON] = enabled }
+    }
+
 }

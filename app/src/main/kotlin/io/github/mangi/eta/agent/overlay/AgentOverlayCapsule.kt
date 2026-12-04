@@ -25,6 +25,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +52,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -104,6 +106,12 @@ internal fun AgentOverlayCapsule(
     onResume: () -> Unit,
     onStop: () -> Unit,
     onSupplementModeChange: (Boolean) -> Unit,
+    /** 拖动胶囊：把本帧位移（px）交给窗口层实时 updateViewLayout。 */
+    onDrag: (Float, Float) -> Unit = { _, _ -> },
+    /** 松手：窗口层据此判定是否贴边收成小窗，并持久化位置。 */
+    onDragEnd: () -> Unit = {},
+    /** 贴边小窗态：胶囊已收成边缘小窗，点击时恢复胶囊而不是展开控制区。 */
+    edgeCollapsed: Boolean = false,
     onSupplement: (String) -> Unit,
     virtualDisplay: VirtualDisplaySnapshot = VirtualDisplaySnapshot.Inactive,
     onTakeOverVirtualDisplay: () -> Unit = {},
@@ -225,6 +233,17 @@ internal fun AgentOverlayCapsule(
                     )
                     .clip(capsuleShape)
                     .background(capsuleBg, capsuleShape)
+                    // 拖动胶囊：detectDragGestures 与同层 clickable 共存时，超过 slop 的位移
+                    // 会由拖动消费掉，点击展开自然失效，不需要额外判定位移阈值（上游同一做法）。
+                    .pointerInput(onDrag, onDragEnd) {
+                        detectDragGestures(
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragEnd() },
+                        ) { change, dragAmount ->
+                            change.consume()
+                            onDrag(dragAmount.x, dragAmount.y)
+                        }
+                    }
                     .then(
                         if (isCoui) {
                             Modifier.border(0.6.dp, capsuleBorder, capsuleShape)
@@ -240,6 +259,8 @@ internal fun AgentOverlayCapsule(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
+                            // 贴边小窗态：点一下先把胶囊恢复出来（用户要的是「再点小窗回到胶囊」），
+                            // 恢复后仍然按展开态走，不然要连点两次才能看到控制区。
                             onClick = onToggleExpanded,
                         )
                         .semantics { contentDescription = expandDescription }

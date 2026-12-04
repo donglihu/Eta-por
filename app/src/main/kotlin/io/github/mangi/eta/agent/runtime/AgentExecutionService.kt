@@ -1,6 +1,10 @@
 package io.github.mangi.eta.agent.runtime
 
 import android.app.Notification
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -19,6 +23,7 @@ import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.ui.MainActivity
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 
 /** 只在用户任务存活期间持有前台执行生命周期；进程被系统停止后不重放任务。 */
 internal class AgentExecutionService : Service() {
@@ -55,6 +60,9 @@ internal class AgentExecutionService : Service() {
     /** 暂停/继续按钮的缓存：文案（暂停/继续）与目标 runId 任一变化就重建。 */
     private var pausePendingIntent: PendingIntent? = null
     private var pausePendingKey: String? = null
+
+    /** 大图标只画一次：状态每次变化都重建通知，重绘位图是纯浪费。 */
+    private var cachedLargeIcon: Icon? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -231,12 +239,27 @@ internal class AgentExecutionService : Service() {
         return created
     }
 
-    /** 「插入」：拉起轻量输入弹层，提交后走 supplement 通道。 */
-    private fun insertPendingIntent(): PendingIntent? = try {
+    /**
+     * 「插入」：拉起轻量输入弹层，提交后走 supplement 通道。
+     *
+     * 本地 supplement 通道按**对话**投递（AgentRuntimeService.EXTRA_SUPPLEMENT_CONVERSATION_ID），
+     * 不是按 runId：漏了这个 extra，弹层提交时找不到目标会话，表现为「插入完什么都没发生」。
+     * 与上游同名按钮语义一致，只是键名随本地通道。
+     */
+    private fun insertPendingIntent(runId: String?, conversationKey: String?): PendingIntent? = try {
         PendingIntent.getActivity(
             this, 4,
             Intent(this, SupplementActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                .apply {
+                    if (!conversationKey.isNullOrBlank()) {
+                        putExtra(AgentRuntimeService.EXTRA_SUPPLEMENT_CONVERSATION_ID, conversationKey)
+                    }
+                    // runId 是精确目标：并发时按它投递，不会插进另一条会话。
+                    if (!runId.isNullOrBlank()) {
+                        putExtra(AgentRuntimeService.EXTRA_RUN_ID, runId)
+                    }
+                }
                 .putExtra(SupplementActivity.EXTRA_TITLE, getString(R.string.execution_title)),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -273,7 +296,7 @@ internal class AgentExecutionService : Service() {
                     Notification.Action.Builder(null, if (runPaused) "继续" else "暂停", pause).build(),
                 )
             }
-            insertPendingIntent()?.let { insert ->
+            insertPendingIntent(runId, primaryConversationKey)?.let { insert ->
                 builder.addAction(Notification.Action.Builder(null, "插入", insert).build())
             }
         }
@@ -283,13 +306,22 @@ internal class AgentExecutionService : Service() {
             )
         }
         // Agent run 期间把运行总卡片提升为 Live Update：状态栏胶囊、锁屏与流体云都读这张卡。
-        // 系统 Live Update 胶囊的位置由 ROM 决定、应用无法移动，会和 Eta 自绘悬浮胶囊并存，
-        // 因此由 [SystemLiveUpdatePolicy] 统一关闭提升；关闭后这里只当普通常驻通知。
-        if (SystemLiveUpdatePolicy.ENABLED && status != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-            // 不用无进度的 ProgressStyle：那会渲染出一条空进度白条。改用 BigTextStyle 承载状态文本。
+        // 要不要提升由 [SystemLiveUpdatePolicy] 按「这次是普通消息还是虚拟屏消息」判定：
+        // 只有普通消息才顶到灵动岛；有虚拟屏在跑时进度已由自绘胶囊的微缩镜表达，
+        // 两类并存时也一律不提升——否则顶部会同时挂一条系统胶囊和一条 Eta 胶囊。
+        val promoteToLiveUpdate = SystemLiveUpdatePolicy.allowsPromotion(
+            virtualDisplayActive = io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
+                .snapshots.value.active,
+            activeRunCount = activeRunCount,
+        )
+        if (promoteToLiveUpdate && status != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            // 严格照上游 mariusarva/Eta 的构造顺序（BigTextStyle → 短文本 → 大图标 → 提升标记）：
+            // 大图标是 Live Update 卡片选择「图标+标题+正文+action 行」模板的依据，
+            // 缺了它卡片退化成紧凑单行，ROM 不渲染 action 行，点开灵动岛就只剩文字没有按钮。
             builder.setStyle(Notification.BigTextStyle().bigText(contentText))
             if (FluidNotificationPolicy.allowsFluid()) {
                 builder.setShortCriticalText(status.shortText())
+                launcherLargeIcon()?.let(builder::setLargeIcon)
                 builder.extras.putBoolean("android.requestPromotedOngoing", true)
             }
         } else if (status != null) {
@@ -298,6 +330,26 @@ internal class AgentExecutionService : Service() {
             builder.setStyle(Notification.BigTextStyle().bigText(contentText))
         }
         return builder.build()
+    }
+
+    /**
+     * 通知大图标：把自适应图标前景按桌面视口构图铺满一张位图（与上游同实现）。
+     *
+     * 不能直接 `setLargeIcon(foreground)`：AdaptiveIcon 前景画布 108dp，中间 72dp 才是桌面视口，
+     * 直接塞进去会被系统裁掉一圈。这里按「画布外扩 1/4 边距」重绘，与桌面图标构图一致。
+     */
+    private fun launcherLargeIcon(): Icon? {
+        if (!ExecutionNotificationPolicy.isLargeIconEnabled()) return null
+        cachedLargeIcon?.let { return it }
+        val foreground = getDrawable(R.drawable.ic_launcher_foreground) ?: return null
+        val sizePx = (resources.displayMetrics.density * LARGE_ICON_DP).roundToInt().coerceIn(96, 192)
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        val inset = sizePx / 4
+        foreground.setBounds(-inset, -inset, sizePx + inset, sizePx + inset)
+        foreground.draw(canvas)
+        return Icon.createWithBitmap(bitmap).also { cachedLargeIcon = it }
     }
 
     /** 状态栏胶囊约 7 个字符可完整显示；更长时只取动作，工具名留在展开态。 */
@@ -312,6 +364,8 @@ internal class AgentExecutionService : Service() {
     companion object {
         private const val CHANNEL = "eta_execution"
         private const val NOTIFICATION_ID = 1107
+        /** 大图标边长（dp）：换算后夹在 96~192px，够 Live Update 卡片显示又不至于爆内存。 */
+        private const val LARGE_ICON_DP = 72f
         private const val ACTION_STOP = "io.github.mangi.eta.action.STOP_USER_EXECUTION"
         private const val ACTION_TOGGLE_PAUSE = "io.github.mangi.eta.action.TOGGLE_RUN_PAUSE"
         private const val EXTRA_TOGGLE_RUN_ID = "io.github.mangi.eta.extra.TOGGLE_RUN_ID"
@@ -325,6 +379,8 @@ internal class AgentExecutionService : Service() {
 
         /** 当前主运行的 runId 与暂停态：通知上的暂停/插入按钮都按它投递。 */
         private var primaryRunId: String? = null
+        /** 主运行所属对话：本地 supplement 通道按对话投递，「插入」按钮要用它。 */
+        private var primaryConversationKey: String? = null
         private var runPaused = false
 
         /**
@@ -339,15 +395,17 @@ internal class AgentExecutionService : Service() {
             status: AgentOverlayStatus?,
             activeRunCount: Int = 0,
             primaryRunId: String? = null,
+            primaryConversationKey: String? = null,
             isPaused: Boolean = false,
         ) {
             mainHandler.post {
                 runStatus = status
                 this.activeRunCount = activeRunCount
                 this.primaryRunId = primaryRunId
+                this.primaryConversationKey = primaryConversationKey
                 this.runPaused = isPaused
                 val text = status?.localizedText(context.resources)
-                val signature = "$text|$status|$activeRunCount|$primaryRunId|$isPaused"
+                val signature = "$text|$status|$activeRunCount|$primaryRunId|$primaryConversationKey|$isPaused"
                 if (signature == publishedStatusText) return@post
                 publishedStatusText = signature
                 instance?.takeIf { it.foregroundActive }?.refreshNotification()

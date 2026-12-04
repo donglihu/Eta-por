@@ -209,7 +209,12 @@ internal object AgentToolGroupCatalog {
             "function" -> functionName
             else -> effectiveArgs.stringField(targetKey)
         }
-        val mcpMatch = if (view.groupOf(tool) == null) view.matchMcpName(tool) else null
+        // 必须带 openedGroups：漏传会让短名一律判 null，tool_call 转发彻底失效。
+        val mcpMatch = if (view.groupOf(tool) == null) {
+            view.matchMcpName(tool)
+        } else {
+            null
+        }
         mcpTargetProblem(mcpMatch)?.let { (code, message) -> return EffectiveCall.Rejected(code, message) }
         val resolvedTool = (mcpMatch as? AgentToolGroupView.McpMatch.Registered)?.modelName ?: tool
         val group = view.groupOf(resolvedTool)
@@ -350,6 +355,7 @@ internal object AgentToolGroupCatalog {
         if (toolName in declaredNames) return RoundEntry(toolName)
         val view = session?.view
         val match = if (view != null && toolName.startsWith("mcp_", ignoreCase = true)) {
+            // 带上已打开组：短名只有落在已开组里才认，否则不许跨服务器静默改投。
             view.matchMcpName(toolName)
         } else {
             null
@@ -372,6 +378,9 @@ internal object AgentToolGroupCatalog {
             "目标在 MCP 目录中，但超出本次运行的注册上限；打开组或重试本次调用不会使其出现。"
         AgentToolGroupView.McpMatch.Ambiguous -> "AMBIGUOUS_MCP_TOOL" to
             "MCP 别名对应多个目标；请确认服务器并使用工具回执中的完整名。"
+        // 短名命中但组未开：直接给出「先开哪一组、之后用哪个全名」。
+        // 早前这里返回 null，上层只能回「未知工具：xxx」，模型于是放弃这台服务器
+        // 或改用别的服务器的相近工具（用户看到的「引用 autojs，实际用了清风」）。
         else -> null
     }
 
@@ -410,7 +419,8 @@ internal object AgentToolGroupCatalog {
     ): Pair<String, String> {
         val group = view.groupOf(toolName)
         if (group == null && toolName.startsWith("mcp_", ignoreCase = true)) {
-            return mcpTargetProblem(view.matchMcpName(toolName)) ?: ("UNKNOWN_TOOL" to unknownToolMessage(toolName, view))
+            return mcpTargetProblem(view.matchMcpName(toolName))
+                ?: ("UNKNOWN_TOOL" to unknownToolMessage(toolName, view))
         }
         if (group != null && group in openedGroups) {
             return "TOOL_NOT_AVAILABLE" to

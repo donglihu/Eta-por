@@ -157,8 +157,12 @@ internal object AgentLiveActivityBridge {
             .setDeleteIntent(dismissIntent(app, spec))
         actionsFor(spec).forEach { builder.addAction(action(app, spec, it)) }
         // 降级开关打开时，仪表盘这张也只做普通通知，不进流体云。
-        // SystemLiveUpdatePolicy 关闭时一律不提升：系统胶囊会与 Eta 自绘悬浮胶囊重复。
-        if (io.github.mangi.eta.agent.runtime.SystemLiveUpdatePolicy.ENABLED &&
+        // 要不要提升按消息类型分流：有虚拟屏在跑时进度已由自绘胶囊承载，不再顶到灵动岛。
+        if (io.github.mangi.eta.agent.runtime.SystemLiveUpdatePolicy.allowsPromotion(
+                virtualDisplayActive = io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
+                    .snapshots.value.active,
+                activeRunCount = 1,
+            ) &&
             Build.VERSION.SDK_INT >= LIVE_SDK &&
             FluidNotificationPolicy.allowsFluid()
         ) {

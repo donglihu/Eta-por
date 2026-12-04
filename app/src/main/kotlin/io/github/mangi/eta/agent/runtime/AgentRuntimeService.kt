@@ -271,6 +271,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                     next.status.takeIf { runningSessionCount() > 0 },
                     activeRunCount = runningSessionCount(),
                     primaryRunId = primary?.runId,
+                    // 「插入」按钮要按对话投递：本地 supplement 通道认的是 conversationKey。
+                    primaryConversationKey = primary?.conversationKey,
                     isPaused = primary != null && RunControl.state.value.isPaused(primary.runId),
                 )
                 // 上游口径：状态推进只更新通知与窗口内容；窗口显隐由会话开始/结束与
@@ -491,6 +493,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             ACTION_SUPPLEMENT_RUN -> requestSupplement(
                 intent.getStringExtra(EXTRA_SUPPLEMENT_TEXT).orEmpty(),
                 intent.getStringExtra(EXTRA_SUPPLEMENT_CONVERSATION_ID).orEmpty(),
+                // 通知/弹层如果能给到 runId 就按它精确投递，避免并发时投进别的会话。
+                intent.getStringExtra(EXTRA_RUN_ID).orEmpty(),
             )
             else -> {
                 val keepAlive = intent?.action == ACTION_KEEP_ALIVE && sessions.isNotEmpty()
@@ -1550,6 +1554,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             state.value.status.takeIf { runningSessionCount() > 0 },
             activeRunCount = runningSessionCount(),
             primaryRunId = primary?.runId,
+            primaryConversationKey = primary?.conversationKey,
             isPaused = primary != null && RunControl.state.value.isPaused(primary.runId),
         )
     }
@@ -1583,8 +1588,20 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     }
 
     /** 某个 run 属于哪个会话；插话靠它做精确匹配。 */
+    /**
+     * 某次运行属于哪条对话。
+     *
+     * 必须优先读会话自己带走的 conversationKey（= request.effectiveModelSessionId），
+     * 因为胶囊、插入按钮等入口传下来的就是这个值。
+     *
+     * 早前这里只读 runningSessionInfo[runId].conversationId，那是 handoff payload 里的
+     * conversationId：系统入口 / 子智能体 / 无 handoff 的运行根本没有这个字段，取到空串，
+     * 于是「同会话」判定恒不成立，插话就落到 singleOrNull() 兜底，投进了另一条正在跑的会话。
+     * 两个字段不同源是串台的根因，这里统一到会话自己的 key。
+     */
     private fun conversationIdOfRun(runId: String): String =
-        runningSessionInfo[runId]?.conversationId.orEmpty()
+        sessions[runId]?.conversationKey?.takeIf { it.isNotBlank() }
+            ?: runningSessionInfo[runId]?.conversationId.orEmpty()
 
     /** 「上一次跑完的运行」属于哪个会话；续跑前也要核对，否则会拿别的会话的上下文续跑。 */
     private fun conversationIdOfCompletedRun(completed: CompletedRunContext?): String =
@@ -1644,17 +1661,35 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         }
     }
 
-    private fun requestSupplement(text: String, conversationId: String = "") {
+    /**
+     * 投递插话。
+     *
+     * @param runId 精确目标：胶囊 / 通知都持有当前展示那一次运行的 runId，
+     *   按它投是唯一没有歧义的方式。有 runId 时绝不再按会话或「唯一候选」猜。
+     * @param conversationId 只有 runId 缺失（旧调用方）时才用来定位。
+     */
+    private fun requestSupplement(
+        text: String,
+        conversationId: String = "",
+        runId: String = "",
+    ) {
         val supplementText = text.trim()
         if (supplementText.isBlank()) return
         val activeSessions = sessions.values.filter { session -> !session.isTerminal }
-        val target = if (conversationId.isNotBlank()) {
+        val target = if (runId.isNotBlank()) {
+            // 按 runId 精确命中：并发时不会投错会话。运行已结束时返回 null，
+            // 下面会走「同会话续跑」，同样带着这个 runId 的会话标识。
+            activeSessions.firstOrNull { session -> session.runId == runId }
+        } else if (conversationId.isNotBlank()) {
             // 只投给同会话的 run；以前取「最后一个未结束的 run」，本机在跑长任务时
             // 别的会话发的内容会被吸进来（串回复），所以必须有会话标识才算匹配。
             activeSessions.lastOrNull { session -> conversationIdOfRun(session.runId) == conversationId }
         } else {
-            // 调用方没给会话信息（旧客户端）：只有唯一候选时才敢投，避免误伤别的会话。
-            activeSessions.singleOrNull()
+            // 调用方没给会话标识：不投。
+            // 早前这里是 singleOrNull() 兜底，一旦并发里只剩另一条会话在跑，
+            // 这句插话就会投进那条会话（用户看到的「插话串台」）。宁可拒绝并留日志，
+            // 也不猜目标。
+            null
         }
         if (target != null) {
             val event = target.steer(supplementText) {
@@ -1779,7 +1814,18 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                     if (id == null) requestStop() else cancelRun(id)
                 },
                 onSupplementModeChange = ::setCapsuleInputMode,
-                onSupplement = { text -> requestSupplement(text, conversationIdOfRun(controlRunId.orEmpty())) },
+                onDrag = ::dragCapsule,
+                onDragEnd = ::finishCapsuleDrag,
+                edgeCollapsed = capsuleEdgeCollapsed.value,
+                onSupplement = { text ->
+                    // 胶囊插话按 runId 精确投递：胶囊展示的就是这一次运行，
+                    // 用会话 id 反查在多会话并发时会落错（串台），runId 不会。
+                    requestSupplement(
+                        text,
+                        conversationId = conversationIdOfRun(controlRunId.orEmpty()),
+                        runId = controlRunId.orEmpty(),
+                    )
+                },
                 virtualDisplay = virtualDisplayState.value,
                 onTakeOverVirtualDisplay = {
                     VirtualDisplayController.setUserControlling(true)
@@ -1835,6 +1881,10 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     }
 
     private fun toggleCapsule() {
+        // 贴边小窗被点击：先把胶囊恢复成完整尺寸再谈展开，否则展开的是一块 44dp 的窄条。
+        if (capsuleEdgeCollapsed.value) {
+            restoreCapsuleFromEdge()
+        }
         val expand = !capsuleExpanded.value
         VirtualDisplayController.setStageExpanded(expand && virtualDisplayState.value.active)
         // 先把窗口扩到展开档再开始动画；收起由胶囊在动画结束后回调 onCollapsedSettled 缩窗。
@@ -1852,6 +1902,13 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     private fun updateCapsuleWindowBounds(expanding: Boolean = capsuleExpanded.value) {
         val vdActive = virtualDisplayState.value.active
         val focusable = capsuleSupplementFocusable.value
+        // 贴边小窗态：尺寸由 finishCapsuleDrag 决定，这里不许改写。
+        // 否则画布激活/收起回调、补充输入切换都会把 44dp 的窄条突然撑回完整胶囊，
+        // 而 capsuleEdgeCollapsed 仍是 true，状态与窗口对不上。
+        if (capsuleEdgeCollapsed.value && !expanding && !focusable) {
+            setCapsuleWindowSize(CAPSULE_EDGE_MICRO_WIDTH_DP, CAPSULE_EDGE_MICRO_HEIGHT_DP)
+            return
+        }
         val widthDp = if (vdActive && expanding && !focusable) {
             CAPSULE_STAGE_WINDOW_WIDTH_DP
         } else if (vdActive) {
@@ -1877,6 +1934,13 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         if (lp.width == width && lp.height == height) return
         lp.width = width
         lp.height = height
+        // gravity 是 TOP|START，x 是左边界：宽度变了以后必须重新夹紧，
+        // 否则从 290dp 展开到 324dp 时右侧会有 34dp 被切到屏幕外。
+        val screenWidth = (overlayContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+            ?.currentWindowMetrics?.bounds?.width() ?: 0
+        if (screenWidth > 0) {
+            lp.x = lp.x.coerceIn(0, (screenWidth - width).coerceAtLeast(0))
+        }
         runCatching { wm.updateViewLayout(capsule, lp) }.onFailure { throwable ->
             AndroidAgentLogger.warnThrottled("runtime_capsule_resize_failed") {
                 "Agent runtime capsule resize failed: type=${throwable.safeLogType()}"
@@ -1975,6 +2039,111 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
      * 但窗口内透明区域同样会吞掉触摸（包括 Agent 自己注入的点击），所以高度只在需要时扩大：
      * 展开前先扩到目标档，收起动画结束后再缩回，见 [setCapsuleWindowHeight]。
      */
+    /**
+     * 拖动累积量：窗口坐标只能是整数像素，慢速拖动时单帧位移不足 1px，
+     * `toInt()` 截断成 0 会让胶囊完全不动（上游 53e921d3 修的就是这个）。
+     */
+    private var capsuleDragAccX = 0f
+    private var capsuleDragAccY = 0f
+
+    /** 贴边小窗态：拖到左右边缘后收成小窗，点一下恢复胶囊。 */
+    private val capsuleEdgeCollapsed = mutableStateOf(false)
+
+    /** 拖动胶囊：实时更新窗口坐标，位置持久化由 [finishCapsuleDrag] 统一写。 */
+    private fun dragCapsule(dx: Float, dy: Float) {
+        val view = capsuleView?.takeIf { it.isAttachedToWindow } ?: return
+        val params = capsuleParams ?: return
+        capsuleDragAccX += dx
+        capsuleDragAccY += dy
+        val stepX = capsuleDragAccX.toInt()
+        val stepY = capsuleDragAccY.toInt()
+        if (stepX == 0 && stepY == 0) return
+        capsuleDragAccX -= stepX
+        capsuleDragAccY -= stepY
+        val metrics = (overlayContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+            ?.currentWindowMetrics ?: return
+        val bounds = metrics.bounds
+        params.x = (params.x + stepX).coerceIn(0, (bounds.width() - view.width).coerceAtLeast(0))
+        params.y = (params.y + stepY).coerceIn(0, (bounds.height() - view.height).coerceAtLeast(0))
+        runCatching { windowManager?.updateViewLayout(view, params) }
+    }
+
+    /**
+     * 松手：贴到左右边缘就收成小窗（只留一个窄条），否则保持胶囊原样。
+     *
+     * 贴边判定用「窗口中心离哪条边更近」，而不是「x==0」：手指松手时窗口通常还差几像素，
+     * 严格等于 0 几乎永远不成立，用户会以为吸附坏了。
+     */
+    private fun finishCapsuleDrag() {
+        val view = capsuleView?.takeIf { it.isAttachedToWindow } ?: return
+        val params = capsuleParams ?: return
+        capsuleDragAccX = 0f
+        capsuleDragAccY = 0f
+        val metrics = (overlayContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+            ?.currentWindowMetrics ?: return
+        val bounds = metrics.bounds
+        // 按「窗口边距」判定，不用屏宽比例：
+        // 胶囊自身宽 272dp，拖到最左时窗口中心离左边仍有半个胶囊（约 136dp），
+        // 用屏宽百分比当阈值永远命不中，贴边看起来就是坏的。
+        val snapPx = dpToPx(CAPSULE_EDGE_SNAP_DP)
+        val snapLeft = params.x <= snapPx
+        val snapRight = params.x >= (bounds.width() - params.width - snapPx).coerceAtLeast(0)
+        if (snapLeft || snapRight) {
+            // 贴边：收成小窗，横向贴住对应边缘，纵向保持用户放手的高度。
+            capsuleEdgeCollapsed.value = true
+            val microWidth = dpToPx(CAPSULE_EDGE_MICRO_WIDTH_DP)
+            params.width = microWidth
+            params.height = dpToPx(CAPSULE_EDGE_MICRO_HEIGHT_DP)
+            params.x = if (snapLeft) 0 else (bounds.width() - microWidth).coerceAtLeast(0)
+            params.y = params.y.coerceIn(0, (bounds.height() - params.height).coerceAtLeast(0))
+            runCatching { windowManager?.updateViewLayout(view, params) }
+        } else {
+            capsuleEdgeCollapsed.value = false
+        }
+        // 持久化「逻辑位置」，不是小窗的 x：
+        // 小窗宽只有 44dp，右侧贴边时 x≈屏宽-44dp；下次建窗用的是完整胶囊宽（272dp），
+        // 直接套用这个 x 会让胶囊大半截在屏幕外，用户再也点不到。
+        val logicalX = if (capsuleEdgeCollapsed.value) {
+            val fullWidth = dpToPx(
+                if (virtualDisplayState.value.active) CAPSULE_MICRO_WINDOW_WIDTH_DP else CAPSULE_WINDOW_WIDTH_DP,
+            )
+            if (snapLeft) 0 else (bounds.width() - fullWidth).coerceAtLeast(0)
+        } else {
+            params.x
+        }
+        Prefs.localAgentPreferences()?.edit()
+            ?.putInt(Prefs.Keys.AGENT_CAPSULE_X, logicalX)
+            ?.putInt(Prefs.Keys.AGENT_CAPSULE_Y, params.y)
+            ?.putBoolean(Prefs.Keys.AGENT_CAPSULE_EDGE, capsuleEdgeCollapsed.value)
+            ?.apply()
+    }
+
+    /** 贴边小窗被点击：恢复胶囊原尺寸与位置，再按展开态走。 */
+    private fun restoreCapsuleFromEdge() {
+        if (!capsuleEdgeCollapsed.value) return
+        capsuleEdgeCollapsed.value = false
+        val view = capsuleView?.takeIf { it.isAttachedToWindow }
+        val params = capsuleParams
+        if (view != null && params != null) {
+            val metrics = (overlayContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+                ?.currentWindowMetrics
+            val bounds = metrics?.bounds
+            val width = dpToPx(
+                if (virtualDisplayState.value.active) CAPSULE_MICRO_WINDOW_WIDTH_DP else CAPSULE_WINDOW_WIDTH_DP,
+            )
+            params.width = width
+            params.height = dpToPx(CAPSULE_COLLAPSED_HEIGHT_DP)
+            if (bounds != null) {
+                // 恢复时把窗口摆回「贴住原侧边、但完整露出」，避免一半在屏幕外。
+                params.x = params.x.coerceIn(0, (bounds.width() - width).coerceAtLeast(0))
+            }
+            runCatching { windowManager?.updateViewLayout(view, params) }
+        }
+        Prefs.localAgentPreferences()?.edit()
+            ?.putBoolean(Prefs.Keys.AGENT_CAPSULE_EDGE, false)
+            ?.apply()
+    }
+
     private fun capsuleLayoutParams(): WindowManager.LayoutParams =
         WindowManager.LayoutParams(
             dpToPx(if (virtualDisplayState.value.active) CAPSULE_MICRO_WINDOW_WIDTH_DP else CAPSULE_WINDOW_WIDTH_DP),
@@ -1986,9 +2155,20 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            // 贴在状态栏下方居中：远离多数应用的主要点击区，也和系统胶囊、流体云的位置习惯一致。
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = statusBarHeightPx()
+            // 可自由拖动：gravity 必须是 TOP|START，CENTER_HORIZONTAL 会让 x 相对中心计算，
+            // 拖动写入的绝对坐标就落不到用户放手的位置（上游 21922a96 同一改法）。
+            gravity = Gravity.TOP or Gravity.START
+            val capsulePrefs = Prefs.localAgentPreferences()
+            val savedX = capsulePrefs?.getInt(Prefs.Keys.AGENT_CAPSULE_X, -1) ?: -1
+            val savedY = capsulePrefs?.getInt(Prefs.Keys.AGENT_CAPSULE_Y, -1) ?: -1
+            val metrics = (overlayContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+                ?.currentWindowMetrics
+            val screenWidth = metrics?.bounds?.width() ?: 0
+            // savedX 是绝对像素，必须夹在合法区间：否则换分辨率、转屏或旧版本存下的
+            // 贴边小窗坐标会让胶囊一半在屏幕外。
+            val maxX = (screenWidth - width).coerceAtLeast(0)
+            x = if (savedX >= 0) savedX.coerceIn(0, maxX) else ((screenWidth - width) / 2).coerceAtLeast(0)
+            y = if (savedY >= 0) savedY else statusBarHeightPx()
             windowAnimations = 0
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
         }
@@ -2112,6 +2292,10 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         // 撤窗即收起：窗口重建时按收起态算尺寸，不继承上一轮的展开档。
         capsuleExpanded.value = false
         capsuleSupplementFocusable.value = false
+        // 贴边小窗态也一起复位：新会话的胶囊必须从完整尺寸出现，不能沿用上一轮的窄条。
+        capsuleEdgeCollapsed.value = false
+        capsuleDragAccX = 0f
+        capsuleDragAccY = 0f
         capsuleView?.keepScreenOn = false
         capsuleView?.let { view -> runCatching { windowManager?.removeView(view) } }
         glowView?.let { view -> runCatching { windowManager?.removeView(view) } }
@@ -2128,6 +2312,9 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         // 同 removeAmbientWindows：撤窗时把展开态与补充输入态一起复位。
         capsuleExpanded.value = false
         capsuleSupplementFocusable.value = false
+        capsuleEdgeCollapsed.value = false
+        capsuleDragAccX = 0f
+        capsuleDragAccY = 0f
         capsuleView?.keepScreenOn = false
         unregisterResultCardBack()
         resultCardView?.let { view -> runCatching { windowManager?.removeView(view) } }
@@ -2338,6 +2525,13 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         /** 注入点击只是一个点，目标控件常贴着胶囊边缘，判定范围向外多留一点。 */
         private const val CAPSULE_CLEARANCE_SLOP_DP = 8
         private const val FALLBACK_SCREEN_CORNER_DP = 28
+
+        /** 贴边吸附容差（dp）：窗口左/右边距小于它就算贴到那条边。 */
+        private const val CAPSULE_EDGE_SNAP_DP = 24
+
+        /** 贴边小窗的尺寸（dp）：只留一个能看见、能点到的窄条。 */
+        private const val CAPSULE_EDGE_MICRO_WIDTH_DP = 44
+        private const val CAPSULE_EDGE_MICRO_HEIGHT_DP = 68
 
         /** 最近打开过的对话：内部最多记 5 条，面板上最多显示 3 条（多的折叠）。 */
         /** 胶囊允许贴到屏幕边缘（0 = 不留白），展开面板的留白另有处理。 */

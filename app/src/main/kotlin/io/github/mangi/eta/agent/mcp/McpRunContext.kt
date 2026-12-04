@@ -74,8 +74,18 @@ internal class McpRunSnapshot(
     fun serverGroupSummaries(): Map<String, String> = buildMap {
         tools.groupBy(McpRunTool::server).forEach { (server, members) ->
             val names = members.take(MCP_SUMMARY_TOOL_LIMIT).joinToString("、") { it.definition.name }
-            val more = (members.size - MCP_SUMMARY_TOOL_LIMIT).takeIf { it > 0 }?.let { " 等 ${members.size} 个工具" } ?: ""
-            put("$MCP_GROUP_PREFIX${serverGroupPart(server.id)}", "MCP 服务器「${server.name}」：$names$more")
+            // 报**服务器真实工具总数**，不是本 run 注册数。
+            // 早前用 members.size（= 已注册的 7 个），摘要会写成「autojs 等 7 个工具」
+            // 而它实际有 36 个，模型据此判定「没有 ui_click」，转去用别的服务器的相近工具。
+            // 取两者较大值：直接构造快照时 server 可能没带 tools，
+            // 此时 members.size 才是这台服务器在本 run 里的真实工具数。
+            val total = maxOf(server.activeTools.size, members.size)
+            val tail = when {
+                total > members.size -> " 等 $total 个工具（本次注册 ${members.size} 个）"
+                total > MCP_SUMMARY_TOOL_LIMIT -> " 等 $total 个工具"
+                else -> ""
+            }
+            put("$MCP_GROUP_PREFIX${serverGroupPart(server.id)}", "MCP 服务器「${server.name}」：$names$tail")
         }
     }
 
@@ -116,9 +126,55 @@ internal class McpRunSnapshot(
             val projected = mutableListOf<McpRunTool>()
             val omittedToolsByServer = linkedMapOf<String, Int>()
             val omittedToolNames = linkedMapOf<String, String>()
+            // 按服务器公平分配注册额度，而不是「按顺序吃满」。
+            //
+            // 早前是纯顺序贪心：排在第一的服务器（本地是「清风」，60 个工具）直接吃掉
+            // 全部 64 个名额，后面 autojs 之类的服务器一个工具都没注册。模型想调 autojs
+            // 时目录里根本没有它的工具，只能改用清风的同名/相近工具 —— 用户看到的就是
+            // 「引用 autojs MCP，中途却变成清风 MCP」。
+            //
+            // 现在先给每台有工具的服务器保底 floorShare 个名额，再按原顺序填剩余额度；
+            // 保底不足以覆盖时至少保证每台 1 个，仍超限的部分照旧计入 omitted 上报。
+            val serversWithTools = servers.filter { (server, _) -> server.activeTools.isNotEmpty() }
+            val floorShare = if (serversWithTools.isEmpty()) {
+                0
+            } else {
+                (MAX_RUN_TOOLS / serversWithTools.size).coerceAtLeast(1)
+            }
+            val takenByServer = linkedMapOf<String, Int>()
+            // 第一轮：每台服务器拿保底份额。
+            // 必须有硬上限：服务器数 ≥ 65 时 floorShare 被 coerceAtLeast(1) 拉成 1，
+            // 无上限会让 projected 直接超过 MAX_RUN_TOOLS，且超额部分静默不上报。
+            serversWithTools.forEach { (server, bearerToken) ->
+                var taken = 0
+                var skipped = 0
+                server.activeTools.forEach { tool ->
+                    if (taken >= floorShare) return@forEach
+                    val modelName = modelToolName(server.id, tool.name)
+                    if (projected.size >= MAX_RUN_TOOLS) {
+                        skipped += 1
+                        omittedToolNames[modelName] = tool.name
+                        return@forEach
+                    }
+                    projected += McpRunTool(
+                        modelName = modelName,
+                        server = server,
+                        definition = tool,
+                        bearerToken = bearerToken,
+                    )
+                    taken += 1
+                }
+                takenByServer[server.id] = taken
+                if (skipped > 0) {
+                    val serverPart = serverGroupPart(server.id)
+                    omittedToolsByServer[serverPart] = omittedToolsByServer.getOrDefault(serverPart, 0) + skipped
+                }
+            }
+            // 第二轮：按原顺序把剩余额度补给还有工具的服务器。
             servers.forEach { (server, bearerToken) ->
+                val already = takenByServer[server.id] ?: 0
                 var omitted = 0
-                server.activeTools.forEach toolLoop@ { tool ->
+                server.activeTools.drop(already).forEach toolLoop@ { tool ->
                     val modelName = modelToolName(server.id, tool.name)
                     // 超限不再静默丢弃：计数并记进 snapshot，让组摘要/回执显式上报截断。
                     if (projected.size >= MAX_RUN_TOOLS) {

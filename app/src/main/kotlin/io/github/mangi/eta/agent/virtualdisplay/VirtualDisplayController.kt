@@ -47,6 +47,8 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass
  * - Agent 调用 observe_screen(include_screenshot=true) 时直接提取最新原尺寸 Bitmap，无需等待无障碍截图冷却。
  */
 internal object VirtualDisplayController {
+    /** 结束画布任务的子进程超时：app_process 冷启动实测约 1s，留 2.5s 余量。 */
+    private const val FINISH_TASKS_TIMEOUT_MS = 2_500L
 
     private val lock = Any()
     private val creationLock = Any()
@@ -528,6 +530,9 @@ internal object VirtualDisplayController {
             if (expected != null && !sessionState.isCurrent(expected)) return
             sessionState.invalidate()
             highFrequencyPreview = false
+            // 必须在清空快照之前取：清空后 displayId 是 INVALID_DISPLAY，
+            // 后面就不知道该结束哪个画布上的任务了。
+            val releasingDisplayId = mutableSnapshots.value.displayId
             mutableSnapshots.value = VirtualDisplaySnapshot.Inactive
             if (context != null && mutedPackages.isNotEmpty()) {
                 restoreMutedPackages(context.applicationContext, rootAvailable)
@@ -539,10 +544,64 @@ internal object VirtualDisplayController {
             latestFullBitmap?.let { if (!it.isRecycled) it.recycle() }
             latestFullBitmap = null
             lastUiFrameAtElapsedMs = 0L
-            detached
+            detached to releasingDisplayId
         }
-        if (resources != null) {
-            thread(name = "eta-vd-cleanup", isDaemon = true) { resources.close() }
+        val (sessionResources, releasedDisplayId) = resources
+        if (sessionResources != null) {
+            thread(name = "eta-vd-cleanup", isDaemon = true) {
+                // 先结束该画布上的任务，再释放 display。
+                // 顺序反了的话，display 消失时系统会把最后一个 root task 迁到物理主屏并 resume，
+                // 用户看到「任务一结束就被强制切进那个应用」（实测复现）。
+                if (context != null && CanvasRoutingPolicy.isVirtualDisplay(releasedDisplayId)) {
+                    finishTasksOnVirtualDisplay(context, releasedDisplayId, rootAvailable)
+                }
+                sessionResources.close()
+            }
+        }
+    }
+
+    /**
+     * 让特权子进程结束指定虚拟屏上的任务（removeTask）。
+     *
+     * 失败不抛：这只是「别把应用甩到用户脸上」的收尾动作，不能反过来把释放流程卡住。
+     */
+    private fun finishTasksOnVirtualDisplay(
+        context: Context,
+        displayId: Int,
+        rootAvailable: () -> Boolean,
+    ) {
+        if (!rootAvailable()) return
+        runCatching {
+            val apkPath = context.applicationInfo.sourceDir
+            val cmd = "CLASSPATH=${DeviceToolContract.quote(apkPath)} app_process /system/bin " +
+                "io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayCommandMain"
+            val request = JSONObject()
+                .put("action", "finish_tasks")
+                .put("display_id", displayId)
+                .toString() + "\n"
+            val supervisor = ShellProcessSupervisor(rootAvailable = rootAvailable)
+            val proc = supervisor.startShellProcess("root", cmd, mergeStderr = true)
+            if (proc != null) {
+                try {
+                    proc.outputStream.write(request.toByteArray(Charsets.UTF_8))
+                    proc.outputStream.flush()
+                    proc.outputStream.close()
+                    // 顺序很关键：先 waitFor 再读流。
+                    // 反过来（readText 在前）会在子进程不退出时永久阻塞——su 弹窗、app_process
+                    // 挂起、AMS Binder 阻塞都会让 readText 等不到 EOF，于是 waitFor 的超时
+                    // 永远轮不到，清理线程卡死，sessionResources.close() 不执行，
+                    // VirtualDisplay 与 ImageReader 一起泄漏。
+                    proc.waitFor(FINISH_TASKS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                } finally {
+                    supervisor.beginClosing()
+                    if (proc.isAlive) supervisor.terminateAndReap(proc) else supervisor.reapProcess(proc)
+                    supervisor.unregisterProcess(proc)
+                }
+            }
+        }.onFailure { throwable ->
+            AndroidAgentLogger.debug {
+                "Virtual display finish tasks skipped: type=${throwable.safeLogType()}"
+            }
         }
     }
 
