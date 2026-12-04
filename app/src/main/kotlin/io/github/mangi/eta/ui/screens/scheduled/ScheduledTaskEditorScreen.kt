@@ -408,7 +408,6 @@ internal fun ScheduledTaskEditorScreen(
                 }
             }
         }
-        item(key = "bottom_spacer") { Spacer(Modifier.size(24.dp)) }
     }
 }
 

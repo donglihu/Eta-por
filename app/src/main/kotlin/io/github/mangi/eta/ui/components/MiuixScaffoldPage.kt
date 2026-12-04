@@ -26,6 +26,12 @@ import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 /**
+ * [MiuixScaffoldPage] 尾部留白 item 的 key。带命名空间，避免与调用方自建 item 撞名；
+ * 调用方如需自定义尾部留白，请改 contentPadding，不要复用这个 key。
+ */
+internal const val MiuixScaffoldPageBottomSpacerKey = "miuix_scaffold_page:bottom_spacer"
+
+/**
  * Eta 二级列表页的统一骨架：手机折叠大标题、宽屏固定小标题、顶栏毛玻璃、横屏安全区、
  * 宽屏内容居中、滚动边界触感与越界回弹均由此处统一提供。
  */
@@ -88,7 +94,9 @@ fun MiuixScaffoldPage(
                     ),
                 ) {
                     content()
-                    item(key = "bottom_spacer") {
+                    // 该 key 由骨架独占：调用方的 content() 里不要再放同名 key 的 item，
+                    // 否则 LazyColumn 会抛 IllegalArgumentException: Key was already used 并闪退。
+                    item(key = MiuixScaffoldPageBottomSpacerKey) {
                         MiuixPageBottomSpacer()
                     }
                 }
