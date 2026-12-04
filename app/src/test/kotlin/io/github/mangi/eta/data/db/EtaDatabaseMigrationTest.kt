@@ -59,6 +59,19 @@ class EtaDatabaseMigrationTest {
                 EtaDatabase.MIGRATION_22_23,
                 EtaDatabase.MIGRATION_23_24,
                 EtaDatabase.MIGRATION_24_25,
+                EtaDatabase.MIGRATION_25_26,
+                EtaDatabase.MIGRATION_26_27,
+                EtaDatabase.MIGRATION_27_28,
+                EtaDatabase.MIGRATION_28_29,
+                EtaDatabase.MIGRATION_29_30,
+                EtaDatabase.MIGRATION_30_31,
+                EtaDatabase.MIGRATION_31_32,
+                EtaDatabase.MIGRATION_32_33,
+                EtaDatabase.MIGRATION_33_34,
+                EtaDatabase.MIGRATION_34_35,
+                EtaDatabase.MIGRATION_35_36,
+                EtaDatabase.MIGRATION_36_37,
+                EtaDatabase.MIGRATION_37_38,
             )
             .build()
         try {
@@ -181,7 +194,24 @@ class EtaDatabaseMigrationTest {
             }).build()
         FrameworkSQLiteOpenHelperFactory().create(configuration).use { it.writableDatabase }
         val database = Room.databaseBuilder(context, EtaDatabase::class.java, databaseName)
-            .addMigrations(EtaDatabase.MIGRATION_22_23, EtaDatabase.MIGRATION_23_24, EtaDatabase.MIGRATION_24_25)
+            .addMigrations(
+                EtaDatabase.MIGRATION_22_23,
+                EtaDatabase.MIGRATION_23_24,
+                EtaDatabase.MIGRATION_24_25,
+                EtaDatabase.MIGRATION_25_26,
+                EtaDatabase.MIGRATION_26_27,
+                EtaDatabase.MIGRATION_27_28,
+                EtaDatabase.MIGRATION_28_29,
+                EtaDatabase.MIGRATION_29_30,
+                EtaDatabase.MIGRATION_30_31,
+                EtaDatabase.MIGRATION_31_32,
+                EtaDatabase.MIGRATION_32_33,
+                EtaDatabase.MIGRATION_33_34,
+                EtaDatabase.MIGRATION_34_35,
+                EtaDatabase.MIGRATION_35_36,
+                EtaDatabase.MIGRATION_36_37,
+                EtaDatabase.MIGRATION_37_38,
+            )
             .build()
         try {
             runBlocking(Dispatchers.IO) {
@@ -194,7 +224,7 @@ class EtaDatabaseMigrationTest {
                 val tasks = database.scheduledTaskDao().allTasks()
                 assertEquals(emptyList<String>(), tasks.map { it.id })
             }
-            assertEquals(25, database.openHelper.readableDatabase.version)
+            assertEquals(38, database.openHelper.readableDatabase.version)
         } finally {
             database.close()
             context.deleteDatabase(databaseName)
