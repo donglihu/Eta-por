@@ -3,9 +3,8 @@ name: Eta Build
 # branch 分支：只出未签名 Release APK（无 Secrets 依赖，不构建 Debug）
 # main / v* 标签仍走签名发版链路（原文件保留在 main）。
 on:
-  push:
-    branches:
-      - branch
+  # 不再随 push 自动出包：每次推 branch 都出一次 Release 既费额度也没人装。
+  # 出包统一由 tools/eta-release.sh 触发（fork 的默认分支上已有本 workflow，dispatch 可用）。
   workflow_dispatch:
 
 permissions:
