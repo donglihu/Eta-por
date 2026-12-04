@@ -41,13 +41,13 @@ internal object SystemLiveUpdatePolicy {
         hasPlainMessage(virtualDisplayActive, activeRunCount)
 
     /**
-     * 是否要建 Eta 自绘悬浮胶囊。
+     * 是否要建 Eta 自绘悬浮胶囊（胶囊栈）。
      *
-     * 虚拟屏消息必须由胶囊承载（微缩镜、画廊、接管入口都在里面）；
-     * 只有普通消息时交给灵动岛，胶囊不建，避免两条并存。
+     * 胶囊只随虚拟屏：画布激活才建（微缩镜、画廊、接管入口都在里面）；
+     * 普通会话的后台状态交给灵动岛，胶囊不建。两类并存时画布是激活的，仍只显示胶囊。
      */
     fun wantsSelfDrawnCapsule(virtualDisplayActive: Boolean, activeRunCount: Int): Boolean =
-        virtualDisplayActive || activeRunCount > 0
+        virtualDisplayActive
 
     /**
      * 兼容旧调用点的常量视图：**不再**是「全局开关」。

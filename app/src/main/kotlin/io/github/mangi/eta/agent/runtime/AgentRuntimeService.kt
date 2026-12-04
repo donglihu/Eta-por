@@ -445,7 +445,10 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 if (wasActive != snapshot.active) {
                     if (!snapshot.active) VirtualDisplayController.setStageExpanded(false)
                     updateCapsuleWindowBounds()
+                    syncCapsuleWindow()
                     syncActiveRunOverlayVisibility()
+                    // 岛面同步：激活撤岛（只留胶囊栈）、释放后把普通会话的岛推回去。
+                    islandBridge.onVirtualDisplayChanged(snapshot.active)
                     updateKeepScreenOn()
                 }
             }
@@ -1763,7 +1766,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     }
 
     private fun showOverlay() {
-        if (capsuleView != null) return
+        if (glowView != null) return
         // TYPE_ACCESSIBILITY_OVERLAY 免 SYSTEM_ALERT_WINDOW 权限；仅回退态（无障碍未启用）才需检查
         if (AgentAccessibilityService.current() == null && !Settings.canDrawOverlays(this)) return
         val wm = overlayContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
@@ -1792,7 +1795,18 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         glowView = glow
         glowParams = glowLp
 
-        // ── 状态胶囊窗口：状态栏下方居中，收起时一句状态（含微缩镜），点击展开控制与画廊视窗 ─
+        showCapsuleWindow(wm)
+    }
+
+    /**
+     * 状态胶囊窗口：状态栏下方居中，收起时一句状态（含微缩镜），点击展开控制与画廊视窗。
+     *
+     * 胶囊只跟随虚拟屏（用户 2026-12-04 口径）：画布激活才建窗；普通会话的后台状态
+     * 全部交给灵动岛，不再叠加胶囊，避免「普通会话也冒胶囊」与灵动岛双出口并存。
+     * 虚拟屏激活／释放的增减窗由 [syncCapsuleWindow] 统一驱动。
+     */
+    private fun showCapsuleWindow(wm: WindowManager) {
+        if (!virtualDisplayState.value.active || capsuleView != null) return
         val capsule = createOverlayComposeView {
             val controlRunId = controlRunId()
             AgentOverlayCapsule(
@@ -1854,6 +1868,37 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         }
         capsuleView = capsule
         capsuleParams = capsuleLp
+    }
+
+    /**
+     * 胶囊栈随虚拟屏增减窗：画布激活补建（若还没建）、画布释放撤掉。
+     * 在虚拟屏快照变化与前台切换时都会调用；glow 不在这里管，语义保持不变。
+     */
+    private fun syncCapsuleWindow() {
+        if (destroyed) return
+        if (virtualDisplayState.value.active) {
+            if (capsuleView == null) {
+                val wm = windowManager ?: return
+                showCapsuleWindow(wm)
+            }
+        } else if (capsuleView != null) {
+            removeCapsuleWindow()
+        }
+    }
+
+    /** 只撤胶囊窗口并复位其交互态；glow 与结果卡不动。 */
+    private fun removeCapsuleWindow() {
+        mainHandler.removeCallbacks(restoreCapsule)
+        capsuleYielded.value = false
+        capsuleExpanded.value = false
+        capsuleSupplementFocusable.value = false
+        capsuleEdgeCollapsed.value = false
+        capsuleDragAccX = 0f
+        capsuleDragAccY = 0f
+        capsuleView?.keepScreenOn = false
+        capsuleView?.let { view -> runCatching { windowManager?.removeView(view) } }
+        capsuleView = null
+        capsuleParams = null
     }
 
     /**
@@ -2345,6 +2390,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             removeAmbientWindows()
             return
         }
+        // 胶囊只随虚拟屏：普通会话让胶囊撤场，后台状态由灵动岛承载。
+        if (!virtualDisplayState.value.active) removeCapsuleWindow()
         if (AgentOverlayVisibilityPolicy.shouldSuppressOverlayInEtaUi(
                 handoffSource = sessionHandoffSource(session),
                 etaUiInForeground = MainActivity.isInForeground,
@@ -2362,6 +2409,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         if (destroyed) return
         updateKeepScreenOn()
         val session = displayedSession() ?: return
+        // 胶囊只随虚拟屏：普通会话在前台切换时也把胶囊撤掉，交给灵动岛。
+        if (!virtualDisplayState.value.active) removeCapsuleWindow()
         val suppress = AgentOverlayVisibilityPolicy.shouldSuppressOverlayInEtaUi(
             handoffSource = sessionHandoffSource(session),
             etaUiInForeground = MainActivity.isInForeground,

@@ -42,6 +42,7 @@ internal class AgentRuntimeIslandBridge(
     private var unavailable = false
     private var closed = false
     private var failureLogged = false
+    private var lastRequest: AgentRuntimeWire.RunRequest? = null
     private val flush = Runnable { sendCurrent() }
     private val release = Runnable { unbind() }
     private val connectTimeout = Runnable { unavailable("connection timeout") }
@@ -92,6 +93,7 @@ internal class AgentRuntimeIslandBridge(
 
     fun start(request: AgentRuntimeWire.RunRequest) = onMain {
         if (closed) return@onMain
+        lastRequest = request
         clearCurrent()
         // VivoHooks already owns the early/native takeover lifecycle and its island.
         // 「通知不进流体云」降级开关同样管住 vivo 原子岛：降级时不接管流体云，普通通知照发。
@@ -100,6 +102,12 @@ internal class AgentRuntimeIslandBridge(
             return@onMain
         }
         if (request.handoff?.source == VivoHandoff.SOURCE || !supportsCopilot()) {
+            unbind()
+            return@onMain
+        }
+        // 胶囊与灵动岛分流（用户 2026-12-04 口径）：虚拟屏在跑时后台只显示胶囊栈，
+        // 灵动岛不接；普通会话（无画布）才推岛。并发混合态也按「画布优先」只留胶囊。
+        if (io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController.snapshots.value.active) {
             unbind()
             return@onMain
         }
@@ -135,6 +143,15 @@ internal class AgentRuntimeIslandBridge(
 
     fun update(runId: String, event: AgentEvent, virtualScreen: Boolean = false) {
         val progress = VivoIslandWire.Progress.from(event, virtualScreen) ?: return
+        // 运行中途虚拟屏激活（或本身就是虚拟屏 run）：立即撤岛，交给胶囊栈。
+        val virtualActive = virtualScreen ||
+            io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController.snapshots.value.active
+        if (virtualActive) {
+            onMain {
+                if (current != null) clearCurrent()
+            }
+            return
+        }
         onMain {
             val active = current?.takeIf {
                 !closed && it.runId == runId && it.state == VivoIslandNotifications.State.RUNNING
@@ -145,7 +162,25 @@ internal class AgentRuntimeIslandBridge(
         }
     }
 
+    /**
+     * 虚拟屏激活／释放时的岛面同步（用户 2026-12-04 口径）：
+     * 激活 → 撤岛、桥解绑，后台只留胶囊栈；
+     * 释放 → 若还有未结束的普通会话（lastRequest 尚未 finish），把岛重新推回去。
+     */
+    fun onVirtualDisplayChanged(active: Boolean) = onMain {
+        if (closed) return@onMain
+        if (active) {
+            if (current != null) clearCurrent()
+            unbind()
+        } else {
+            val pending = lastRequest ?: return@onMain
+            if (current == null && !unavailable) start(pending)
+        }
+    }
+
     fun finish(result: AgentRuntimeWire.RunResult) = onMain {
+        // 运行收尾：清掉待恢复请求，避免画布释放后把已结束的 run 重新推回岛面。
+        if (lastRequest?.runId == result.runId) lastRequest = null
         val active = current?.takeIf {
             !closed && it.runId == result.runId && it.state == VivoIslandNotifications.State.RUNNING
         } ?: return@onMain
