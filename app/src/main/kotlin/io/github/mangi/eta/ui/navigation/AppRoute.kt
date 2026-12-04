@@ -99,8 +99,20 @@ sealed interface AppRoute : NavKey {
 
     @Serializable
     data object Memory : AppRoute
+    /** 定时任务列表页。 */
     @Serializable
-    data object Tasks : AppRoute
+    data object ScheduledTasks : AppRoute
+
+    /** 定时任务详情页：[taskId] 为目标任务。 */
+    @Serializable
+    data class ScheduledTaskDetail(val taskId: String) : AppRoute
+
+    /** 定时任务新建/编辑页：[taskId] 为空表示新建，[presetId] 用于从灵感模板起稿。 */
+    @Serializable
+    data class ScheduledTaskEditor(
+        val taskId: String? = null,
+        val presetId: String? = null,
+    ) : AppRoute
 
     @Serializable
     data object SelfCheck : AppRoute
@@ -153,10 +165,6 @@ sealed interface AppRoute : NavKey {
 
     @Serializable
     data object ConversationCategories : AppRoute
-
-    /** 分支图：以当前会话所在树的根为起点，全屏画布展示分叉关系。 */
-    @Serializable
-    data object ConversationBranches : AppRoute
 
     @Serializable
     data object LinuxEnvironment : AppRoute

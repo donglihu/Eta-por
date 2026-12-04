@@ -116,6 +116,8 @@ internal object AgentModelClient {
         roleplayContext: RoleplayRunContext? = null,
         rewriteReply: Boolean = false,
         assistantScreenContext: String = "",
+        /** 外部入口追加的系统段（无人值守定时任务的运行契约与任务记事本）；默认空。 */
+        extraSystemContext: String = "",
         toolFilter: ((JSONArray) -> JSONArray)? = null,
         onContextSnapshot: (AgentContextSnapshot) -> Unit = {},
         onTranscript: (List<ConversationMessage>) -> Unit = {},
@@ -461,6 +463,7 @@ internal object AgentModelClient {
             toolGroupLoading = groupLoadingEnabled,
             groupIndex = groupIndex,
             availableToolNames = initialToolNames,
+            extraSystemContext = extraSystemContext,
         )
         if (rewriteReply) {
             messages.put(messages.length() - 1, AgentConversationCodec.userTextMessage(
@@ -479,7 +482,7 @@ internal object AgentModelClient {
         val transcript = JSONArray()
         // 旧 history 中的无效消息可能在组装时被跳过，系统边界不能由 history 条数倒推。
         val systemCount = AgentPromptBuilder.buildSystemMessages(
-            config, skillContext, memoryContext, initialCapabilities.rootAvailable, roleplayContext, executionContext, initialCapabilities.virtualScreenEnabled, initialCapabilities.virtualScreenFallbackEnabled, customization, initialCapabilities.planMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, initialToolNames,
+            config, skillContext, memoryContext, initialCapabilities.rootAvailable, roleplayContext, executionContext, initialCapabilities.virtualScreenEnabled, initialCapabilities.virtualScreenFallbackEnabled, customization, initialCapabilities.planMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, initialToolNames, extraSystemContext,
         ).length()
         val tools = initialTools
         // 只在请求侧丢最老轮次：数据库与界面一条不删；系统提示、记忆与当前输入永不裁。
@@ -516,7 +519,7 @@ internal object AgentModelClient {
                 // 重建时技能索引判据要跟「这一轮下发的目录」走：Root 授权变化可能让
                 // skills_read 一起进出目录，拿首轮的名字集合会把索引和目录重新拆开。
                 val systemMessages = AgentPromptBuilder.buildSystemMessages(
-                    config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext, executionContext, capabilities.virtualScreenEnabled, capabilities.virtualScreenFallbackEnabled, customization, capabilities.planMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, toolNames(nextTools),
+                    config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext, executionContext, capabilities.virtualScreenEnabled, capabilities.virtualScreenFallbackEnabled, customization, capabilities.planMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, toolNames(nextTools), extraSystemContext,
                 )
                 for (index in 0 until systemMessages.length()) {
                     messages.put(index, systemMessages.getJSONObject(index))

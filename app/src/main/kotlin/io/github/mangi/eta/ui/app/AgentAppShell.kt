@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ShortText
 import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Folder
@@ -106,8 +105,6 @@ internal fun AgentAppShell(
     onStopKimiWeb: () -> Unit,
     onRefreshKimiWeb: () -> Unit,
     onOpenBrowser: () -> Unit,
-    /** 打开分支图：会话页 ⋯ 菜单里的入口。 */
-    onOpenBranchGraph: () -> Unit = {},
     onSelectConversation: (String) -> Unit,
     onConversationRename: (ConversationSummaryUi) -> Unit,
     onMoveToCategory: (ConversationSummaryUi) -> Unit,
@@ -172,8 +169,7 @@ internal fun AgentAppShell(
                             onStopKimiWeb = onStopKimiWeb,
                             onRefreshKimiWeb = onRefreshKimiWeb,
                             onOpenBrowser = onOpenBrowser,
-                            onOpenBranchGraph = onOpenBranchGraph,
-                            homeCharacter = homeCharacter,
+                                        homeCharacter = homeCharacter,
                             onOpenCharacter = onOpenCharacter,
                             conversationStatus = conversationStatus,
                             conversationTrimmed = conversationTrimmed,
@@ -280,7 +276,6 @@ private fun AgentTopBar(
     onStopKimiWeb: () -> Unit,
     onRefreshKimiWeb: () -> Unit,
     onOpenBrowser: () -> Unit,
-    onOpenBranchGraph: () -> Unit,
     homeCharacter: RoleplayChatUi?,
     onOpenCharacter: () -> Unit,
     conversationStatus: (@Composable () -> Unit)?,
@@ -327,7 +322,6 @@ private fun AgentTopBar(
                 onStopKimiWeb = onStopKimiWeb,
                 onRefreshKimiWeb = onRefreshKimiWeb,
                 onOpenBrowser = onOpenBrowser,
-                onOpenBranchGraph = onOpenBranchGraph,
                 conversationTrimmed = conversationTrimmed,
             )
         }
@@ -335,8 +329,6 @@ private fun AgentTopBar(
 
     // 首页聊天舞台与浏览器、终端这类整屏工具页没有可驱动折叠的滚动列表，大标题会一直展开、
     // 白占一屏顶部；它们使用紧凑标题，其余二级内容页统一使用可折叠大标题。
-    val compactTitle = isHome || route is AppRoute.Browser || route is AppRoute.Terminal ||
-        route is AppRoute.ConversationBranches
     if (isHome) {
         // 首页自绘一行：pump 两侧等权留白，胶囊才真正居中；SmallTopAppBar 的 title 只收 String，
         // 塞不进去 Composable。
@@ -369,12 +361,14 @@ private fun AgentTopBar(
                 onStopKimiWeb = onStopKimiWeb,
                 onRefreshKimiWeb = onRefreshKimiWeb,
                 onOpenBrowser = onOpenBrowser,
-                onOpenBranchGraph = onOpenBranchGraph,
                 conversationTrimmed = conversationTrimmed,
             )
         }
         return
     }
+    // 首页聊天舞台与浏览器、终端这类整屏工具页没有可驱动折叠的滚动列表，大标题会一直展开、
+    // 白占一屏顶部；它们使用紧凑标题，其余二级内容页统一使用可折叠大标题。
+    val compactTitle = isHome || route is AppRoute.Browser || route is AppRoute.Terminal
     if (compactTitle) {
         SmallTopAppBar(
             title = titleForRoute(route),
@@ -416,7 +410,6 @@ private fun TopBarOverflowMenu(
     onStopKimiWeb: () -> Unit,
     onRefreshKimiWeb: () -> Unit,
     onOpenBrowser: () -> Unit,
-    onOpenBranchGraph: () -> Unit,
     conversationTrimmed: Pair<Int, Int>?,
 ) {
     var showMenu by remember { mutableStateOf(false) }
@@ -463,18 +456,6 @@ private fun TopBarOverflowMenu(
                             )
                         },
                     ) to onOpenBrowser,
-                )
-                add(
-                    DropdownItem(
-                        text = stringResource(R.string.action_branch_graph),
-                        icon = { modifier ->
-                            Icon(
-                                imageVector = Icons.Rounded.AccountTree,
-                                contentDescription = null,
-                                modifier = modifier.size(TopBarMenuIconSize),
-                            )
-                        },
-                    ) to onOpenBranchGraph,
                 )
                 // Kimi Code 只有本机已安装时才占一个位置：没跑给「启动 Kimi Web」，跑着给「停止」。
                 // 未安装或还在检测（label 为 null）时菜单里不出现，安装入口留在「Linux 环境」页。
@@ -549,7 +530,6 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.CharacterMemory -> "剧情记忆"
     is AppRoute.Permissions -> stringResource(R.string.route_permissions)
     is AppRoute.ConversationCategories -> stringResource(R.string.conversation_categories_title)
-    is AppRoute.ConversationBranches -> stringResource(R.string.branch_graph_title)
     is AppRoute.SystemEnhance -> stringResource(R.string.route_system_enhancements)
     is AppRoute.Settings -> stringResource(R.string.route_settings)
     is AppRoute.SelfCheck -> "功能自检"
@@ -574,7 +554,9 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.AppearanceSettings -> stringResource(R.string.appearance_title)
     is AppRoute.DataBackup -> stringResource(R.string.data_backup_title)
     is AppRoute.Memory -> stringResource(R.string.route_memory)
-    is AppRoute.Tasks -> stringResource(R.string.automation_title)
+    is AppRoute.ScheduledTasks -> stringResource(R.string.route_scheduled_tasks)
+    is AppRoute.ScheduledTaskDetail -> stringResource(R.string.route_scheduled_task_detail)
+    is AppRoute.ScheduledTaskEditor -> stringResource(R.string.route_scheduled_task_edit)
     is AppRoute.LinuxEnvironment -> stringResource(R.string.route_linux_environment)
     is AppRoute.Workspace -> stringResource(R.string.capability_workspace)
     is AppRoute.SharedFolders -> stringResource(R.string.route_shared_folders)

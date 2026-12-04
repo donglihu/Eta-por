@@ -12,7 +12,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import java.io.File
 
 /** 结构版本的唯一来源：@Database 与自检页共用，文案里不再写字面量。 */
-internal const val ETA_DB_SCHEMA_VERSION = 37
+internal const val ETA_DB_SCHEMA_VERSION = 38
 
 /**
  * 隔离动作本身失败时的可观测出口。
@@ -45,8 +45,8 @@ internal class EtaDatabaseQuarantineException(
         McpServerEntity::class,
         CharacterEntity::class,
         UserPersonaEntity::class,
-        AgentTaskEntity::class,
-        AgentTaskRunEntity::class,
+        ScheduledTaskEntity::class,
+        ScheduledTaskRunEntity::class,
     ],
     version = ETA_DB_SCHEMA_VERSION,
     exportSchema = false,
@@ -58,7 +58,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
     abstract fun skillDao(): SkillDao
     abstract fun mcpServerDao(): McpServerDao
     abstract fun characterDao(): CharacterDao
-    abstract fun agentTaskDao(): AgentTaskDao
+    abstract fun scheduledTaskDao(): ScheduledTaskDao
 
     companion object {
         @Volatile
@@ -119,6 +119,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
                         MIGRATION_34_35,
                         MIGRATION_35_36,
                         MIGRATION_36_37,
+                        MIGRATION_37_38,
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { createTextChunkCleanup(db) }
@@ -650,19 +651,9 @@ internal abstract class EtaDatabase : RoomDatabase() {
         }
 
         internal val MIGRATION_22_23 = Migration(22, 23) { database ->
-            createAgentTaskTables(database)
+            // 22 → 23 当时还建了「事件自动任务」两张表；那套实现已被定时任务引擎取代，
+            // 旧库由 37 → 38 统一清掉，这里不再重建，免得留下一张没人读写的死表。
             database.execSQL("ALTER TABLE conversation_messages ADD COLUMN request_duration_ms INTEGER")
-        }
-
-        private fun createAgentTaskTables(database: androidx.sqlite.db.SupportSQLiteDatabase) {
-            database.execSQL("CREATE TABLE IF NOT EXISTS agent_tasks (" +
-                "id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL, triggerJson TEXT NOT NULL, " +
-                "enabled INTEGER NOT NULL, nextRunAt INTEGER, cooldownSeconds INTEGER NOT NULL, maxRuns INTEGER NOT NULL, " +
-                "runCount INTEGER NOT NULL, lastStartedAt INTEGER, lastStatus TEXT NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL)")
-            database.execSQL("CREATE TABLE IF NOT EXISTS agent_task_runs (" +
-                "id TEXT NOT NULL PRIMARY KEY, taskId TEXT NOT NULL, fireKey TEXT NOT NULL, status TEXT NOT NULL, " +
-                "eventJson TEXT NOT NULL, queuedAt INTEGER NOT NULL, startedAt INTEGER, finishedAt INTEGER, resultPreview TEXT NOT NULL)")
-            database.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_agent_task_runs_taskId_fireKey ON agent_task_runs(taskId,fireKey)")
         }
 
         internal val MIGRATION_19_20 = Migration(19, 20) { database ->
@@ -799,6 +790,52 @@ internal abstract class EtaDatabase : RoomDatabase() {
          */
         internal val MIGRATION_36_37 = Migration(36, 37) { database ->
             database.execSQL("DROP TABLE IF EXISTS token_usage_records")
+        }
+
+        /**
+         * 37 → 38：把自研的「事件自动任务」换成上游的「定时任务」引擎。
+         *
+         * - 新建 `scheduled_tasks` / `scheduled_task_runs`（单一主闹钟 + 运行时间线 + 私有记事本）；
+         * - 旧 `agent_tasks` / `agent_task_runs` 是上一套实现，代码侧已整体删除，这里一并清掉，
+         *   避免留两张没人读写、却在备份与自检里继续被扫到的死表。
+         *
+         * 全部 DDL 都带 IF NOT EXISTS / IF EXISTS：从装机版 38 与旧库一次跳多级两条路径都能落库。
+         */
+        internal val MIGRATION_37_38 = Migration(37, 38) { database ->
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS scheduled_tasks (" +
+                    "id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL, enabled INTEGER NOT NULL, " +
+                    "trigger_kind TEXT NOT NULL, schedule_json TEXT NOT NULL, misfire_policy TEXT NOT NULL, " +
+                    "misfire_window_minutes INTEGER NOT NULL, quiet_hours_json TEXT NOT NULL, delivery_mode TEXT NOT NULL, " +
+                    "show_running_notification INTEGER NOT NULL DEFAULT 0, session_mode TEXT NOT NULL, " +
+                    "dedicated_conversation_key TEXT, model_id TEXT, reasoning_effort TEXT, capabilities_json TEXT NOT NULL, " +
+                    "timeout_seconds INTEGER NOT NULL, memo TEXT NOT NULL, memo_updated_at INTEGER NOT NULL, " +
+                    "next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_summary TEXT NOT NULL, " +
+                    "consecutive_failures INTEGER NOT NULL, auto_disabled_reason TEXT, " +
+                    "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+            )
+            database.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_scheduled_tasks_enabled_next_run_at " +
+                    "ON scheduled_tasks (enabled, next_run_at)"
+            )
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS scheduled_task_runs (" +
+                    "id TEXT NOT NULL PRIMARY KEY, task_id TEXT NOT NULL, trigger_source TEXT NOT NULL, " +
+                    "scheduled_for_at INTEGER, started_at INTEGER NOT NULL, finished_at INTEGER, status TEXT NOT NULL, " +
+                    "summary TEXT NOT NULL, notified INTEGER NOT NULL, archive_conversation_key TEXT, " +
+                    "model_label TEXT NOT NULL, " +
+                    "FOREIGN KEY(task_id) REFERENCES scheduled_tasks(id) ON UPDATE NO ACTION ON DELETE CASCADE)"
+            )
+            database.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_scheduled_task_runs_task_id_started_at " +
+                    "ON scheduled_task_runs (task_id, started_at)"
+            )
+            database.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_scheduled_task_runs_status " +
+                    "ON scheduled_task_runs (status)"
+            )
+            database.execSQL("DROP TABLE IF EXISTS agent_task_runs")
+            database.execSQL("DROP TABLE IF EXISTS agent_tasks")
         }
 
         /** 只在列不存在时 ALTER，供 [MIGRATION_32_33] 合并两条来源路径。 */

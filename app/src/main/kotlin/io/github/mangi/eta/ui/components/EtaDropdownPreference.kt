@@ -15,6 +15,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.DropdownArrowEndAction
 import top.yukonga.miuix.kmp.basic.DropdownDefaults
@@ -76,6 +77,10 @@ internal fun EtaDropdownPreference(
                 style = MiuixTheme.textStyles.body2,
                 color = color,
                 textAlign = TextAlign.End,
+                // 右侧值区被行布局限制在可用宽度的 45% 内，长文案必须单行省略，
+                // 否则会折成两行把整行撑高，列表节奏被打乱。
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Row {

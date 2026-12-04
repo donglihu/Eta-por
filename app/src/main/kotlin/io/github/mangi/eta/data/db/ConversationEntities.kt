@@ -183,14 +183,3 @@ internal data class ConversationMessageEntity(
     /** 消息写入时刻（毫秒）；0 表示这条消息来自没有该列的旧版本，界面按「不显示时间」处理。 */
     @ColumnInfo(name = "created_at", defaultValue = "0") val createdAt: Long = 0L,
 )
-
-/** 分支树画布节点：一次查询取出整棵树，不需要递归。 */
-internal data class ConversationBranchNodeRow(
-    val id: String,
-    val title: String,
-    @ColumnInfo(name = "created_at") val createdAt: Long,
-    @ColumnInfo(name = "parent_conversation_id") val parentConversationId: String?,
-    @ColumnInfo(name = "parent_message_id") val parentMessageId: String?,
-    @ColumnInfo(name = "message_count") val messageCount: Int,
-    @ColumnInfo(name = "fork_preview") val forkPreview: String?,
-)

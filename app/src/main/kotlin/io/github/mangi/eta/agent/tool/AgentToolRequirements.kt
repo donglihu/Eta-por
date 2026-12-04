@@ -115,15 +115,15 @@ internal object AgentToolRequirements {
             "character_memory_get",
             "skills_list", "skills_read", "skills_read_resource", "skills_list_curated",
             "skills_inspect_github",
-            // 任务的只读面：查询与事件契约，不改状态。
-            "tasks_triggers", "tasks_list", "tasks_history",
+            // 定时任务的两个自作用域工具：只改本次任务的记事本、只上报本次结论，不碰别的任务。
+            "scheduled_task_update_memo", "scheduled_task_report",
             // 子智能体派发：跑在应用内，不碰设备也不碰 Root，只用模型与本地文件。
             // 不登记的后果：设置页「工具白名单」里根本列不出它，
             // 而白名单一旦是 ALLOW_LIST 模式，AgentToolPolicy.filterTools() 会把它从
             // 请求的 tools 数组里滤掉 —— 模型一调就回 TOOL_NOT_AVAILABLE（2026-11-20 实测）。
             "subagent",
             // 注：subagent_profile（写工作区 agents/）、expert_manage（Prefs 整表读改写）、
-            // tasks_create/tasks_update/tasks_delete/tasks_run/tasks_cancel（全局任务表）
+            // scheduled_tasks（全局定时任务表）
             // 都有写副作用，域在下面「资源域登记」区单独给出；留在这里等于退回无串行。
             // 漏登记的后果（按现状写，别沿用旧说法）：早先是 project() 在拼工具阶段直接抛
             // "Missing tool requirements" 把整轮运行打断（2026-11-20 expert_manage 实测）；
@@ -157,11 +157,11 @@ internal object AgentToolRequirements {
         // 子智能体模板的 save/delete 写工作区 agents/ 目录：与文件写同域，
         // 免得两个子代理同时改同一份模板（同名覆盖 → 后写的赢、前一次静默丢失）。
         register(RootRequirement.NONE, ToolDomain.FS_WRITE, "subagent_profile")
-        // 专家管理与任务编排：Prefs 的 agent_experts 整表读改写、全局任务表读改写，
+        // 专家管理与定时任务：Prefs 的 agent_experts 整表读改写、scheduled_tasks 表读改写，
         // 与 memory_write 同口径按设备单例串行（并发读改写会丢更新）。
         register(
             RootRequirement.NONE, ToolDomain.DEVICE,
-            "expert_manage", "tasks_create", "tasks_update", "tasks_delete", "tasks_run", "tasks_cancel",
+            "expert_manage", "scheduled_tasks",
         )
         /**
          * `terminal_job` / `terminal_daemon` 显式登记为 [ToolDomain.NONE]（已知取舍，不是漏填）：

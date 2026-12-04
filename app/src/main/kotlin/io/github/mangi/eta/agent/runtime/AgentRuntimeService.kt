@@ -58,6 +58,7 @@ import io.github.mangi.eta.agent.overlay.AgentOverlayVisibilityPolicy
 import io.github.mangi.eta.agent.overlay.AgentResultCard
 import io.github.mangi.eta.agent.overlay.ScreenCornerRadii
 import io.github.mangi.eta.agent.overlay.applyEvent
+import io.github.mangi.eta.agent.display.VirtualScreenSession
 import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplaySnapshot
 import io.github.mangi.eta.config.Prefs
@@ -168,11 +169,19 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     }
 
     /**
-     * 本地适配：上游用 `displayedRun`（GuiControl 所有者）决定窗口投影哪一次运行；
-     * 本地是 sessions 并发模型，取第一个活跃会话作为「被展示的那个」。
+     * 本地适配：上游用 `displayedRun`（GuiControl 所有者）决定窗口投影哪一次运行。
+     *
+     * 取「虚拟屏绑定的那个 run」对应的会话；没有虚拟屏绑定（纯普通会话）时，
+     * 才回落到第一个活跃会话——窗口投影只是展示，不承载用户输入投递，
+     * 回落不会造成串台。真正需要精确目标的投递路径（胶囊插话、通知卡插入）
+     * 一律走 [controlRunId] 或显式 conversationKey，不用这里的回落值。
      */
-    private fun displayedSession(): AgentRuntimeSession? =
-        sessions.values.firstOrNull { session -> !session.isTerminal }
+    private fun displayedSession(): AgentRuntimeSession? {
+        val bound = VirtualScreenSession.state.value.activeRunId
+            ?.let { runId -> sessions[runId] }
+            ?.takeIf { session -> !session.isTerminal }
+        return bound ?: sessions.values.firstOrNull { session -> !session.isTerminal }
+    }
 
     /** 这次 run 的 handoff 来源：与上游 `run.request.handoff.source` 同义。 */
     private fun sessionHandoffSource(session: AgentRuntimeSession?): String? =
@@ -265,7 +274,13 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 holder.value = next
                 // 通知卡的三个动作都按「主运行」投递：没有 runId 时只留停止键，
                 // 有 runId 才能把暂停/继续与插入挂到具体那一次运行上。
-                val primary = sessions.entries.firstOrNull { (_, session) -> !session.isTerminal }?.value
+                // 「主运行」优先取虚拟屏绑定的那个 run：通知卡的「插入」按钮按
+                // primaryConversationKey 投递，取错就会把插入发到别的会话（串台）。
+                // 没有虚拟屏绑定时才回落到第一个活跃会话（普通并发场景没有更强的判据）。
+                val primary = (VirtualScreenSession.state.value.activeRunId
+                    ?.let { runId -> sessions[runId] }
+                    ?.takeIf { session -> !session.isTerminal })
+                    ?: sessions.entries.firstOrNull { (_, session) -> !session.isTerminal }?.value
                 AgentExecutionService.updateRunStatus(
                     this@AgentRuntimeService,
                     next.status.takeIf { runningSessionCount() > 0 },
@@ -330,13 +345,23 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     }
 
     /**
-     * 胶囊按钮作用的会话：本地并发模型下取最旧一个活跃 run。
+     * 胶囊按钮作用的 run：**虚拟屏当前绑定的那个 run**。
      *
-     * 本地适配点：上游由 `displayedRun`（GuiControl 所有者）决定，本地没有 GUI 锁，
-     * 因此按 sessions 的插入顺序取第一个。窗口承载段本身与上游逐字一致。
+     * 早前这里是「按 sessions 插入顺序取第一个活跃 run」，那在多会话并发时必然串台：
+     * 用户在 A 会话的虚拟屏栈里输入，而另一个更早启动、还活着的 run 排在前面，
+     * 胶囊就把这句输入投给了它（界面表现：A 会话的输入出现在别的会话里）。
+     *
+     * 胶囊只随虚拟屏建窗（见 [showCapsuleWindow]），它语义上就是「这块虚拟屏的控制条」，
+     * 因此目标必须取虚拟屏自己记录的 [VirtualScreenSession] 的 `activeRunId`。
+     *
+     * 拿不到就不给目标：调用方（暂停/停止/插话）会走各自的「无目标」分支，
+     * 宁可什么都不做，也不猜一个别的会话的 run。
      */
     private fun controlRunId(): String? =
-        sessions.entries.firstOrNull { (_, session) -> !session.isTerminal }?.key
+        CapsuleTargetResolver.resolve(
+            virtualScreenRunId = VirtualScreenSession.state.value.activeRunId,
+            isLive = { runId -> sessions[runId]?.isTerminal == false },
+        )
 
     /** 结果卡片"回到 Eta"：打开本次任务的会话（上游 openEtaFromResult 的本地等价实现）。 */
     private fun openEtaFromResult() {
@@ -799,8 +824,9 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         request: AgentRuntimeWire.RunRequest,
         replyTo: Messenger? = null,
     ) {
-        val automated = io.github.mangi.eta.agent.automation.AgentTaskScheduler.isRegistered(request.runId)
-        // 自动任务已经放开：手动任务在跑时不再拒绝它，只受总并发上限约束。
+        // 定时任务入口（handoff 来源 scheduled_task）按「无前台」处理：
+        // 允许绑定服务兜底，并在任务显式关掉运行通知且设备具备后台豁免时跳过 FGS。
+        val automated = request.handoff?.source == AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE
         val reviewGeneration = AgentExperienceReview.foregroundStarted()
         val memoryMb = AgentMemoryGate.availableMb(this)
         val memoryTier = AgentMemoryGate.tier(this)
@@ -893,7 +919,13 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             },
         )
         // Root 入口保留原有绑定服务生命周期；新增 FGS 不能成为厂商后台入口的新前置权限。
+        // 定时任务显式关闭运行进度通知且设备具备后台豁免（前台/已授权 Root/电池无限制）时，
+        // 连 FGS 都不拉，实现运行时 0 通知；否则照常取得前台执行资格。
+        val silentScheduledRun = isSilentScheduledRun(request)
+        val skipForegroundLease = silentScheduledRun &&
+            io.github.mangi.eta.agent.scheduler.ScheduledTaskRunner.canRunSilentlyWithoutForegroundService(this)
         val allowBoundFallback = RootAccess.isGranted || automated
+        if (!skipForegroundLease) {
         val executionHeld = AgentExecutionService.acquire(
             this, "run:${request.runId}", allowBoundFallback = allowBoundFallback,
         ) { session.controller.cancel() }
@@ -903,6 +935,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 error = "无法启动后台执行服务，请返回 Eta 后重试",
             )) {}
             return
+        }
         }
         sessions[request.runId] = session
         RunProgressNotifier.noteConcurrency(runningSessionCount())
@@ -2460,6 +2493,22 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 if (wakeLock.isHeld) runCatching { wakeLock.release() }
             }
         }
+    }
+
+    /**
+     * 本次 run 是否是「关掉了运行通知」的定时任务。
+     *
+     * 只有 handoff 来源是 scheduled_task、且运行上下文里 showRunningNotification=false 才算；
+     * 解析不出来时按「不静默」处理：宁可多一条通知，也不要让用户看不到正在跑的任务。
+     */
+    private fun isSilentScheduledRun(request: AgentRuntimeWire.RunRequest): Boolean {
+        val handoff = request.handoff ?: return false
+        if (handoff.source != AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE) return false
+        val scheduled = AgentExternalArchivePayload.from(handoff.payload)
+            ?.adapterPayload
+            ?.let(io.github.mangi.eta.agent.scheduler.ScheduledTaskRunContext::fromAdapterPayload)
+            ?: return false
+        return !scheduled.showRunningNotification
     }
 
     private fun isMessageSenderAllowed(msg: Message): Boolean {

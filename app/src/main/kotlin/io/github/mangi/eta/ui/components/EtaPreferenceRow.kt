@@ -40,6 +40,8 @@ internal fun EtaArrowPreference(
     title: String,
     modifier: Modifier = Modifier,
     summary: String? = null,
+    /** 副标题最大行数；默认不限行，需要单行省略的列表显式传 1。 */
+    summaryMaxLines: Int = Int.MAX_VALUE,
     startAction: (@Composable () -> Unit)? = null,
     endActions: @Composable RowScope.() -> Unit = {},
     bottomAction: (@Composable () -> Unit)? = null,
@@ -53,6 +55,7 @@ internal fun EtaArrowPreference(
 ) {
     EtaPreference(
         title = title, summary = summary, modifier = modifier,
+        summaryMaxLines = summaryMaxLines,
         startAction = startAction, bottomAction = bottomAction,
         titleColor = titleColor, enabled = enabled,
         holdDownState = holdDownState, onClick = onClick,

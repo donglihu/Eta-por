@@ -67,11 +67,9 @@ import io.github.mangi.eta.ui.AppearanceSettingsScreen
 import io.github.mangi.eta.ui.SettingsScreen
 import io.github.mangi.eta.ui.components.ConversationNavigatorSheet
 import io.github.mangi.eta.ui.components.ConversationPaneAnchor
-import io.github.mangi.eta.ui.screens.branches.ConversationBranchScreen
 import io.github.mangi.eta.ui.screens.settings.ConversationTitleSettingsScreen
 import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.model.AgentHomeAction
-import io.github.mangi.eta.ui.model.BranchNodeUi
 import io.github.mangi.eta.ui.model.AgentMemoryAction
 import io.github.mangi.eta.ui.model.AgentSkillsAction
 import io.github.mangi.eta.ui.model.AgentSystemEnhanceAction
@@ -101,7 +99,9 @@ import io.github.mangi.eta.ui.screens.mcp.McpServerDetailScreen
 import io.github.mangi.eta.ui.screens.github.GitHubAccountScreen
 import io.github.mangi.eta.ui.screens.mcp.McpServersScreen
 import io.github.mangi.eta.ui.screens.memory.AgentMemoryScreen
-import io.github.mangi.eta.ui.screens.tasks.AgentTasksScreen
+import io.github.mangi.eta.ui.screens.scheduled.ScheduledTaskDetailScreen
+import io.github.mangi.eta.ui.screens.scheduled.ScheduledTaskEditorScreen
+import io.github.mangi.eta.ui.screens.scheduled.ScheduledTasksScreen
 import io.github.mangi.eta.ui.screens.permissions.PermissionHealthScreen
 import io.github.mangi.eta.ui.screens.skills.AgentSkillsScreen
 import io.github.mangi.eta.ui.screens.skills.SkillStoreScreen
@@ -147,6 +147,9 @@ fun AgentAppRoot(
     onRequestedConversationOpened: () -> Unit = {},
     requestedArchivedConversation: ArchivedConversationRequest? = null,
     onArchivedConversationOpened: () -> Unit = {},
+    /** 通知点进来要直落的定时任务详情；null 表示没有这个请求。 */
+    requestedScheduledTaskId: String? = null,
+    onScheduledTaskOpened: () -> Unit = {},
     openSpeechSettings: Boolean = false,
     openTerminal: Boolean = false,
     onTerminalOpened: () -> Unit = {},
@@ -185,6 +188,14 @@ fun AgentAppRoot(
             navigator.push(AppRoute.SpeechSettings)
             onSpeechSettingsOpened()
         }
+    }
+    LaunchedEffect(requestedScheduledTaskId) {
+        val taskId = requestedScheduledTaskId ?: return@LaunchedEffect
+        // 通知点进来：先把列表页压在栈底，返回时落到列表而不是直接退出 App。
+        if (backStack.lastOrNull() != AppRoute.ScheduledTasks) backStack.add(AppRoute.ScheduledTasks)
+        // pushRoute 是定义在后面的局部函数，这里不能前向引用，直接操作返回栈。
+        backStack.add(AppRoute.ScheduledTaskDetail(taskId))
+        onScheduledTaskOpened()
     }
     LaunchedEffect(openTerminal) {
         if (openTerminal) {
@@ -376,7 +387,7 @@ fun AgentAppRoot(
             navigator.popToHome()
         } else if (assistantConversationSource == "automation") {
             navigator.popToHome()
-            navigator.push(AppRoute.Tasks)
+            navigator.push(AppRoute.ScheduledTasks)
         }
         onAssistantConversationOpened(opened)
     }
@@ -509,7 +520,6 @@ fun AgentAppRoot(
             onStopKimiWeb = appViewModel::stopKimiWeb,
             onRefreshKimiWeb = appViewModel::refreshKimiWeb,
             onOpenBrowser = { pushRoute(AppRoute.Browser) },
-            onOpenBranchGraph = { pushRoute(AppRoute.ConversationBranches) },
             onSelectConversation = { conversationId -> selectConversation(conversationId) },
             onConversationRename = { conversation ->
                 conversationRenameTarget = conversation
@@ -550,7 +560,7 @@ fun AgentAppRoot(
             onOpenCharacter = {
                 agentState.homeState.roleplay?.let { pushRoute(AppRoute.CharacterDetail(it.characterId)) }
             },
-            onOpenTasks = { pushRoute(AppRoute.Tasks) },
+            onOpenTasks = { pushRoute(AppRoute.ScheduledTasks) },
             onCreateCategory = { name -> agentState.createConversationCategory(name) },
             onRenameCategory = { id, name -> agentState.renameConversationCategory(id, name) },
             onMoveCategory = { id, delta -> agentState.moveConversationCategory(id, delta) },
@@ -728,25 +738,6 @@ fun AgentAppRoot(
                             agentState.jumpToMessage(messageId)
                         },
                         entriesFor = { query -> agentState.conversationNavEntries(query) },
-                    )
-                }
-            }
-            entry<AppRoute.ConversationBranches>(swipeDismiss = swipeDismiss) {
-                RoutedShell(route = AppRoute.ConversationBranches) {
-                    var branchNodes by remember { mutableStateOf<List<BranchNodeUi>>(emptyList()) }
-                    var branchLoading by remember { mutableStateOf(true) }
-                    LaunchedEffect(Unit) {
-                        branchNodes = agentState.loadBranchNodes()
-                        branchLoading = false
-                    }
-                    ConversationBranchScreen(
-                        nodes = branchNodes,
-                        currentConversationId = agentState.homeConversationId,
-                        loading = branchLoading,
-                        onOpenConversation = { conversationId ->
-                            agentState.selectConversation(conversationId)
-                            navigator.popToHome()
-                        },
                     )
                 }
             }
@@ -1089,8 +1080,27 @@ fun AgentAppRoot(
                 )
             }
 
-            entry<AppRoute.Tasks>(swipeDismiss = swipeDismiss) {
-                AgentTasksScreen(onBack = { popRoute() })
+            entry<AppRoute.ScheduledTasks>(swipeDismiss = swipeDismiss) {
+                ScheduledTasksScreen(
+                    onNavigate = { route -> pushRoute(route) },
+                    onBack = { popRoute() },
+                )
+            }
+
+            entry<AppRoute.ScheduledTaskDetail>(swipeDismiss = swipeDismiss) { route ->
+                ScheduledTaskDetailScreen(
+                    taskId = route.taskId,
+                    onNavigate = { target -> pushRoute(target) },
+                    onBack = { popRoute() },
+                )
+            }
+
+            entry<AppRoute.ScheduledTaskEditor>(swipeDismiss = swipeDismiss) { route ->
+                ScheduledTaskEditorScreen(
+                    taskId = route.taskId,
+                    presetId = route.presetId,
+                    onBack = { popRoute() },
+                )
             }
 
             entry<AppRoute.SelfCheck>(swipeDismiss = swipeDismiss) {

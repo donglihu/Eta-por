@@ -39,6 +39,8 @@ class MainActivity : ComponentActivity() {
     private var assistantConversationSource by mutableStateOf(AgentRuntimeWire.ETA_VOICE_HANDOFF_SOURCE)
     private var requestedConversationId by mutableStateOf<String?>(null)
     private var requestedArchivedConversation by mutableStateOf<ArchivedConversationRequest?>(null)
+    /** 通知点进来要直落的定时任务详情；消费后清空，避免返回栈里重复入栈。 */
+    private var requestedScheduledTaskId by mutableStateOf<String?>(null)
     private var appliedPredictiveBackEnabled = true
     private var speechSettingsRequested by mutableStateOf(false)
     private var terminalRequested by mutableStateOf(false)
@@ -88,6 +90,8 @@ class MainActivity : ComponentActivity() {
                         onRequestedConversationOpened = { requestedConversationId = null; intent?.action = null },
                         requestedArchivedConversation = requestedArchivedConversation,
                         onArchivedConversationOpened = { requestedArchivedConversation = null; intent?.action = null },
+                        requestedScheduledTaskId = requestedScheduledTaskId,
+                        onScheduledTaskOpened = { requestedScheduledTaskId = null; intent?.action = null },
                         openSpeechSettings = speechSettingsRequested,
                         openTerminal = terminalRequested,
                         onTerminalOpened = { terminalRequested = false; intent?.action = null },
@@ -255,6 +259,11 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        if (intent?.action == ACTION_OPEN_SCHEDULED_TASK_DETAIL) {
+            requestedScheduledTaskId = intent.getStringExtra(EXTRA_SCHEDULED_TASK_ID)
+                ?.takeIf(String::isNotBlank)
+            return
+        }
         if (intent?.action == ACTION_OPEN_ARCHIVED_CONVERSATION) {
             val source = intent.getStringExtra(EXTRA_HANDOFF_SOURCE)?.takeIf(String::isNotBlank)
             val key = intent.getStringExtra(EXTRA_CONVERSATION_KEY)?.takeIf(String::isNotBlank)
@@ -329,5 +338,8 @@ class MainActivity : ComponentActivity() {
         const val ACTION_OPEN_ARCHIVED_CONVERSATION = "io.github.mangi.eta.action.OPEN_ARCHIVED_CONVERSATION"
         const val EXTRA_HANDOFF_SOURCE = "io.github.mangi.eta.extra.HANDOFF_SOURCE"
         const val EXTRA_CONVERSATION_KEY = "io.github.mangi.eta.extra.CONVERSATION_KEY"
+        /** 定时任务通知点进来：直接落到该任务详情页。 */
+        const val ACTION_OPEN_SCHEDULED_TASK_DETAIL = "io.github.mangi.eta.action.OPEN_SCHEDULED_TASK_DETAIL"
+        const val EXTRA_SCHEDULED_TASK_ID = "io.github.mangi.eta.extra.SCHEDULED_TASK_ID"
     }
 }

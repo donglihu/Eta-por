@@ -144,7 +144,7 @@ class EtaDatabaseMigrationTest {
     }
 
     @Test
-    fun upstreamVersion22KeepsBoundModelAndGainsTaskAndUsageTables() {
+    fun upstreamVersion22KeepsBoundModelAndGainsScheduledTaskTables() {
         verifyLegacyUpgrade(vivoBranch = false)
     }
 
@@ -173,9 +173,6 @@ class EtaDatabaseMigrationTest {
                         EtaDatabase.MIGRATION_23_24.migrate(db)
                         db.execSQL("UPDATE conversations SET last_model_usage_json = ? WHERE id = 'conv-1'",
                             arrayOf("{\"outputTokens\":12,\"requestDurationMs\":1000}"))
-                        db.execSQL("INSERT INTO agent_tasks (id, name, prompt, triggerJson, enabled, cooldownSeconds, " +
-                            "maxRuns, runCount, lastStatus, createdAt, updatedAt) VALUES " +
-                            "('task-1', 'Retained task', 'Summarize', '{}', 0, 900, 10, 2, 'completed', 1, 2)")
                     } else {
                         EtaDatabase.MIGRATION_21_22.migrate(db)
                         db.execSQL("UPDATE conversations SET model_id = 'bound-model' WHERE id = 'conv-1'")
@@ -193,9 +190,9 @@ class EtaDatabaseMigrationTest {
                 assertEquals(if (vivoBranch) null else "bound-model", conversation.modelId)
                 assertEquals(if (vivoBranch) "{\"outputTokens\":12,\"requestDurationMs\":1000}" else "", conversation.lastModelUsageJson)
                 assertEquals(1, database.conversationDao().messages().size)
-                val tasks = database.agentTaskDao().tasks()
-                assertEquals(if (vivoBranch) listOf("task-1") else emptyList<String>(), tasks.map { it.id })
-                if (vivoBranch) assertEquals(2, tasks.single().runCount)
+                // 22→23 起不再建 agent_tasks；旧表只在 37→38 统一清掉，这里只验旧库能升上来。
+                val tasks = database.scheduledTaskDao().allTasks()
+                assertEquals(emptyList<String>(), tasks.map { it.id })
             }
             assertEquals(25, database.openHelper.readableDatabase.version)
         } finally {

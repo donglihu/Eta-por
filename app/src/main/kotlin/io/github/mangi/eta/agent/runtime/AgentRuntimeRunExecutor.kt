@@ -157,6 +157,12 @@ internal class AgentRuntimeRunExecutor(
             val uiPayload = request.handoff
                 ?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
                 ?.let { AgentUiHandoffPayload.from(it.payload) }
+            // 定时任务入口：运行上下文塞在外部归档 payload 的 adapterPayload 里，
+            // 用它决定工具目录（自作用域工具 vs 管理工具）、GUI 裁剪与无人值守运行契约。
+            val scheduledRunContext = request.handoff
+                ?.takeIf { it.source == AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE }
+                ?.let { AgentExternalArchivePayload.from(it.payload)?.adapterPayload }
+                ?.let(io.github.mangi.eta.agent.scheduler.ScheduledTaskRunContext::fromAdapterPayload)
             val conversationId = uiPayload?.conversationId
                 ?.takeIf { it.isNotBlank() }
             memoryConversationId = conversationId
@@ -221,12 +227,17 @@ internal class AgentRuntimeRunExecutor(
             timing.stage("root_probe", mark)
             mark = stageMark()
             val pendingSkillConflict = PendingSkillConflictCapabilityParser.parse(request.history)
-            val mcpSnapshot = runBlocking {
-                runCatching { McpRunSnapshot.load() }.getOrElse { throwable ->
-                    AndroidAgentLogger.warnThrottled("agent_mcp_snapshot_failed") {
-                        "MCP tool snapshot unavailable: type=${throwable.safeLogType()}"
+            val mcpSnapshot = if (scheduledRunContext?.capabilities?.mcpTools == false) {
+                // 任务显式关掉 MCP：连快照都不加载，省掉一次全量工具枚举。
+                McpRunSnapshot.EMPTY
+            } else {
+                runBlocking {
+                    runCatching { McpRunSnapshot.load() }.getOrElse { throwable ->
+                        AndroidAgentLogger.warnThrottled("agent_mcp_snapshot_failed") {
+                            "MCP tool snapshot unavailable: type=${throwable.safeLogType()}"
+                        }
+                        McpRunSnapshot.EMPTY
                     }
-                    McpRunSnapshot.EMPTY
                 }
             }
             // MCP 按需暴露：未设置时**必须**跟随档位裁决，显式设置优先。
@@ -310,25 +321,23 @@ internal class AgentRuntimeRunExecutor(
                     entrySurfaceGuard?.consumeScreenshotExcludedPackages().orEmpty()
                 },
                 beforeToolExecution = { toolName ->
-                    val automated =
-                        io.github.mangi.eta.agent.automation.AgentTaskScheduler.isRegistered(request.runId)
-                    // 自动任务没有前台入口：另建任务与操作主屏都没有依据。
-                    // 但 shell、文件、检索、记忆这类不碰界面的工具与"没有前台"无关，不能一起禁掉
-                    // （曾把 terminal 混在这条里，导致自动任务里连 `bash 脚本` 都发不出去）。
+                    // 无人值守定时任务没有前台入口：管理类工具与操作物理主屏都要拦。
+                    // 但 shell、文件、检索、记忆这类不碰界面的工具与「有没有前台」无关，不能一起禁掉
+                    // （曾把 terminal 混在这条里，导致定时任务里连 `bash 脚本` 都发不出去）。
                     val automationRejection = when {
-                        !automated -> null
-                        toolName in io.github.mangi.eta.agent.automation.AgentTaskTools.names ->
+                        scheduledRunContext == null -> null
+                        toolName in io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.manageNames ->
                             ToolExecutionDecision.Reject(
-                                "AUTOMATION_TASK_TOOL_UNAVAILABLE",
-                                "自动任务不能创建或修改其他自动任务；本次调用未执行",
+                                "SCHEDULED_TASK_TOOL_UNAVAILABLE",
+                                "定时任务执行期间不能创建或修改其他定时任务；本次调用未执行",
                             )
                         !session.mainScreenFallbackApproved.get() &&
                             (AgentToolRequirements.requiresAccessibility(toolName) ||
                                 AgentOverlayVisibilityPolicy.isForegroundOperationTool(toolName) ||
                                 toolName == "browser_use") ->
                             ToolExecutionDecision.Reject(
-                                "AUTOMATION_FOREGROUND_UNAVAILABLE",
-                                "自动任务没有前台入口，操作主屏需要用户批准；请改用灵屏工具，或先从前台发起",
+                                "SCHEDULED_TASK_FOREGROUND_UNAVAILABLE",
+                                "定时任务没有前台入口，操作主屏需要用户批准；请改用灵屏工具，或先从前台发起",
                             )
                         else -> null
                     }
@@ -446,6 +455,31 @@ internal class AgentRuntimeRunExecutor(
                     )
                 },
             )
+            val scheduledToolExecutor = io.github.mangi.eta.agent.scheduler.ScheduledTaskToolExecutor(
+                context = appContext,
+                activeRunContext = scheduledRunContext,
+            )
+            // 定时任务 run 的目录裁剪，两件事：
+            // ① 未开 GUI 时摘掉所有会接管屏幕的工具——只在执行层拒绝不够，模型仍会看到 schema 反复尝试；
+            // ② 摘掉 scheduled_tasks 管理工具——它由 AgentToolCatalog 在常规对话里统一注入，
+            //    无人值守运行不该有它，否则任务能自我繁殖（执行层也拒，但目录侧先摘更省 token）。
+            val scheduledToolFilter: ((JSONArray) -> JSONArray)? =
+                if (scheduledRunContext != null) {
+                    { sourceTools ->
+                        JSONArray().also { filtered ->
+                            for (index in 0 until sourceTools.length()) {
+                                val tool = sourceTools.getJSONObject(index)
+                                val name = tool.optJSONObject("function")?.optString("name").orEmpty()
+                                val blocked = name in io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.manageNames ||
+                                    (!scheduledRunContext.capabilities.guiTools &&
+                                        AgentToolRequirements.requiresGuiControl(name))
+                                if (!blocked) filtered.put(tool)
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
             val runTools = JSONArray(mcpTools.toString()).also { tools ->
                 if (subagentAllowed()) {
                     // 把用户勾选的授权模型写进工具描述，否则主 Agent 根本不知道有哪些可选。
@@ -484,12 +518,33 @@ internal class AgentRuntimeRunExecutor(
                 }
                 if (historyTool != null) tools.put(AgentConversationToolCatalog.schema())
                 if (characterMemoryTools != null && memoryEnabled) CharacterMemoryTools.appendSchemas(tools)
+                // 管理工具 scheduled_tasks 由 AgentToolCatalog 在常规对话里统一注入（这里再加会重复声明），
+                // 定时任务执行期只补自作用域工具：改记事本、上报结论。
+                if (scheduledRunContext != null) {
+                    io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.appendSelfRunTools(tools)
+                }
             }
             val runToolExecutor = AgentModelClient.ToolExecutor { call ->
                 // Runtime 包装的三个前置分支（subagent / history / character_memory）不经过 routingExecutor，
                 // 分发前统一过一次逐工具开关守卫；拒绝码与文案复用 AgentToolGuard 单一定义。
                 AgentToolGuard.rejectionOrNull(call.name)?.let { return@ToolExecutor it }
-                if (call.name in AgentSubagentToolCatalog.names) {
+                if (call.name in io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.manageNames) {
+                    scheduledToolExecutor.executeManage(call)
+                } else if (call.name in io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.selfRunNames) {
+                    scheduledToolExecutor.executeSelfRun(call)
+                } else if (scheduledRunContext != null &&
+                    !scheduledRunContext.capabilities.guiTools &&
+                    AgentToolRequirements.requiresGuiControl(call.name)
+                ) {
+                    // 目录里已经摘掉了，这里兜住「模型凭历史记忆硬调」的情况。
+                    AgentModelClient.ToolResult(
+                        JSONObject()
+                            .put("ok", false)
+                            .put("code", "GUI_DISABLED_IN_SCHEDULED_TASK")
+                            .put("message", "当前定时任务未开启应用界面（GUI）操作权限，本次未执行")
+                            .toString(),
+                    )
+                } else if (call.name in AgentSubagentToolCatalog.names) {
                     if (!subagentAllowed()) {
                         AgentModelClient.ToolResult(
                             JSONObject()
@@ -568,6 +623,10 @@ internal class AgentRuntimeRunExecutor(
                 capabilitiesProvider = { executor.capabilitiesForRun(AgentToolCapabilities.capture(appContext).copy(planMode = request.planMode)) },
                 prompt = request.prompt,
                 assistantScreenContext = request.assistantScreenContext,
+                // 无人值守定时任务：把运行契约（触发方式、交付方式、记事本）作为额外系统段注入，
+                // 同时按任务能力裁剪目录（未开 GUI 时摘掉接管屏幕的工具）。
+                extraSystemContext = scheduledRunContext?.buildSystemGuidance().orEmpty(),
+                toolFilter = scheduledToolFilter,
                 toolExecutor = runToolExecutor,
                 images = request.images,
                 history = request.history,

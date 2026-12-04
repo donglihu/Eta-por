@@ -3,7 +3,6 @@ package io.github.mangi.eta.ui.screens.terminal
 import android.content.Context
 import android.text.format.Formatter
 import androidx.annotation.StringRes
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -42,12 +41,10 @@ import io.github.mangi.eta.agent.terminal.DebianEnvironmentState
 import io.github.mangi.eta.agent.terminal.DebianInstallProgress
 import io.github.mangi.eta.agent.terminal.DebianInstallResult
 import io.github.mangi.eta.agent.terminal.DebianInstallStage
-import io.github.mangi.eta.agent.terminal.DetachedTaskSupervisor
 import io.github.mangi.eta.agent.terminal.LinuxApkAnalysisInstaller
 import io.github.mangi.eta.agent.terminal.LinuxDistribution
 import io.github.mangi.eta.agent.terminal.LinuxCapabilityItem
 import io.github.mangi.eta.agent.terminal.LinuxCapabilityProbe
-import io.github.mangi.eta.agent.terminal.LinuxEnvironmentPaths
 import io.github.mangi.eta.agent.terminal.LinuxExecutionBackend
 import io.github.mangi.eta.agent.terminal.LinuxPackageProfile
 import io.github.mangi.eta.agent.terminal.LinuxPackageProfileInstaller
@@ -56,12 +53,8 @@ import io.github.mangi.eta.agent.terminal.PackageProfileInstallProgress
 import io.github.mangi.eta.agent.terminal.PackageProfileInstallResult
 import io.github.mangi.eta.agent.terminal.PackageProfileInstallStage
 import io.github.mangi.eta.agent.terminal.PackageProfileUninstallResult
-import io.github.mangi.eta.agent.terminal.SharedFolderMounts
 import io.github.mangi.eta.agent.terminal.terminalEnvironment
-import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.data.repository.LinuxEnvironmentSettingsRepository
-import io.github.mangi.eta.ui.app.KimiWebLaunchResult
-import io.github.mangi.eta.ui.app.KimiWebLauncher
 import io.github.mangi.eta.ui.app.launchForegroundExecution
 import io.github.mangi.eta.ui.app.message
 import io.github.mangi.eta.ui.app.rememberDeviceCapabilities
@@ -82,7 +75,6 @@ import io.github.mangi.eta.ui.components.MiuixScaffoldPage
 import io.github.mangi.eta.ui.navigation.AppRoute
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,7 +87,6 @@ private enum class InstallTarget {
     PYTHON,
     NODE,
     SSH,
-    KIMI,
 }
 
 private data class PackageProfileUi(
@@ -131,13 +122,6 @@ private val packageProfileUis = listOf(
         titleRes = R.string.linux_ssh_tools,
         summaryRes = R.string.linux_ssh_tools_summary,
         readyRes = R.string.linux_ssh_tools_ready,
-    ),
-    PackageProfileUi(
-        target = InstallTarget.KIMI,
-        profile = LinuxPackageProfiles.KIMI,
-        titleRes = R.string.linux_kimi_tools,
-        summaryRes = R.string.linux_kimi_tools_summary,
-        readyRes = R.string.linux_kimi_tools_ready,
     ),
 )
 
@@ -196,23 +180,6 @@ internal fun LinuxEnvironmentScreen(
     }
     var capabilityChecking by remember(appContext, selectedDistribution, backend) { mutableStateOf(true) }
     var apkAnalysisProgress by remember { mutableStateOf<ApkAnalysisInstallProgress?>(null) }
-    var kimiWebLaunching by remember { mutableStateOf(false) }
-    var kimiWebRunning by remember(selectedDistribution, backend) { mutableStateOf(false) }
-    val kimiWebLauncher = remember(appContext) {
-        KimiWebLauncher(
-            context = appContext,
-            daemonSupervisor = DetachedTaskSupervisor(
-                logger = AndroidAgentLogger,
-                recordsFile = DetachedTaskSupervisor.defaultRecordsFile(appContext),
-                linuxRootfsPathProvider = { environment ->
-                    environment.linuxDistribution?.let { distribution ->
-                        LinuxEnvironmentPaths.rootfsDir(appContext, distribution).absolutePath
-                    }
-                },
-                linuxSharedMountsProvider = { SharedFolderMounts.current() },
-            ),
-        )
-    }
     var probeToken by remember { mutableStateOf(0) }
     var uninstallTarget by remember { mutableStateOf<InstallTarget?>(null) }
     // profileReady / apkAnalysisReady 进 key：装完或卸完立刻重测，别让能力检测停在旧结果。
@@ -229,11 +196,6 @@ internal fun LinuxEnvironmentScreen(
         capabilityChecking = true
         capabilityItems = LinuxCapabilityProbe.probe(appContext, selectedDistribution)
         capabilityChecking = false
-    }
-    LaunchedEffect(selectedDistribution, backend, kimiWebLaunching) {
-        if (!kimiWebLaunching) {
-            kimiWebRunning = kimiWebLauncher.status(selectedDistribution.terminalEnvironment).running
-        }
     }
     val selectedBaseReady = when (selectedDistribution) {
         LinuxDistribution.ALPINE -> status.state != AlpineEnvironmentState.NOT_INSTALLED
@@ -326,21 +288,6 @@ internal fun LinuxEnvironmentScreen(
         }
     }
 
-    /** Kimi 就绪后按钮变为启动 Web UI：守护任务常驻 kimi web，解析地址后拉起浏览器。 */
-    fun launchKimiWeb() {
-        if (kimiWebLaunching || requiresRoot) return
-        requestExecutionNotifications()
-        kimiWebLaunching = true
-        resultMessage = null
-        coroutineScope.launch {
-            val result = kimiWebLauncher.launch(selectedDistribution.terminalEnvironment)
-            kimiWebLaunching = false
-            if (result is KimiWebLaunchResult.Failed) {
-                resultMessage = result.message(context)
-            }
-        }
-    }
-
     /** 卸载一个可选工具：先在 Linux 环境里删掉 Eta 自己的资产，再撤销安装记录。 */
     fun performUninstall(target: InstallTarget) {
         if (busyTarget != null || requiresRoot) return
@@ -360,10 +307,6 @@ internal fun LinuxEnvironmentScreen(
                     }
                 }
                 else -> {
-                    if (target == InstallTarget.KIMI && kimiWebRunning) {
-                        kimiWebLauncher.stop(selectedDistribution.terminalEnvironment)
-                        kimiWebRunning = false
-                    }
                     val profileInstaller = profileInstallers.getValue(target)
                     val result = profileInstaller.uninstall()
                     profileReady = profileReady + (target to profileInstaller.isReady())
@@ -408,7 +351,6 @@ internal fun LinuxEnvironmentScreen(
                 mode = backend.displayName(),
                 summary = when {
                     requiresRoot -> stringResource(R.string.capability_linux_root_lost)
-                    kimiWebLaunching -> stringResource(R.string.linux_kimi_web_starting)
                     // 页面重建后 busyTarget 会归零，这里必须同时看进程级状态，否则会错显成「已就绪」
                     hostedInstall != null || busyTarget != null ->
                         activeProgress ?: stringResource(R.string.linux_installing)
@@ -422,7 +364,7 @@ internal fun LinuxEnvironmentScreen(
                         },
                     )
                 },
-                busy = hostedInstall != null || busyTarget != null || kimiWebLaunching,
+                busy = hostedInstall != null || busyTarget != null,
                 message = resultMessage,
                 actionText = when {
                     requiresRoot -> stringResource(R.string.capability_enhancements)
@@ -431,7 +373,7 @@ internal fun LinuxEnvironmentScreen(
                     selectedBaseReady -> stringResource(R.string.linux_install_base_tools)
                     else -> stringResource(R.string.linux_install_base)
                 },
-                actionEnabled = busyTarget == null && !kimiWebLaunching,
+                actionEnabled = busyTarget == null,
                 onAction = {
                     if (requiresRoot) onNavigate(AppRoute.SystemEnhance)
                     else if (selectedBaseReady) installTools() else installBase()
@@ -444,15 +386,15 @@ internal fun LinuxEnvironmentScreen(
                 distribution = selectedDistribution,
                 backend = backend,
                 rootGranted = capabilities.root.isGranted,
-                enabled = busyTarget == null && hostedInstall == null && !kimiWebLaunching,
+                enabled = busyTarget == null && hostedInstall == null,
                 onDistributionSelected = { distribution ->
-                    if (busyTarget == null && !kimiWebLaunching && distribution != selectedDistribution) {
+                    if (busyTarget == null && distribution != selectedDistribution) {
                         resultMessage = null
                         coroutineScope.launch { LinuxEnvironmentSettingsRepository.select(distribution) }
                     }
                 },
                 onBackendSelected = { selectedBackend ->
-                    if (busyTarget == null && !kimiWebLaunching && selectedBackend != backend &&
+                    if (busyTarget == null && selectedBackend != backend &&
                         (selectedBackend == LinuxExecutionBackend.PROOT || capabilities.root.isGranted)
                     ) {
                         resultMessage = null
@@ -507,7 +449,6 @@ internal fun LinuxEnvironmentScreen(
                 ) {
                     packageProfileUis.forEachIndexed { index, profileUi ->
                         val ready = profileReady[profileUi.target] == true
-                        val isKimi = profileUi.target == InstallTarget.KIMI
                         val summaryRes = if (selectedDistribution == LinuxDistribution.DEBIAN) {
                             profileUi.debianSummaryRes
                         } else {
@@ -517,28 +458,6 @@ internal fun LinuxEnvironmentScreen(
                             profileUi.debianReadyRes
                         } else {
                             profileUi.readyRes
-                        }
-                        // 动作区只有行宽的 45%，放不下第三个按钮：Kimi Web 运行中时把「停止」放到行下方。
-                        val kimiRunningAction: (@Composable () -> Unit)? = if (isKimi && ready && kimiWebRunning) {
-                            {
-                                Text(
-                                    text = stringResource(R.string.linux_kimi_web_running_stop),
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    color = MiuixTheme.colorScheme.primary,
-                                    modifier = Modifier.clickable(
-                                        enabled = !kimiWebLaunching && !requiresRoot && busyTarget == null,
-                                    ) {
-                                        coroutineScope.launch {
-                                            val stopped = kimiWebLauncher.stop(
-                                                selectedDistribution.terminalEnvironment,
-                                            )
-                                            kimiWebRunning = !stopped
-                                        }
-                                    },
-                                )
-                            }
-                        } else {
-                            null
                         }
                         if (index > 0) EtaPreferenceDivider(hasLeading = false)
                         EtaPreference(
@@ -550,26 +469,14 @@ internal fun LinuxEnvironmentScreen(
                             } else {
                                 stringResource(summaryRes)
                             },
-                            bottomAction = kimiRunningAction,
                             endActions = {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (ready && isKimi) {
-                                        CompactTextButton(
-                                            text = when {
-                                                kimiWebLaunching -> stringResource(R.string.linux_kimi_web_starting)
-                                                kimiWebRunning -> stringResource(R.string.action_open)
-                                                else -> stringResource(R.string.linux_kimi_web_launch_short)
-                                            },
-                                            enabled = !requiresRoot && !kimiWebLaunching && busyTarget == null,
-                                            onClick = { launchKimiWeb() },
-                                        )
-                                    }
                                     if (ready) {
                                         UninstallIconButton(
-                                            enabled = busyTarget == null && hostedInstall == null && !requiresRoot && !kimiWebLaunching,
+                                            enabled = busyTarget == null && hostedInstall == null && !requiresRoot,
                                             onClick = { uninstallTarget = profileUi.target },
                                         )
                                     } else {

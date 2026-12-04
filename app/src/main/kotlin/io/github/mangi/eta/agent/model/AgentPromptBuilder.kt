@@ -40,8 +40,26 @@ internal object AgentPromptBuilder {
         groupIndex: String? = null,
         /** 本 run 真正下发到目录里的工具名；见 [buildSystemMessages] 的同名参数。 */
         availableToolNames: Set<String>? = null,
+        extraSystemContext: String = "",
     ): JSONArray {
-        val messages = buildSystemMessages(config, skillContext, memoryContext, rootAvailable, roleplayContext, executionContext, virtualScreenEnabled, virtualScreenFallbackEnabled, customization, planMode, jailbreak, expert, toolGroupLoading, groupIndex, availableToolNames)
+        val messages = buildSystemMessages(
+            config = config,
+            skillContext = skillContext,
+            memoryContext = memoryContext,
+            rootAvailable = rootAvailable,
+            roleplayContext = roleplayContext,
+            executionContext = executionContext,
+            virtualScreenEnabled = virtualScreenEnabled,
+            virtualScreenFallbackEnabled = virtualScreenFallbackEnabled,
+            customization = customization,
+            planMode = planMode,
+            jailbreak = jailbreak,
+            expert = expert,
+            toolGroupLoading = toolGroupLoading,
+            groupIndex = groupIndex,
+            availableToolNames = availableToolNames,
+            extraSystemContext = extraSystemContext,
+        )
         val chatOnly = LocalToolProfileStore.current(config.providerId, config.model) == LocalToolProfile.CHAT
         history.forEach { item ->
             val json = runCatching { AgentConversationCodec.toJsonObject(item) }.getOrNull() ?: return@forEach
@@ -93,6 +111,8 @@ internal object AgentPromptBuilder {
          * 模型要么照着索引去调一个不存在的工具，要么把技能正文编出来。
          */
         availableToolNames: Set<String>? = null,
+        /** 外部入口追加的系统段（无人值守定时任务的运行契约与任务记事本）；见 [buildInitialMessages]。 */
+        extraSystemContext: String = "",
     ): JSONArray {
         val messages = JSONArray()
         val custom = customization.takeIf { it.active }
@@ -292,6 +312,7 @@ internal object AgentPromptBuilder {
             messages.put(systemMessage(groupIndex ?: AgentToolGroups.indexMessage()))
         }
         custom?.let { value -> customInstructionsMessage(value) }?.let(messages::put)
+        if (extraSystemContext.isNotBlank()) messages.put(systemMessage(extraSystemContext))
         // 计划约束放系统提示最前面：整段系统提示很长，末尾那条最容易被稀释；
         // 有些服务商只保留首条 system，放末尾等于没注入——这正是「开关开着却不生效」的来源之一。
         // 破甲段要求比 Plan 更靠前（顺序 [破甲, Plan, 身份…]），因此这里必须逐段前置。

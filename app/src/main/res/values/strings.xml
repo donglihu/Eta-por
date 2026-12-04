@@ -35,16 +35,8 @@
   <string name="action_settings">设置</string>
   <string name="action_new_conversation">新建对话</string>
   <string name="action_new_branch">新建分支</string>
-  <string name="action_branch_graph">分支图</string>
-  <string name="branch_graph_title">分支图</string>
-  <string name="branch_graph_hint">从哪条消息分出、分出几条，都在这张树上。点节点切过去，双指缩放，双击回到根。</string>
-  <string name="branch_graph_empty">这条对话还没有分支，在消息末尾点「新建分支」就能分出来。</string>
-  <string name="branch_graph_root">根对话</string>
   <string name="branch_created_toast">已从这条消息分出新分支</string>
   <string name="branch_streaming_toast">正在生成，等这一轮结束再分叉</string>
-  <string name="branch_forked_from">分出点</string>
-  <string name="branch_message_count">%1$d 条消息</string>
-  <string name="branch_open_conversation">进入</string>
   <string name="action_conversation_history">会话历史</string>
   <string name="action_more">更多选项</string>
   <string name="action_open_terminal">打开终端</string>
@@ -936,12 +928,7 @@
   <string name="linux_ssh_tools">SSH 远程访问</string>
   <string name="linux_ssh_tools_summary">安装完整 OpenSSH（sshd、ssh-keygen、ssh-agent 与 sftp-server）；基础环境已含 ssh/scp/sftp 客户端</string>
   <string name="linux_ssh_tools_ready">sshd、ssh-keygen 与 ssh-agent 已就绪</string>
-  <string name="linux_kimi_tools">Kimi Code</string>
-  <string name="linux_kimi_tools_summary">通过 npm 安装最新正式版 Kimi Code；需要先安装 Node.js 环境</string>
-  <string name="linux_kimi_tools_ready">Kimi Code 已就绪，在终端运行 kimi 即可开始</string>
   <string name="linux_profile_dependency_missing">需要先安装 %1$s</string>
-  <string name="linux_kimi_web_launch">启动 Web UI</string>
-  <string name="linux_kimi_web_starting">正在启动…</string>
   <string name="linux_kimi_web_failed_start">Kimi Web 启动失败</string>
   <string name="linux_kimi_web_failed_url">未获取到 Web UI 地址，请到后台任务查看日志</string>
   <string name="linux_kimi_web_failed_browser">没有可用的浏览器</string>
@@ -957,8 +944,6 @@
   <string name="linux_installed">已安装</string>
   <string name="linux_install">安装</string>
   <string name="linux_uninstall_confirm">卸载</string>
-  <string name="linux_kimi_web_launch_short">启动</string>
-  <string name="linux_kimi_web_running_stop">Web UI 运行中 · 点此停止</string>
   <string name="linux_uninstall_title">卸载 %1$s</string>
   <string name="linux_uninstall_summary">会删除 Eta 下载的该工具文件并撤销安装记录；发行版包管理器安装的内容保留，需要时可以重新安装。</string>
   <string name="linux_uninstalling">正在卸载…</string>
@@ -1042,7 +1027,7 @@
   <string name="skills_choose_zip">选择 ZIP Skill 包</string>
   <string name="skills_replace_summary">已存在用户 Skill“%1$s”（%2$s）。替换会覆盖它当前的全部文件。</string>
   <string name="settings_context_extensions">上下文与扩展</string>
-  <string name="settings_llm_providers">LLM 提供商</string>
+  <string name="settings_llm_providers">模型与对话</string>
   <string name="skills_replace">替换</string>
   <string name="skills_delete_summary">删除“%1$s”后需要重新安装才能恢复。</string>
   <string name="skills_no_description">无描述</string>
@@ -2326,7 +2311,7 @@
     <string name="lingscreen_entry_title">灵屏</string>
     
     <!-- 设置页分组重排（方案 A）新增文案 -->
-    <string name="settings_section_model_capabilities">模型能力</string>
+    <string name="settings_section_model_capabilities">工具与执行</string>
     <string name="settings_section_extensions">扩展与自动化</string>
     <string name="settings_section_persona">人格与提示词</string>
     <string name="settings_section_system_integration">系统集成</string>

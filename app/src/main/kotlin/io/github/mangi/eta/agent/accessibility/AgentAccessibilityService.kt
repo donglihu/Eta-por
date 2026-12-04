@@ -128,9 +128,6 @@ class AgentAccessibilityService : AccessibilityService() {
             if (eventWindow?.displayId == android.view.Display.DEFAULT_DISPLAY &&
                 packageName.isNotBlank() && packageName != lastTriggerPackage) {
                 lastTriggerPackage = packageName
-                if (packageName != this.packageName) {
-                    io.github.mangi.eta.agent.automation.AgentTaskScheduler.publish(this, "app_foreground", "${event.eventTime}:$packageName", JSONObject().put("packageName", packageName))
-                }
             }
         }
         when (event?.eventType) {

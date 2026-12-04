@@ -60,7 +60,7 @@ class ExperienceReviewPolicyTest {
                 true
             )
         )
-        for (tool in listOf("terminal", "tap", "skills_install_from_github", "tasks_create"))
+        for (tool in listOf("terminal", "tap", "skills_install_from_github", "scheduled_tasks"))
             assertFalse(ExperienceReviewPolicy.permits(tool, JSONObject(), true, true))
     }
 

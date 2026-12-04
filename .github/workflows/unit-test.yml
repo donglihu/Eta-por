@@ -1,0 +1,71 @@
+name: Unit Test
+
+# 只跑单元测试：比 PR Check 少掉 lint 与 assembleDebug，验证改动最快的一条路。
+# 本地不再跑 Gradle（手机发热），编译与单测统一交给这里。
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "要构建的提交或分支（留空 = 触发时的 ref）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: 单元测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: 配置构建环境
+        uses: ./.github/actions/setup-build
+
+      # --continue：某个测试类失败也把其余跑完，一次拿到完整失败清单，省一轮往返。
+      - name: 编译并运行单元测试
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: >-
+          ./gradlew --no-daemon --no-configuration-cache --continue
+          "-Peta.buildMetadata=${HEAD_SHA::7}"
+          :app:testDebugUnitTest
+
+      # 报告无论成败都上传：失败时它就是唯一的诊断依据。
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: unit-test-reports-${{ github.sha }}
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 测试摘要
+        if: always()
+        run: |
+          {
+            echo "### 单元测试"
+            echo ""
+            echo "- 提交：\`${GITHUB_SHA::7}\`"
+            echo "- 分支：\`${GITHUB_REF_NAME}\`"
+            if [[ -d app/build/test-results/testDebugUnitTest ]]; then
+              total=$(grep -ho 'tests="[0-9]*"' app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -o '[0-9]*' | paste -sd+ | bc 2>/dev/null || echo 0)
+              failed=$(grep -ho 'failures="[0-9]*"' app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -o '[0-9]*' | paste -sd+ | bc 2>/dev/null || echo 0)
+              errors=$(grep -ho 'errors="[0-9]*"' app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -o '[0-9]*' | paste -sd+ | bc 2>/dev/null || echo 0)
+              echo "- 用例：${total:-0} 个，失败 ${failed:-0}，错误 ${errors:-0}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

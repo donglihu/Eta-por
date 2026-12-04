@@ -170,15 +170,10 @@ internal object AgentToolNaming {
         "subagent" to "子智能体|派发子智能体",
         "subagent_profile" to "子智能体|管理子智能体模板",
 
-        // 任务与自动化
-        "tasks_triggers" to "任务与自动化|可用的触发方式",
-        "tasks_list" to "任务与自动化|列任务",
-        "tasks_create" to "任务与自动化|建任务",
-        "tasks_update" to "任务与自动化|改任务",
-        "tasks_delete" to "任务与自动化|删任务",
-        "tasks_run" to "任务与自动化|立刻跑一次",
-        "tasks_cancel" to "任务与自动化|取消运行",
-        "tasks_history" to "任务与自动化|任务运行记录",
+        // 任务与自动化（定时任务引擎）
+        "scheduled_tasks" to "任务与自动化|管理定时任务",
+        "scheduled_task_update_memo" to "任务与自动化|更新任务记事本",
+        "scheduled_task_report" to "任务与自动化|上报任务结论",
 
 
         // 日程与提醒（补齐：之前这 33 个全都落到"其他"）

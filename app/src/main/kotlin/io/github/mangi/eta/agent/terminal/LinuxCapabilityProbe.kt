@@ -82,12 +82,6 @@ internal object LinuxCapabilityProbe {
             commands = listOf("ssh", "scp"),
         ),
         Capability(
-            key = "kimi",
-            title = "Kimi Code",
-            purpose = "命令行 AI 编程助手",
-            commands = listOf("kimi"),
-        ),
-        Capability(
             key = "java",
             title = "Java 运行时",
             purpose = "jadx / smali 等需要 JVM",
@@ -187,7 +181,6 @@ internal object LinuxCapabilityProbe {
             // Node 归档落在 opt/eta/node/<version>，usr/local/bin/node 只是链接。
             "node" to (dir("opt/eta/node") || file("usr/bin/node")),
             "ssh" to file("usr/bin/ssh", "bin/ssh", "usr/bin/scp", "bin/scp"),
-            "kimi" to file("usr/local/lib/node_modules/@moonshot-ai/kimi-code/dist/main.mjs"),
             "java" to (
                 file("opt/eta/apk-analysis/current/bin/java") ||
                     dir("usr/lib/jvm")

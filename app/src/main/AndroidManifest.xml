@@ -206,13 +206,6 @@
                 android:value="User-initiated interactive terminals, local Linux services and device automation tasks" />
         </service>
 
-        <service android:name=".agent.automation.AgentTaskJobService"
-            android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
-        <service android:name=".agent.automation.AgentTriggerMonitorService"
-            android:exported="false" android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-configured event trigger monitoring for saved assistant tasks" />
-        </service>
         <service android:name=".agent.automation.AgentKeepaliveService"
             android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -220,15 +213,18 @@
         </service>
         <service android:name=".agent.automation.AgentKeepaliveJobService"
             android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
-        <receiver android:name=".agent.automation.AgentTaskReceiver" android:exported="false">
+        <!-- 定时任务：内部精确闹钟触发与通知快捷操作（立即试跑 / 停止）。 -->
+        <receiver android:name=".agent.scheduler.ScheduledTaskAlarmReceiver" android:exported="false" />
+        <!-- 定时任务：重启、覆盖安装、改时间、换时区、精确闹钟权限变化时重建主闹钟。 -->
+        <receiver android:name=".agent.scheduler.ScheduledTaskSystemReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
-        <receiver android:name=".agent.automation.AgentTaskRetryNowReceiver" android:exported="false" />
         <receiver android:name=".core.DiagnosticsAutoExportReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

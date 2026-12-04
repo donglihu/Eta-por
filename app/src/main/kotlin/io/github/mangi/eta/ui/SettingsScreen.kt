@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Hub
@@ -209,9 +210,13 @@ private fun SettingsPageContent(
     val selectedModel = remember(selectedProvider, selectedModelId) {
         selectedProvider?.models?.find { it.id == selectedModelId }
     }
-    val providerSummary = selectedProvider?.let { provider ->
-        "${provider.name} / ${selectedModel?.displayName ?: stringResource(R.string.settings_model_not_selected)}"
+    val providerSummary = selectedProvider?.let {
+        modelShortName(
+            selectedModel?.displayName ?: stringResource(R.string.settings_model_not_selected),
+        )
     } ?: stringResource(R.string.settings_not_configured)
+    // 审查档位决定「审查决策模型」那行是否出现，所以这一层也要订阅设置流。
+    val agentSettings by SettingsDataStore.settingsFlow().collectAsState(initial = null)
 
     // prefs 绑定到 XposedService：service 到达时切换到 RemotePreferences（跨进程提交到
     // LSPosed 数据库）；未就绪时保持 null，UI 禁止修改。
@@ -380,6 +385,7 @@ private fun SettingsPageContent(
                     EtaArrowPreference(
                         title = stringResource(R.string.ui_model_provider_e8c7f5),
                         summary = providerSummary,
+                        summaryMaxLines = 1,
                         startAction = {
                             EtaPreferenceIcon(
                                 icon = Icons.Rounded.Cloud,
@@ -437,8 +443,15 @@ private fun SettingsPageContent(
                     EtaPreferenceDivider()
                     ToolReviewModePref()
 
-                    EtaPreferenceDivider()
-                    ToolReviewDecisionModelPref(onOpenPicker = { showToolReviewModelSheet = true })
+                    // 决策模型只在「智能审查」档生效：其他档位下这一行不起作用，
+                    // 常驻显示等于摆一个无效项，所以按档位条件渲染。
+                    val reviewMode = agentSettings?.toolReviewMode.orEmpty()
+                    if (io.github.mangi.eta.agent.tool.ToolReviewMode.normalized(reviewMode) ==
+                        io.github.mangi.eta.agent.tool.ToolReviewMode.SMART.key
+                    ) {
+                        EtaPreferenceDivider()
+                        ToolReviewDecisionModelPref(onOpenPicker = { showToolReviewModelSheet = true })
+                    }
 
                     EtaPreferenceDivider()
                     SwitchPref(
@@ -506,9 +519,9 @@ private fun SettingsPageContent(
                     )
                     EtaPreferenceDivider()
                     EtaArrowPreference(
-                        title = stringResource(R.string.automation_title),
-                        startAction = { EtaPreferenceIcon(icon = Icons.Rounded.FilterAlt, tint = EtaPreferenceColors.Blue) },
-                        onClick = { onNavigate(AppRoute.Tasks) },
+                        title = stringResource(R.string.route_scheduled_tasks),
+                        startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Schedule, tint = EtaPreferenceColors.Blue) },
+                        onClick = { onNavigate(AppRoute.ScheduledTasks) },
                     )
                     EtaPreferenceDivider()
                     VirtualDisplayBackendPref()
@@ -998,20 +1011,24 @@ private fun ToolReviewModePref() {
     val scope = rememberCoroutineScope()
     val settings by SettingsDataStore.settingsFlow().collectAsState(initial = null)
     val current = settings ?: return
-    val labels = listOf(
-        "只读（不改动任何状态）",
-        "严格（非只读一律先问）",
-        "标准（只拦高风险）",
-        "智能（由决策模型逐次裁决）",
-        "自动（全部放行）",
+    // 收起态只显示短标签（右侧可用宽度约半行，带括号的长文案必然折行）；
+    // 说明文案下沉到展开后的第二行，靠 DropdownItem.summary 渲染。
+    val labels = listOf("只读", "严格", "标准", "智能审查", "完全放行")
+    val descriptions = listOf(
+        "只允许查询，不改动任何状态",
+        "非只读操作一律先征求确认",
+        "只拦截高风险操作",
+        "由决策模型逐次裁决",
+        "任何调用都不再确认",
     )
     val keys = listOf("read_only", "strict", "standard", "smart", "auto")
     val selected = keys.indexOf(io.github.mangi.eta.agent.tool.ToolReviewMode.normalized(current.toolReviewMode))
         .coerceAtLeast(0)
     EtaDropdownPreference(
         title = "工具调用审查",
-        summary = "危险或改状态的操作在什么档位下先征求你确认",
-        items = labels.map { DropdownItem(text = it) },
+        items = labels.mapIndexed { index, label ->
+            DropdownItem(text = label, summary = descriptions.getOrNull(index))
+        },
         selectedIndex = selected,
         onSelectedIndexChange = { index ->
             val key = keys.getOrNull(index) ?: return@EtaDropdownPreference
@@ -1045,12 +1062,14 @@ private fun ToolReviewDecisionModelPref(onOpenPicker: () -> Unit) {
     val resolved = remember(providers, current.toolReviewDecisionModelId) {
         resolveToolReviewModel(providers, current.toolReviewDecisionModelId)
     }
-    val summary = resolved?.let { (provider, model) ->
-        "${provider.name} / ${model.displayName.ifBlank { model.modelId }}"
+    // 与「模型提供商」一致：收起态只留模型短名，服务商名留在选择面板里。
+    val summary = resolved?.let { (_, model) ->
+        modelShortName(model.displayName.ifBlank { model.modelId })
     } ?: "跟随对话模型"
     EtaArrowPreference(
         title = "审查决策模型",
         summary = summary,
+        summaryMaxLines = 1,
         startAction = {
             ModelBrandMark(
                 modelId = resolved?.model?.modelId ?: pickerState.selectedModel?.modelId,
@@ -1107,6 +1126,23 @@ private fun ToolReviewDecisionModelSheet(show: Boolean, onDismiss: () -> Unit) {
             },
         )
     }
+}
+
+/**
+ * 设置行用的模型短名：去掉末尾的来源标注（全角或半角括号），只留模型本身。
+ *
+ * 设置页每行的副标题可用宽度只有左侧标题块的一半左右，`DeepSeek-V4.1-Flash（trae-cn）`
+ * 这类带来源后缀的完整名一定会折成两行，把行高撑高、列表节奏打乱。
+ * 来源与服务商名在点进去的选择面板里仍然完整可见，这里只保留能区分模型的那一段。
+ */
+private fun modelShortName(raw: String): String {
+    val trimmed = raw.trim()
+    val open = listOf('（', '(').maxOfOrNull { trimmed.lastIndexOf(it) } ?: -1
+    if (open <= 0) return trimmed
+    val closeChar = if (trimmed[open] == '（') '）' else ')'
+    if (trimmed.lastOrNull() != closeChar) return trimmed
+    val kept = trimmed.substring(0, open).trim()
+    return kept.ifEmpty { trimmed }
 }
 
 /**
@@ -1390,7 +1426,7 @@ private val SETTINGS_SEARCH_INDEX = listOf(
             R.string.ui_model_provider_e8c7f5,
             R.string.ui_deep_thinking_enabled_by_default_c032d6,
         ),
-        keywords = "llm 提供商 供应商 模型 服务商 api 密钥 key 接口 地址 baseurl 思考 深度思考 推理 reasoning 默认启用思考 温度 上下文长度",
+        keywords = "模型与对话 llm 提供商 供应商 模型 服务商 api 密钥 key 接口 地址 baseurl 思考 深度思考 推理 reasoning 默认启用思考 温度 上下文长度",
     ),
     SettingsSearchEntry(
         sectionKey = "section_capabilities",
@@ -1403,14 +1439,14 @@ private val SETTINGS_SEARCH_INDEX = listOf(
             R.string.ui_linux_tool_environment_314d22,
         ),
         labelsRaw = listOf("工具", "工具能力"),
-        keywords = "工具 工具能力 工具档 精简 standard 完整 全部 mcp 网页 搜索 读取 浏览器 browser 抓取 fetch 自动压缩 压缩 上下文长度 审查 工具调用审查 决策模型 审查决策模型 智能档 只读 严格 自动放行 linux 发行版 debian 环境 apk 分析 工作区 共享文件夹",
+        keywords = "工具与执行 工具 工具能力 工具档 精简 standard 完整 全部 mcp 网页 搜索 读取 浏览器 browser 抓取 fetch 自动压缩 压缩 上下文长度 审查 工具调用审查 决策模型 审查决策模型 智能审查 智能档 只读 严格 完全放行 自动放行 linux 发行版 debian 环境 apk 分析 工作区 共享文件夹",
     ),
     SettingsSearchEntry(
         sectionKey = "section_extensions",
         labels = listOf(
             R.string.settings_section_extensions,
             R.string.ui_memory_b55ff5,
-            R.string.automation_title,
+            R.string.route_scheduled_tasks,
             R.string.virtual_display_backend_enable,
             R.string.route_subagents,
             R.string.route_skills,

@@ -27,6 +27,11 @@ class AgentToolRequirementsTest {
             io.github.mangi.eta.agent.model.AgentToolGroupCatalog.USE_GROUP,
             io.github.mangi.eta.agent.model.AgentToolGroupCatalog.CALL,
             io.github.mangi.eta.agent.model.AgentToolGroupCatalog.SEARCH,
+            // 定时任务的两个自作用域工具只在「无人值守定时任务 run」里由
+            // AgentRuntimeRunExecutor 追加（改本次任务记事本 / 上报本次结论），
+            // 常规目录不声明；它们仍登记在能力表里，否则白名单模式会把调用挡成 TOOL_NOT_AVAILABLE。
+            io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.TOOL_UPDATE_MEMO,
+            io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.TOOL_REPORT,
         )
         assertEquals(AgentToolRequirements.toolNames - executionOnly, tools.names())
         executionOnly.forEach { name -> assertFalse("$name 仅保留执行兼容，不再向模型暴露", name in tools.names()) }

@@ -63,8 +63,9 @@ class AgentResourceGateTest {
         // 子代理模板写工作区 agents/ → 文件写域；专家表与任务表是整表读改写 → 设备域。
         assertEquals(ToolDomain.FS_WRITE, AgentToolRequirements.domainOf("subagent_profile"))
         assertEquals(ToolDomain.DEVICE, AgentToolRequirements.domainOf("expert_manage"))
-        assertEquals(ToolDomain.DEVICE, AgentToolRequirements.domainOf("tasks_create"))
-        assertEquals(ToolDomain.NONE, AgentToolRequirements.domainOf("tasks_list"))
+        assertEquals(ToolDomain.DEVICE, AgentToolRequirements.domainOf("scheduled_tasks"))
+        // 自作用域工具只改本次任务的记事本、只上报本次结论，不写全局表 → 不进闸门。
+        assertEquals(ToolDomain.NONE, AgentToolRequirements.domainOf("scheduled_task_report"))
         // MCP 远端工具不进登记表，只按工具名前缀判定。
         assertEquals(ToolDomain.MCP, AgentToolRequirements.domainOf("mcp_srv_tool_deadbeef"))
         // 纯读取/检索/派发类一律不进闸门。

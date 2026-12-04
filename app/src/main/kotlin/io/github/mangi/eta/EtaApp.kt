@@ -48,6 +48,8 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
 
     override fun onCreate() {
         super.onCreate()
+        // 非 Compose 层（Runtime、Repository、通知）要按当前语言取文案，必须先绑 Application。
+        io.github.mangi.eta.core.AppStrings.init(this)
         // 全量包还原：必须在 Room / DataStore 打开之前把暂存内容覆盖回 dataDir，
         // 否则进程会先读到旧库，还原就等于白做。只在主进程执行，hook 进程不碰数据。
         if (Application.getProcessName() == packageName) {
@@ -95,6 +97,7 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
         io.github.mangi.eta.agent.model.AgentRequestSnapshot.init(this)
         ProviderRepository.init(this)
         McpServerRepository.init(this)
+        io.github.mangi.eta.data.repository.ScheduledTaskRepository.init(this)
         GitHubAccountManager.init(this)
         applicationScope.launch(Dispatchers.IO) {
             // 恢复与补排各步骤独立兜底：任何一步抛错只记自己的日志，绝不让同一段
@@ -106,10 +109,14 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
                     AndroidAgentLogger.warn("Automation recovery step failed: step=$step type=${error.safeLogType()}")
                 }
             }
-            guard("agentTaskRecover") {
-                io.github.mangi.eta.data.db.EtaDatabase.get(this@EtaApp).agentTaskDao().recoverInterrupted(System.currentTimeMillis())
-                io.github.mangi.eta.agent.automation.AgentTaskScheduler.enqueueDue(this@EtaApp)
-                io.github.mangi.eta.agent.automation.AgentTaskScheduler.refresh(this@EtaApp)
+            guard("scheduledTaskRecover") {
+                // 定时任务：上次进程被杀留下的 running 运行记录标失败，重算下次触发点并重排主闹钟。
+                // 不做这一步，被杀期间错过的任务会一直停在 running，主闹钟也不会再被排上。
+                io.github.mangi.eta.data.repository.ScheduledTaskRepository.reconcileAfterRestartOrClockChange(
+                    recomputeAllSchedules = false,
+                    rescheduleAlarm = true,
+                    context = this@EtaApp,
+                )
             }
             guard("autoBackup") {
                 // 自动备份：先排下一次唤醒（闹钟可能已被系统清掉），再补一次到期检查。

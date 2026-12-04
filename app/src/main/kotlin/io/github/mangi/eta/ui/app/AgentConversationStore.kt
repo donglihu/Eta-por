@@ -11,7 +11,6 @@ import io.github.mangi.eta.agent.roleplay.RoleplayMessageState
 import io.github.mangi.eta.data.db.ConversationCategoryEntity
 import io.github.mangi.eta.data.db.ConversationContextCheckpointEntity
 import io.github.mangi.eta.data.db.ConversationDao
-import io.github.mangi.eta.data.db.ConversationBranchNodeRow
 import io.github.mangi.eta.data.db.ConversationEntity
 import io.github.mangi.eta.data.db.ConversationMetadata
 import io.github.mangi.eta.data.db.ConversationMessageEntity
@@ -752,14 +751,6 @@ internal object AgentConversationStore {
         dao.setConversationBranch(childConversationId, parentConversationId, parentMessageId, root)
         root
     }
-
-    /** 分支画布：一次取出当前会话所在的整棵树，不递归。 */
-    suspend fun branchNodes(context: Context, conversationId: String): List<ConversationBranchNodeRow> =
-        withContext(Dispatchers.IO) {
-            val dao = EtaDatabase.get(context.applicationContext).conversationDao()
-            val root = dao.branchRootOf(conversationId)?.takeIf(String::isNotBlank) ?: conversationId
-            dao.conversationBranchNodes(root)
-        }
 
     private const val TYPE_USER = "user"
     private const val TYPE_ASSISTANT = "assistant"

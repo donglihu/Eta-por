@@ -67,7 +67,6 @@ import io.github.mangi.eta.ui.model.AgentChatHomeUiState
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
 import io.github.mangi.eta.ui.model.MessageReferenceUi
 import io.github.mangi.eta.ui.model.AgentMessageUi
-import io.github.mangi.eta.ui.model.BranchNodeUi
 import io.github.mangi.eta.ui.model.AgentModelPickerProjector
 import io.github.mangi.eta.ui.model.AgentModelPickerUiState
 import io.github.mangi.eta.ui.model.AgentModelOptionUi
@@ -1976,9 +1975,6 @@ internal class AgentAppState(
         persistConversations()
     }
 
-    /** 当前会话 id；分支图页面靠它判断「从哪棵树打开」。 */
-    val homeConversationId: String? get() = selectedConversationId
-
     /**
      * 从某条消息分出一条新会话（消息级分叉）。
      *
@@ -2048,22 +2044,6 @@ internal class AgentAppState(
             AgentConversationStore.attachBranch(appContext, forkId, sourceId, messageId)
         }
         Toast.makeText(appContext, "已从这条消息分出新分支", Toast.LENGTH_SHORT).show()
-    }
-
-    /** 分支画布的数据源：一次取出当前会话所在整棵树，并转成只读的 UI 模型。 */
-    suspend fun loadBranchNodes(): List<BranchNodeUi> {
-        val conversationId = selectedConversationId ?: return emptyList()
-        return AgentConversationStore.branchNodes(appContext, conversationId).map { row ->
-            BranchNodeUi(
-                id = row.id,
-                title = row.title.ifBlank { "新对话" },
-                createdAt = row.createdAt,
-                parentConversationId = row.parentConversationId,
-                parentMessageId = row.parentMessageId,
-                messageCount = row.messageCount,
-                forkPreview = row.forkPreview.orEmpty().replace(Regex("\\s+"), " ").trim(),
-            )
-        }
     }
 
     /**
