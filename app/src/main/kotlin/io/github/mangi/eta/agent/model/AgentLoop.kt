@@ -49,6 +49,13 @@ internal class AgentLoop(
     private val toolSearchCorpus: List<AgentToolSearch.Candidate> = emptyList(),
     /** 工具能力页关掉的工具名：转发时按同一个错误码拒绝，与 OFF 档直调口径一致。 */
     private val disabledToolNames: Set<String> = emptySet(),
+    /**
+     * `tools_search` 命中后是否只放行命中的工具而非整组。
+     *
+     * 由 [AgentModelClient] 从 `Prefs.toolSearchNarrowToHits()` 读一次传入（轮内不重读，
+     * 与其它正式配置同一纪律）。默认 false = 整组解锁，即 expressive 语义。
+     */
+    private val toolSearchNarrowToHits: Boolean = false,
     /** 专家白名单裁剪判定：返回 false 的工具视为不在当前专家工具集内；null 表示无专家限制。 */
     private val expertAllowed: ((String) -> Boolean)? = null,
     private val modelRetry: AgentModelRetry = AgentModelRetry(),
@@ -513,7 +520,16 @@ internal class AgentLoop(
             if (roundCall.name == AgentToolGroupCatalog.SEARCH) {
                 return searchOutcome(round, roundCall, session)
             }
-            AgentToolGroupCatalog.resolve(roundCall, session.openedGroups(), disabledToolNames, session.view)
+            AgentToolGroupCatalog.resolve(
+                roundCall,
+                // 转发判定用「整组解锁」口径 + 逐工具放行名：窄放行的组只认点名的工具，
+                // 否则 tool_call 能调到未点名的兄弟工具，窄放行就只剩目录层装饰。
+                session.fullyOpenedGroups(),
+                disabledToolNames,
+                session.view,
+                session.narrowedGroups(),
+                session.openedToolNames(),
+            )
         } ?: AgentToolGroupCatalog.EffectiveCall.Direct(roundCall)
         val effective = when (resolved) {
             is AgentToolGroupCatalog.EffectiveCall.Direct -> roundCall
@@ -729,31 +745,50 @@ internal class AgentLoop(
         val unlocked = linkedSetOf<String>()
         val alreadyOpen = linkedSetOf<String>()
         val unavailable = linkedMapOf<String, String>()
+        // 窄放行档下真正放行的工具名（回执单列 unlocked_tools，不与组名混在 unlocked_groups 里）。
+        val unlockedTools = linkedSetOf<String>()
         hits.map { it.groupId }.distinct().forEach { groupId ->
             val group = session.view.group(groupId)
             if (group == null || group.resident) {
                 unavailable[groupId] = "组不存在或为常驻组，无需开组"
                 return@forEach
             }
-            if (groupId in session.openedGroups()) {
+            // 该组命中的工具名：窄放行只放这一批，同组其它工具本轮仍不下发。
+            val hitNames = hits.filter { it.groupId == groupId }.map { it.name }
+            // 只有「整组已开」才算 alreadyOpen。窄放行的组也在 opened 里，
+            // 用 openedGroups() 判定会把第二次搜索命中的新工具直接丢掉——
+            // 窄放行的核心价值就是多次搜索逐步放行，那样就只剩第一次有效。
+            if (groupId in session.fullyOpenedGroups()) {
                 alreadyOpen += groupId
                 return@forEach
             }
-            val rejection = session.open(groupId)
-            if (rejection == null) unlocked += groupId else unavailable[groupId] = rejection
+            val rejection = if (toolSearchNarrowToHits) {
+                session.openTools(groupId, hitNames)
+            } else {
+                session.open(groupId)
+            }
+            if (rejection == null) {
+                unlocked += groupId
+                if (toolSearchNarrowToHits) unlockedTools += hitNames
+            } else {
+                unavailable[groupId] = rejection
+            }
         }
         val byName = toolSearchCorpus.associateBy { it.name }
         val docs = hits.mapNotNull { byName[it.name] }.map { it.name to it.parameters }
         val labels = session.view.deferredGroups.associate { it.id to it.summary }
         EtaTrace.log(
             "perf.tools.search",
-            "query=${query.take(60)} hits=${hits.size} unlocked=${unlocked.size} round=$round",
+            "query=${query.take(60)} hits=${hits.size} unlocked=${unlocked.size} " +
+                "unlockedTools=${unlockedTools.size} narrow=$toolSearchNarrowToHits round=$round",
         )
         return completedOutcome(
             round = round,
             call = call,
             result = AgentModelClient.ToolResult(
-                AgentToolSearchCatalog.result(query, hits, labels, docs, unlocked, alreadyOpen, unavailable),
+                AgentToolSearchCatalog.result(
+                    query, hits, labels, docs, unlocked, alreadyOpen, unavailable, unlockedTools,
+                ),
             ),
         )
     }

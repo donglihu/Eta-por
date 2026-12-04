@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.db.toDomain
 import io.github.mangi.eta.data.db.toEntity
+import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.data.model.McpAuthorizationType
 import io.github.mangi.eta.data.model.McpServerSetting
 import java.util.UUID
@@ -70,6 +71,44 @@ internal object McpServerRepository {
             }
             throw failure
         }
+    }
+
+    /**
+     * discovery 回写：只写 discovery 产生的标量列，工具集**仅在真的变了**时才重建分块。
+     *
+     * 为什么不走 [update]：
+     * 1. [update] 的 `bearerToken != null` 分支会把 `lastProtocolVersion` / `toolsExpireAt`
+     *    清空——发现流程回写时正好会把刚拿到的协议版本与 TTL 抹掉，热缓存永远无法生效；
+     * 2. [update] 走 `storeServer` 重建整行分块（`tools_json` 实测可达 733 块），
+     *    与 UI 的 [setToolEnabled] 读改写抢同一行，谁后写谁覆盖对方。
+     *
+     * 工具集未变化时传 `null` 让 SQL 的 `COALESCE(NULLIF(...))` 保留原值，
+     * 既不重建分块也不动 `enabled_tool_names_json`（用户的逐工具勾选）。
+     *
+     * @return 受影响行数；0 表示该 server 已被删除（调用方无需处理，属正常竞态）。
+     */
+    suspend fun updateDiscovery(server: McpServerSetting): Int {
+        // 整体交给 DAO 的事务方法：读现状、比较工具集、按需重建 tools 分块、写标量列，
+        // 四步在同一事务内。拆开做会在「分块已重建、列头未更新」的窗口里让并发读者
+        // 撞上 length mismatch，且失败后该行无法自愈（下次发现第一步就炸）。
+        //
+        // 刻意不走 storeServer：它会把 enabled_tools 分块也用 run 起点的旧快照重建，
+        // 覆盖掉 discovery 期间用户刚点的勾选；勾选只由 UI 的 update() 路径写。
+        val updated = dao().updateDiscoveryInTransaction(
+            server = server.toEntity(),
+            version = server.lastProtocolVersion,
+            expireAt = server.toolsExpireAt,
+            truncation = server.toolsTruncationReason?.wireValue,
+            refreshedAt = server.lastRefreshedAt ?: System.currentTimeMillis(),
+        )
+        if (updated == 0) {
+            // 0 = 该行已被删除（正常竞态，不抛）；但必须留痕，否则「工具集永远不更新」
+            // 这类故障在日志里完全静默。
+            AndroidAgentLogger.warnThrottled("mcp_discovery_row_missing") {
+                "MCP discovery write skipped: server row missing, id=${server.id}"
+            }
+        }
+        return updated
     }
 
     suspend fun setToolEnabled(serverId: String, toolName: String, enabled: Boolean) {

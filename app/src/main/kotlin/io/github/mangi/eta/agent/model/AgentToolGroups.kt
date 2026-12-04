@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.model
 
+import org.json.JSONObject
+
 /**
  * 工具分组表：给「按需加载」提供唯一的组定义。
  *
@@ -240,6 +242,96 @@ internal object AgentToolGroups {
 
     /** 压缩边界标记前缀：压缩摘要用它保留已开组与全名清单（见 AgentContextCompactor）。 */
     const val OPENED_GROUPS_MARKER_PREFIX = "[Eta opened tool groups v1]"
+
+    /**
+     * 从历史里挑出**可信的**标记来源：只取 `role=assistant` 且 `contextSummary=true` 的消息正文。
+     *
+     * 这是唯一的安全边界：`read_file` 读到的文件、`fetch_url` 抓的网页、MCP 工具返回、
+     * 用户消息都属于不可信输入，只要其中出现一行标记，扫全量历史就会把任意组解锁。
+     * 合法的标记只由 [AgentContextCompactor] 写进它生成的那条摘要消息。
+     *
+     * 抽成函数而不是内联在调用点，是为了让测试断言的就是生产逻辑本身——
+     * 在测试里复刻一遍过滤，改坏生产代码照样通过。
+     */
+    fun trustedMarkerContents(history: List<AgentModelClient.ConversationMessage>): List<String> =
+        history
+            .filter { message -> message.role == "assistant" && message.contextSummary }
+            .mapNotNull { message -> message.content.takeIf { it.isNotBlank() } }
+
+    /**
+     * 解析压缩摘要里的开组标记，返回（已开组 id, 组内已知工具名）。
+     *
+     * 双格式兼容：
+     * - 对象数组 `[{"group":"mcp:abc","tools":["mcp_abc_ping_1a2b3c4d"]}]` —— **当前写端格式**，
+     *   组 + 工具全名（读端收紧到只认摘要消息后，工具名必须写在这里）；
+     * - 字符串数组 `["mcp:abc","screen"]` —— 旧格式，只有组没有工具名，仍可解析。
+     *
+     * 结束位置必须用**方括号深度计数**找，不能 `indexOf(']')`：对象数组里嵌套着 `tools` 数组，
+     * 第一个 `]` 是内层的，按它截断会得到半截 JSON，解析必然失败，标记就白写了。
+     *
+     * @return 两个集合都可能为空；内容不是合法 JSON 时按「没有标记」处理，不抛异常。
+     */
+    fun openedGroupsFromMarkers(contents: List<String>): Pair<Set<String>, Set<String>> {
+        val groups = linkedSetOf<String>()
+        val tools = linkedSetOf<String>()
+        contents.forEach { content ->
+            if (!content.contains(OPENED_GROUPS_MARKER_PREFIX)) return@forEach
+            val start = content.indexOf(OPENED_GROUPS_MARKER_PREFIX) + OPENED_GROUPS_MARKER_PREFIX.length
+            val open = content.indexOf('[', start)
+            if (open < 0) return@forEach
+            val close = matchingBracket(content, open) ?: return@forEach
+            val raw = content.substring(open, close + 1)
+            val array = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return@forEach
+            for (index in 0 until array.length()) {
+                when (val item = array.opt(index)) {
+                    is String -> item.trim().takeIf { it.isNotEmpty() }?.let(groups::add)
+                    is JSONObject -> {
+                        item.optString("group").trim().takeIf { it.isNotEmpty() }?.let(groups::add)
+                        item.optJSONArray("tools")?.let { names ->
+                            for (nameIndex in 0 until names.length()) {
+                                names.optString(nameIndex).trim().takeIf { it.isNotEmpty() }?.let(tools::add)
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        return groups to tools
+    }
+
+    /**
+     * 找与 [open] 处 `[` 匹配的 `]` 下标（深度计数，跳过 JSON 字符串内部的括号）。
+     *
+     * 只数方括号不够：工具名与描述里可能出现 `[`/`]`，落在字符串内必须跳过，
+     * 否则深度会算错、截出半截数组。
+     */
+    private fun matchingBracket(text: String, open: Int): Int? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (index in open until text.length) {
+            val char = text[index]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    char == '\\' -> escaped = true
+                    char == '"' -> inString = false
+                }
+                continue
+            }
+            when (char) {
+                '"' -> inString = true
+                '[' -> depth += 1
+                ']' -> {
+                    depth -= 1
+                    if (depth == 0) return index
+                }
+            }
+        }
+        return null
+    }
+
 
     /** 供单测断言「分组表恰好覆盖目录里的工具」。 */
     internal fun ungrouped(names: Set<String>): Set<String> =

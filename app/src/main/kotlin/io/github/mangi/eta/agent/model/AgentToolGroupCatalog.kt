@@ -164,6 +164,16 @@ internal object AgentToolGroupCatalog {
         openedGroups: Set<String>,
         disabledTools: Set<String> = emptySet(),
         view: AgentToolGroupView = AgentToolGroupView.static(),
+        /**
+         * 窄放行过的组 id（只放行了其中部分工具）。
+         *
+         * [openedGroups] 是「按组统计」口径（回执、摘要都用它），窄放行的组也在里面；
+         * 但**转发判定**必须知道哪些组只是子集放行，否则 `tool_call` 能调到未点名的兄弟工具，
+         * 等于绕开窄放行。默认空集 = 没有窄放行组，行为与改动前逐字节一致。
+         */
+        narrowedGroups: Set<String> = emptySet(),
+        /** 逐工具放行的工具名（窄放行档下真正可转发的名字）。 */
+        openedToolNames: Set<String> = emptySet(),
     ): EffectiveCall {
         if (call.name != CALL) return EffectiveCall.Direct(call)
         val args = runCatching { JSONObject(call.argumentsJson.ifBlank { "{}" }) }.getOrNull()
@@ -228,9 +238,20 @@ internal object AgentToolGroupCatalog {
                 "TOOL_NOT_DEFERRED",
                 "$resolvedTool 属于常驻组，直接调用即可，不要经 $CALL 转发",
             )
-            group !in openedGroups -> EffectiveCall.Rejected(
+            // 组级闸门必须同时认「整组已开」与「该组被窄放行」：
+            // 调用方传进来的 openedGroups 是 fullyOpenedGroups()（已剔除窄放行组），
+            // 只看它会让窄放行组直接命中这一支，下面的 TOOL_NOT_OPENED 永远不可达，
+            // 连被点名放行的那个工具都调不了。
+            group !in openedGroups && group !in narrowedGroups -> EffectiveCall.Rejected(
                 "TOOL_GROUP_NOT_OPEN",
                 "组 $group 未打开：先调用 $USE_GROUP(group=\"$group\")，再用 $CALL 调用 $resolvedTool",
+            )
+            // 窄放行的组只认点名的工具：未点名的兄弟工具必须回明确错误，
+            // 而不是让它经 tool_call 偷偷跑起来（那样窄放行就只是目录层的装饰）。
+            group in narrowedGroups && resolvedTool !in openedToolNames -> EffectiveCall.Rejected(
+                "TOOL_NOT_OPENED",
+                "工具 $resolvedTool 本轮未放行（组 $group 只放行了搜索结果命中的工具）；" +
+                    "用 $SEARCH 搜到它，或先用 $USE_GROUP(group=\"$group\") 打开整组",
             )
             // 与 OFF 档的执行侧拒绝同一个码（AgentToolGuard.CODE_TOOL_DISABLED）。
             resolvedTool in disabledTools -> EffectiveCall.Rejected(
@@ -489,6 +510,16 @@ internal class AgentToolGroupSession(
 ) {
     private val opened = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+    /**
+     * 组内**逐工具**放行状态：`groupId -> 已放行的工具名`。
+     *
+     * 只有 [openTools] 会写入；[open] 走整组解锁时不写这里，
+     * 所以 `openedSubsets` 里没有某组 = 该组按整组口径全放行（见 [isToolOpen]）。
+     * 用并发集合：同轮工具调用可能并发，开组判定必须原子。
+     */
+    private val openedSubsets =
+        java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+
     fun openedGroups(): Set<String> = opened
 
     /**
@@ -515,12 +546,114 @@ internal class AgentToolGroupSession(
                 "组 $groupId 当前没有可用工具：该 MCP 服务器未连接或没有注册工具",
             )
         }
+        // 整组语义优先于子集：先清 openedSubsets 再写组标记，
+        // 顺序固定，避免出现「组已开且子集仍在」的第三种状态。
+        // 不清子集的话，窄放行过的组再 open() 会因为 opened.add 返回 false 而提前返回，
+        // 组永久停在「只放行子集」——而回执却宣称整组可用，模型会陷进死循环。
+        openedSubsets.remove(groupId)
         if (!opened.add(groupId)) return null
         // 不设 run 级开组上限（对齐 expressive，P0-1）：写死上限会在第 4 组起直接拒绝且 run 内
         // 不可恢复，9 个静态组 + mcp:* 动态组的长任务必然撞墙。开多少组由模型按需决定，
         // 准入仍由组开关/专家白名单/逐工具开关把关；schema 成本由「未开组不下发」自控。
         return null
     }
+
+    /**
+     * 只放行组内指定工具（搜索命中后的窄放行）。
+     *
+     * 四段拒绝，缺一段就会开出一条不该有的口子：
+     * 1. 未知组 → 组 id 抄错时必须回执明确，不能让模型反复重试；
+     * 2. 常驻组 → 成员本就在目录里，走这里说明模型理解错了档位；
+     * 3. 空组 → MCP 服务器没连上或没注册工具，放行任何名字都没有意义；
+     * 4. 组内不存在的工具名 → **最关键的一段**：少了它，随便传一个别的组的工具名进来
+     *    也会被记成「已放行」，等于绕过组边界。
+     *
+     * 组级标记照旧写入 [opened]：摘要、回执与 `opened_groups` 字段都按组口径统计，
+     * 而「哪些工具真能下发」由 [isToolOpen] 按子集裁决。
+     *
+     * @return null 表示成功；否则返回拒绝回执正文。
+     */
+    fun openTools(groupId: String, toolNames: Collection<String>): String? {
+        val group = view.group(groupId)
+            ?: return AgentToolGroupCatalog.rejection(
+                "UNKNOWN_TOOL_GROUP",
+                "未知工具组：$groupId；可选组：" +
+                    view.deferredGroups.joinToString("、") { it.id },
+            )
+        if (group.resident) {
+            return AgentToolGroupCatalog.rejection(
+                "UNKNOWN_TOOL_GROUP",
+                "组 $groupId 是常驻组，成员已在目录里，直接调用即可",
+            )
+        }
+        if (group.toolNames.isEmpty()) {
+            return AgentToolGroupCatalog.rejection(
+                "TOOL_GROUP_EMPTY",
+                "组 $groupId 当前没有可用工具：该 MCP 服务器未连接或没有注册工具",
+            )
+        }
+        // 空集合必须拒绝：否则组会被标记成「已开」却零放行，
+        // isToolOpen 全 false、fullyOpenedGroups 不含它，回执却列出该组。
+        if (toolNames.isEmpty()) {
+            return AgentToolGroupCatalog.rejection(
+                "TOOL_GROUP_EMPTY",
+                "组 $groupId 没有指定要放行的工具；窄放行必须给出至少一个工具名。",
+            )
+        }
+        val unknown = toolNames.filterNot { it in group.toolNames }
+        if (unknown.isNotEmpty()) {
+            return AgentToolGroupCatalog.rejection(
+                "UNKNOWN_TOOL",
+                "组 $groupId 里没有这些工具：${unknown.joinToString()}；" +
+                    "可用的名字见该组的 tools_use_group 回执。",
+            )
+        }
+        // 已经整组打开的组不再收窄：整组语义优先级更高，补写子集反而会把已放行的兄弟工具收回。
+        // 用 fullyOpenedGroups() 判定而不是「在 opened 且无子集」：open() 现在会主动清子集，
+        // 后者在「open 之后再 openTools」时仍会误判。
+        if (groupId in fullyOpenedGroups()) return null
+        opened.add(groupId)
+        openedSubsets
+            .computeIfAbsent(groupId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
+            .addAll(toolNames)
+        return null
+    }
+
+    /**
+     * 某个工具当前是否已放行。
+     *
+     * 组没开 → false；组开了但 [openedSubsets] 里没有该组的记录 → true（整组解锁，老语义）；
+     * 有记录 → 只认记录里的名字（窄放行）。
+     */
+    fun isToolOpen(groupId: String, toolName: String): Boolean {
+        if (groupId !in opened) return false
+        val subset = openedSubsets[groupId] ?: return true
+        return toolName in subset
+    }
+
+    /** 本 run 通过 [openTools] 逐工具放行过的全部工具名（供目录侧并集判定与测试断言）。 */
+    fun openedToolNames(): Set<String> =
+        openedSubsets.values.flatMapTo(linkedSetOf()) { it }
+
+    /**
+     * 被窄放行过的组 id：这些组虽然在 [openedGroups] 里，但只放行了 [openedToolNames] 中的成员。
+     *
+     * 目录侧必须拿到它才能区分两种「组已打开」：
+     * - 整组解锁（[open]）→ 组内所有工具都转正；
+     * - 窄放行（[openTools]）→ 只有点名的工具转正，其余仍 hold。
+     *
+     * 少了这一层，[openTools] 写下的组级标记会让整组无条件放行，
+     * 「只放行命中的工具」就变成了「照样整组下发」，C1 的收益归零。
+     */
+    fun narrowedGroups(): Set<String> = openedSubsets.keys.toSet()
+
+    /**
+     * 按「整组解锁」口径已打开的组：目录侧据此决定是否整组转正。
+     *
+     * 与 [openedGroups] 的差别就是剔掉了窄放行的组。回执、摘要、`opened_groups` 字段仍用
+     * [openedGroups]（按组统计），只有**目录裁剪**必须用这一份。
+     */
+    fun fullyOpenedGroups(): Set<String> = opened - openedSubsets.keys
 }
 
 /**
@@ -536,6 +669,15 @@ internal object AgentToolGroupLoadingPolicy {
 
     /** `Prefs` 里的取值：按组加载。 */
     const val MODE_GROUP = io.github.mangi.eta.config.Prefs.Keys.TOOL_GROUP_LOADING_GROUP
+
+    /**
+     * `Prefs` 里的取值：按工具搜索加载。
+     *
+     * 与 [MODE_GROUP] 的差别只在 `tools_search` 命中后的放行粒度：
+     * 默认仍整组解锁；开启 `agent_tool_search_narrow_to_hits` 后才只放行命中的工具名。
+     * 档位本身的灰度规则与未设置一致（都看 `providerType`），不额外放开 `custom`。
+     */
+    const val MODE_SEARCH = io.github.mangi.eta.config.Prefs.Keys.TOOL_GROUP_LOADING_SEARCH
 
     private val grayscaleProviderTypes = setOf(
         io.github.mangi.eta.data.model.ProviderTypes.ANTHROPIC,
@@ -556,6 +698,9 @@ internal object AgentToolGroupLoadingPolicy {
     ): Boolean = when (configuredMode) {
         MODE_OFF -> false
         MODE_GROUP -> true
+        // search 档只改「搜索命中后放行到哪一层」，是否按需加载本身仍按 provider 灰度裁决：
+        // 对 custom 这类自建中转保持全量，避免中转层改写 tools 数组时行为不可预期。
+        MODE_SEARCH -> providerType in grayscaleProviderTypes
         // 未设置或未知值：只对白名单内的 provider 生效，其余一律保持全量。
         else -> providerType in grayscaleProviderTypes
     }

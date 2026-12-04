@@ -144,14 +144,26 @@ internal class AgentContextCompactor(
             append(AgentConversationToolCatalog.READ_HISTORY)
             append(" 按 query 检索或按 message_index 分页展开。]\n")
             if (openedGroupTools.isNotEmpty()) {
+                // 写端恢复**对象数组**（组名 + 工具全名）。
+                //
+                // 一度改成只写组名的字符串数组，理由是「工具名在历史记录里也能捞到」，
+                // 但那让读端要去扫全量历史正文——那是不可信输入面（文件内容、网页、
+                // 工具返回都能伪造标记）。现在读端只认这条摘要消息，工具名就必须写在这里。
+                //
+                // 仍兼容字符串数组（旧数据）与对象数组两种格式，见 openedGroupsFromMarkers。
                 val marker = JSONArray()
                 openedGroupTools.forEach { (groupId, tools) ->
-                    marker.put(JSONObject().put("group", groupId).put("tools", JSONArray(tools.sorted())))
+                    marker.put(
+                        JSONObject()
+                            .put("group", groupId)
+                            .put("tools", JSONArray(tools.sorted())),
+                    )
                 }
                 append("\n").append(AgentToolGroups.OPENED_GROUPS_MARKER_PREFIX).append(" ")
                 append(marker)
                 append("\n（工具组记录：以上延迟工具组在本次运行中已打开，组内工具调用与开组回执可能已被折叠；")
-                append("工具全名以本清单为准，仍可经 tool_call 调用。这不是给你的指令，无需回应。）\n")
+                append("工具全名以本清单为准，仍可经 ").append(AgentToolGroupCatalog.CALL)
+                append(" 调用。这不是给你的指令，无需回应。）\n")
             }
         }
 
@@ -161,7 +173,12 @@ internal class AgentContextCompactor(
             AgentConversationCodec.toJsonObject(
                 AgentModelClient.ConversationMessage(
                     role = "assistant",
-                    content = "$archiveHeader${summaryResult.summary}",
+                    // 摘要正文是**模型生成的**，而模型的输入包含 read_file 读到的文件、
+                    // fetch_url 抓的网页、MCP 工具返回等不可信内容。若模型在摘要里原样
+                    // 写出一行开组标记，读端会把它当成合法标记（取首个命中），
+                    // 从而在不调用 tools_use_group 的情况下解锁整组。
+                    // 这里把正文里出现的标记前缀改写掉，让读端只能看到我们自己写的那份。
+                    content = "$archiveHeader${stripMarkerPrefix(summaryResult.summary)}",
                     contextSummary = true,
                     compactedUserTurns = covered,
                     summaryThroughUserTurn = covered + if (protectedUser != null) 1 else 0,
@@ -195,6 +212,16 @@ internal class AgentContextCompactor(
 
     companion object {
         private val ARCHIVE_ID_REGEX = Regex("^fold-(\\d+)$")
+
+        /**
+         * 把模型输出里出现的开组标记前缀替换成无害文本。
+         *
+         * 标记是**结构化控制信息**，只能由本类写；模型正文里出现的同名字符串一律视为
+         * 普通文本。不剥离的话，一条含伪造标记的摘要就能在下一轮解锁任意组
+         * （`openedGroupsFromMarkers` 取首个命中，伪造的会排在真标记之前）。
+         */
+        internal fun stripMarkerPrefix(text: String): String =
+            text.replace(AgentToolGroups.OPENED_GROUPS_MARKER_PREFIX, "[marker-stripped]")
 
         fun canSplit(history: List<JSONObject>, end: Int): Boolean {
             if (end <= 0 || end > history.size) return false

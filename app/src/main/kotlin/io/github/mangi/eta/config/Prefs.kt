@@ -74,6 +74,42 @@ internal object Prefs {
 
         /** [AGENT_TOOL_GROUP_LOADING] 的取值：按组加载（默认）。 */
         const val TOOL_GROUP_LOADING_GROUP = "group"
+
+        /**
+         * [AGENT_TOOL_GROUP_LOADING] 的取值：按工具搜索加载。
+         *
+         * 与 `group` 档的差别只在 `tools_search` 命中后的放行粒度：默认仍整组解锁（对齐 expressive），
+         * 开启 [TOOL_SEARCH_NARROW_TO_HITS] 后才只放行命中的工具名。
+         */
+        const val TOOL_GROUP_LOADING_SEARCH = "search"
+
+        /**
+         * 搜索命中后是否只放行命中的工具而非整组。
+         *
+         * 默认 false：expressive 的原子单位是「组」，把粒度降到工具是 por 原创，
+         * 必须由用户显式开启；关掉即回到整组解锁，字节级与今天一致。
+         * 与 [AGENT_DISABLED_TOOLS] 一样是布尔键但不在 [BOOLEAN_DEFAULTS] 里：
+         * 它只在 Agent Runtime 内消费，登记进默认值表会连带改动设置页的默认值快照。
+         */
+        const val TOOL_SEARCH_NARROW_TO_HITS = "agent_tool_search_narrow_to_hits"
+
+        /**
+         * MCP 工具是否按需暴露（渐进暴露）。
+         *
+         * 三态：**未设置** = 跟随 [AgentToolGroupLoadingPolicy] 的档位裁决；
+         * `true` / `false` = 显式覆盖。写 `false` 是回滚开关：MCP schema 每轮全量下发（改动前行为）。
+         */
+        const val AGENT_MCP_EXPOSURE_DEFERRED = "agent_mcp_exposure_deferred"
+
+        /**
+         * 跨 run 恢复开组状态：从压缩摘要的标记里恢复已打开的组与组内工具名。
+         *
+         * 默认 false。开启后 [io.github.mangi.eta.agent.model.AgentToolGroups.openedGroupsFromMarkers]
+         * 才被读取，且**只从 assistant 的压缩摘要消息**取标记（见
+         * [io.github.mangi.eta.agent.model.AgentToolGroups.trustedMarkerContents]）；
+         * 关掉即完全不读标记，行为与改动前一致。
+         */
+        const val AGENT_TOOL_RESTORE_FROM_HISTORY = "agent_tool_restore_from_history"
         const val AGENT_THINKING_ENABLED = "agent_thinking_enabled"
         const val AGENT_DEFAULT_REASONING_EFFORT = "agent_default_reasoning_effort"
         const val AGENT_AUTO_COMPACTION_ENABLED = "agent_auto_compaction_enabled"
@@ -225,6 +261,36 @@ internal object Prefs {
         runCatching {
             preferences?.getString(Keys.AGENT_TOOL_GROUP_LOADING, null)
         }.getOrNull()?.trim()?.lowercase().orEmpty()
+
+    /**
+     * 搜索命中后是否只放行命中的工具而非整组。
+     *
+     * 读本地 Agent 配置（Runtime 侧行为开关）；读失败按 `false`，即退回「整组解锁」这个
+     * expressive 语义，不会因为一次读盘失败把放行粒度意外降到工具级。
+     */
+    fun toolSearchNarrowToHits(preferences: SharedPreferences? = localAgent ?: remote): Boolean =
+        runCatching {
+            preferences?.getBoolean(Keys.TOOL_SEARCH_NARROW_TO_HITS, false) ?: false
+        }.getOrDefault(false)
+
+    /**
+     * MCP 工具是否按需暴露：`null` = 跟随档位裁决，`true` / `false` = 显式覆盖。
+     *
+     * 键不存在时返回 null 而不是 false：由调用方按 [io.github.mangi.eta.agent.model.AgentToolGroupLoadingPolicy]
+     * 的档位结果兜底，避免把「用户没表态」误读成「用户要求全量下发」。
+     */
+    fun mcpToolExposureDeferred(preferences: SharedPreferences? = localAgent ?: remote): Boolean? =
+        runCatching {
+            val prefs = preferences ?: return@runCatching null
+            if (!prefs.contains(Keys.AGENT_MCP_EXPOSURE_DEFERRED)) null
+            else prefs.getBoolean(Keys.AGENT_MCP_EXPOSURE_DEFERRED, true)
+        }.getOrNull()
+
+    /** 跨 run 恢复开组状态是否开启；读失败按 `false`（不读标记）。 */
+    fun toolGroupRestoreFromHistory(preferences: SharedPreferences? = localAgent ?: remote): Boolean =
+        runCatching {
+            preferences?.getBoolean(Keys.AGENT_TOOL_RESTORE_FROM_HISTORY, false) ?: false
+        }.getOrDefault(false)
 
     /**
      * 自动压缩阈值（上下文窗口占用百分比，0 = 关闭）。

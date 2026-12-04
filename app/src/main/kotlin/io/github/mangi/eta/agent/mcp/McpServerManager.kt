@@ -16,11 +16,13 @@ internal object McpServerManager {
                     "imported=${discovery.tools.size}, reason=${reason.wireValue}",
             )
         }
-        val availableNames = discovery.tools.mapTo(mutableSetOf()) { it.name }
         val refreshedAt = System.currentTimeMillis()
         server.copy(
             tools = discovery.tools,
-            enabledToolNames = server.enabledToolNames.intersect(availableNames),
+            // 不再与可用名单取交集：服务器某次少返回一个工具（分页抖动、临时降级）时，
+            // 交集会把用户已勾选的项**永久**抹掉，恢复后也回不来。
+            // 逐工具可用性由 McpServerSetting.activeTools 按当前 tools 过滤，天然自愈。
+            enabledToolNames = server.enabledToolNames,
             lastRefreshedAt = refreshedAt,
             lastProtocolVersion = discovery.protocolVersion,
             toolsExpireAt = discovery.cacheTtlMs?.let { ttl ->
@@ -35,7 +37,8 @@ internal object McpServerManager {
             "MCP 服务器不存在"
         }
         val refreshed = discover(server, McpServerRepository.bearerToken(serverId))
-        McpServerRepository.update(refreshed)
+        // 走定向 UPDATE：update() 的 token 分支会清掉协议版本与 TTL，正好把这次发现的成果抹掉。
+        McpServerRepository.updateDiscovery(refreshed)
         return refreshed
     }
 }

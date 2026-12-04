@@ -189,6 +189,13 @@ internal object AgentToolSearchCatalog {
         unlockedGroups: Set<String>,
         alreadyOpenGroups: Set<String>,
         unavailableGroups: Map<String, String>,
+        /**
+         * 窄放行档下真正放行的**工具名**（不是组）。
+         *
+         * 必须单开一个参数：塞进 [unlockedGroups] 会让 `unlocked_groups` 字段里混进工具名，
+         * 模型按组名去 `tools_use_group` 打开时必然失败。
+         */
+        unlockedTools: Set<String> = emptySet(),
     ): String {
         val byGroup = hits.groupBy { it.groupId }
         val lines = JSONArray()
@@ -210,6 +217,9 @@ internal object AgentToolSearchCatalog {
             .put("matches", lines)
             .put("tool_docs", docs)
             .put("unlocked_groups", JSONArray(unlockedGroups.sorted()))
+        if (unlockedTools.isNotEmpty()) {
+            payload.put("unlocked_tools", JSONArray(unlockedTools.sorted()))
+        }
         if (alreadyOpenGroups.isNotEmpty()) {
             payload.put("already_open_groups", JSONArray(alreadyOpenGroups.sorted()))
         }
@@ -218,10 +228,19 @@ internal object AgentToolSearchCatalog {
         }
         payload.put(
             "message",
-            "命中的工具所属组已打开：本轮即可经 ${AgentToolGroupCatalog.CALL}" +
-                "(tool=\"工具名\", arguments=\"{参数 JSON}\") 调用，参数见 tool_docs；" +
-                "下一轮起组内工具按全名转正下发，直接按工具名调用即可。" +
-                "只调用上面列出的名字；unavailable_groups 里的组开不了，不要重试。",
+            if (unlockedTools.isNotEmpty()) {
+                // 窄放行档：只放行命中的工具，同组其它工具仍不下发，文案必须说清边界，
+                // 否则模型会去调同组的「兄弟工具」并撞 UNKNOWN_TOOL。
+                "命中工具已放行：本轮即可经 ${AgentToolGroupCatalog.CALL}" +
+                    "(tool=\"工具名\", arguments=\"{参数 JSON}\") 调用，参数见 tool_docs；" +
+                    "只调用上面列出的名字（同组其它工具本轮未放行）。" +
+                    "unavailable_groups 里的组开不了，不要重试。"
+            } else {
+                "命中的工具所属组已打开：本轮即可经 ${AgentToolGroupCatalog.CALL}" +
+                    "(tool=\"工具名\", arguments=\"{参数 JSON}\") 调用，参数见 tool_docs；" +
+                    "下一轮起组内工具按全名转正下发，直接按工具名调用即可。" +
+                    "只调用上面列出的名字；unavailable_groups 里的组开不了，不要重试。"
+            },
         )
         return payload.toString()
     }

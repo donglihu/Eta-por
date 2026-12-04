@@ -85,8 +85,17 @@ internal object AgentToolDirectory {
         openedGroups: Set<String>,
         disabledTools: Set<String> = emptySet(),
         activeExpert: io.github.mangi.eta.agent.expert.Expert? = null,
+        /** 组内逐工具放行名（窄放行档）：与 openedGroups 取并集，不放行未命中的同组工具。 */
+        openedToolNames: Set<String> = emptySet(),
     ): JSONArray {
-        if (openedGroups.none { it.startsWith(AgentToolGroups.MCP_GROUP_PREFIX) }) return tools
+        // 提前返回必须同时看 openedToolNames：窄放行档下 openedGroups 里没有 mcp:* 组
+        // （整组解锁口径已剔除它们），只看 openedGroups 会在这里直接原样返回，
+        // 于是「点名放行的 MCP 工具」永远回灌不进来。
+        if (openedGroups.none { it.startsWith(AgentToolGroups.MCP_GROUP_PREFIX) } &&
+            openedToolNames.none { it.startsWith("mcp_") }
+        ) {
+            return tools
+        }
         val merged = JSONArray()
         for (index in 0 until tools.length()) {
             tools.optJSONObject(index)?.let { merged.put(it) }
@@ -96,7 +105,10 @@ internal object AgentToolDirectory {
             val name = schema.optJSONObject("function")?.optString("name").orEmpty()
             if (!name.startsWith("mcp_")) continue
             val serverPart = name.removePrefix("mcp_").substringBefore('_')
-            if ("${AgentToolGroups.MCP_GROUP_PREFIX}$serverPart" !in openedGroups) continue
+            val groupId = "${AgentToolGroups.MCP_GROUP_PREFIX}$serverPart"
+            // 与 holdDeferredGroups 的 :146 必须同口径：只放行「整组已开」或「该工具被点名放行」。
+            // 少这一处，窄放行档下 holdDeferredGroups 放行的工具会在回灌阶段被整组拦掉（静默分叉）。
+            if (groupId !in openedGroups && name !in openedToolNames) continue
             if (!AgentToolAvailability.isToolEnabled(name, disabledTools)) continue
             if (activeExpert?.toolAllowed(name) == false) continue
             merged.put(schema)
@@ -124,6 +136,16 @@ internal object AgentToolDirectory {
         disabledTools: Set<String> = emptySet(),
         /** 本 run 已打开的组：组内工具转正为原生下发，不再 hold。 */
         openedGroups: Set<String> = emptySet(),
+        /** 组内逐工具放行名（窄放行档）：命中的工具即便所属组只开了子集也要转正。 */
+        openedToolNames: Set<String> = emptySet(),
+        /**
+         * 本 run 的分组视图；null 时回落纯静态表。
+         *
+         * **必须传**：MCP 工具在静态表里 `groupOf` 返回 null，会走下面的「未分组 → keep」分支，
+         * 于是 MCP 的组级/工具级裁剪在目录侧完全静默失效（C2 白改）。传了视图才能让
+         * `mcp:<serverPart>` 动态组在这里被正确识别并按开关裁掉。
+         */
+        view: AgentToolGroupView? = null,
     ): JSONArray {
         val entryNames = AgentToolGroupCatalog.entryToolNames
         val kept = JSONArray()
@@ -132,7 +154,8 @@ internal object AgentToolDirectory {
             val function = schema.optJSONObject("function") ?: continue
             val name = function.optString("name")
             if (name.isBlank() || name in entryNames) continue
-            val group = AgentToolGroups.groupOf(name)
+            // 优先用 run 级视图：它同时认识静态组与 MCP 动态组（静态表对 mcp_ 名字返回 null）。
+            val group = view?.groupOf(name) ?: AgentToolGroups.groupOf(name)
             // 常驻组、未分组工具、MCP 与宿主追加工具原则上保留，但先过逐工具开关：
             // 被禁工具既不进目录也不写入 heldSchemas（remove 防上一轮残留）。
             if (group == null || group == AgentToolGroups.BASIC) {
@@ -143,7 +166,8 @@ internal object AgentToolDirectory {
             // 组已打开 → 组内工具转正为原生函数直接下发：模型按真名直调，不再依赖易错的
             // tool_call 双层 JSON（漏写 tool 字段那类失败从根上没有了）。仍属按需加载：
             // 只有开过的组才转正，没开的组照旧 hold。
-            if (group in openedGroups) {
+            // 整组已开、或该工具被窄放行点名 → 都转正；两者取并集，窄放行不会连带放行同组其它工具。
+            if (group in openedGroups || name in openedToolNames) {
                 if (AgentToolAvailability.isToolEnabled(name, disabledTools)) kept.put(schema)
                 else heldSchemas.remove(name)
                 continue

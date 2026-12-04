@@ -2,11 +2,21 @@ package io.github.mangi.eta.agent.mcp
 
 import android.util.Base64
 import io.github.mangi.eta.agent.model.AgentModelClient
+import io.github.mangi.eta.agent.model.AgentToolGroups
+import io.github.mangi.eta.agent.model.McpToolProjection
 import io.github.mangi.eta.data.model.McpProtocolMode
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
 import io.github.mangi.eta.data.repository.McpServerRepository
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import io.github.mangi.eta.agent.tool.AgentToolGuard
 import io.github.mangi.eta.core.EtaTrace
 import org.json.JSONArray
@@ -26,12 +36,26 @@ internal class McpRunSnapshot(
     val omittedToolsByServer: Map<String, Int> = emptyMap(),
     /** 名称索引只用于识别超限目标与歧义；没有 schema、凭据或执行入口。 */
     val omittedToolNames: Map<String, String> = emptyMap(),
-) {
+) : McpToolProjection {
     private val byModelName = tools.associateBy(McpRunTool::modelName)
 
     fun resolve(modelName: String): McpRunTool? = byModelName[modelName]
 
     fun originalToolNames(): Map<String, String> = tools.associate { it.modelName to it.definition.name }
+
+    /**
+     * 下发 description 的唯一构造点。
+     *
+     * `tools_search` 的语料必须与这里同源：早前搜索侧直接拿裸 `description`，
+     * 模型按「服务器名 + 工具说明」搜时命中率与下发文本不一致，会出现
+     * 「目录里有、搜不到」或反之。
+     */
+    private fun descriptionOf(tool: McpRunTool): String = buildString {
+        append("MCP 服务器「").append(tool.server.name).append("」提供的工具")
+        tool.definition.description.trim().takeIf { it.isNotBlank() }?.let {
+            append("。 ").append(it)
+        }
+    }
 
     fun appendModelTools(destination: JSONArray, openedGroupIds: Set<String>? = null) {
         tools.forEach { tool ->
@@ -39,12 +63,7 @@ internal class McpRunSnapshot(
             // 非 null 时只下发「所属 server 组已打开」的工具，未打开的 server 整组不下发。
             // 裁剪只发生在 append 阶段：resolve/contains 仍走全量 tools 列表，执行不受影响。
             if (openedGroupIds != null && tool.groupId() !in openedGroupIds) return@forEach
-            val description = buildString {
-                append("MCP 服务器「").append(tool.server.name).append("」提供的工具")
-                tool.definition.description.trim().takeIf { it.isNotBlank() }?.let {
-                    append("。 ").append(it)
-                }
-            }
+            val description = descriptionOf(tool)
             destination.put(
                 JSONObject()
                     .put("type", "function")
@@ -66,9 +85,10 @@ internal class McpRunSnapshot(
      * 每个已连接 server 一个动态组：id=`mcp:<serverId>` → 该 server 的模型侧工具名集合。
      * 供 `AgentToolGroups` 的动态组判定与 `tools_use_group` 开组回执使用。
      */
-    fun serverGroups(): Map<String, Set<String>> =
+    private val serverGroupsInternal: Map<String, Set<String>> by lazy {
         tools.groupBy { it.groupId() }
             .mapValues { (_, members) -> members.mapTo(LinkedHashSet()) { it.modelName } }
+    }
 
     /** 每个动态组的一行摘要：server 展示名 + 前 6 个工具名（供组索引与开组回执）。 */
     fun serverGroupSummaries(): Map<String, String> = buildMap {
@@ -89,6 +109,34 @@ internal class McpRunSnapshot(
         }
     }
 
+    /**
+     * 本 run 可延迟的 MCP 组（一台 server 一个）。
+     *
+     * 用 [serverGroups] 派生而不是用 `tools` 里的 server 集合：两者同源，
+     * 但前者已经按 `mcp:<serverPart>` 归一，组 id 与开组状态、目录裁剪完全一致。
+     */
+    override fun deferredGroups(): List<AgentToolGroups.Group> {
+        val summaries = serverGroupSummaries()
+        return serverGroups().map { (id, names) ->
+            AgentToolGroups.Group(
+                id = id,
+                summary = summaries[id] ?: "MCP 服务器动态组（${names.size} 个工具）",
+                toolNames = names,
+            )
+        }
+    }
+
+    override fun serverGroups(): Map<String, Set<String>> = serverGroupsInternal
+
+    override fun appendTools(destination: JSONArray, openedGroupIds: Set<String>?) =
+        appendModelTools(destination, openedGroupIds)
+
+    override fun toolDescriptions(): Map<String, String> =
+        byModelName.mapValues { (_, tool) -> descriptionOf(tool) }
+
+    override fun openedGroupIdsFrom(toolNames: Collection<String>): Set<String> =
+        toolNames.mapNotNull { name -> byModelName[name]?.groupId() }.toSet()
+
     /** 截断上报的一行正文：任一 server 有被丢弃的工具时返回说明，否则 null。 */
     fun truncationNotice(): String? =
         omittedToolsByServer.entries.takeIf { it.isNotEmpty() }?.joinToString("；") { (serverId, count) ->
@@ -98,27 +146,134 @@ internal class McpRunSnapshot(
     companion object {
         val EMPTY = McpRunSnapshot(emptyList())
 
+        /**
+         * 载入本次 run 的 MCP 快照：三档分流 + 并发发现 + SWR。
+         *
+         * 三档（对应 `server.tools` 当缓存的三件套）：
+         * 1. 需刷新且 `tools` 为空 → 本 run **并发**发现，拿不到就本轮缺席（与改动前一致，不凭空造）；
+         * 2. 需刷新且 `tools` 非空 → 本 run **直接用过期缓存**，后台单飞去刷新（SWR）——
+         *    这条是「开工慢」的主因：早前每台 server 串行 discover，任一台慢就整条准备链卡住；
+         * 3. 不需刷新 → 直接用。
+         *
+         * 并发必须显式 `async(Dispatchers.IO)`：裸 `async {}` 继承调用方上下文，
+         * 在单线程调度器上等于伪并发，`tools/list` 的分页 IO 仍会一个接一个排队。
+         *
+         * 整体 `withTimeoutOrNull`：任何一台 server 卡住都不能拖死整个 run，
+         * 超时降级成「本轮没有新发现」，已有缓存照常使用。
+         */
         suspend fun load(): McpRunSnapshot {
-            val servers = mutableListOf<Pair<McpServerSetting, String?>>()
+            val configured = McpServerRepository.enabledServers()
+                .map { it to McpServerRepository.bearerToken(it.id) }
             val now = System.currentTimeMillis()
-            McpServerRepository.enabledServers().forEach { configured ->
-                val bearerToken = McpServerRepository.bearerToken(configured.id)
-                val needsRefresh = configured.lastProtocolVersion == null ||
-                    configured.lastProtocolVersion == McpProtocolMode.LATEST &&
-                    (configured.toolsExpireAt == null || configured.toolsExpireAt <= now)
-                val server = if (needsRefresh) {
-                    runCatching {
-                        McpServerManager.discover(configured, bearerToken).also {
-                            McpServerRepository.update(it)
-                        }
-                    }.getOrNull()
-                        ?: return@forEach
-                } else {
-                    configured
-                }
-                servers += server to bearerToken
+            val discover = configured.filter { (server, _) ->
+                needsRefresh(server, now) && server.tools.isEmpty()
             }
-            return project(servers)
+            val background = configured.filter { (server, _) ->
+                needsRefresh(server, now) && server.tools.isNotEmpty()
+            }
+
+            // 超时必须能**提前返回**，所以刻意不用 coroutineScope/awaitAll。
+            //
+            // 结构化并发要求 coroutineScope 等所有子协程结束；而 discover 卡在阻塞 socket 读上，
+            // 经典 java.net IO 不响应 Thread.interrupt，取消打不断它。用 coroutineScope 包
+            // withTimeoutOrNull，超时只是「取消子协程」，实际仍要等到 callTimeout（120s），
+            // 15s 预算名不副实。
+            //
+            // 改为：任务派到独立 scope，主流程用 Channel 逐个收结果，超时就停止等待。
+            // 已完成的结果保留在 map 里（不因一台卡住而丢弃其它台的成功发现）；
+            // 未完成的任务在后台自然结束，结果无人消费，无害。
+            val refreshed: Map<String, McpServerSetting> = if (discover.isEmpty()) {
+                emptyMap()
+            } else {
+                val channel = Channel<Pair<String, McpServerSetting?>>(Channel.UNLIMITED)
+                discover.forEach { (server, token) ->
+                    refreshScope.launch {
+                        val discovered = discoverInterruptibly(server, token)
+                        // 无论本 run 是否还在等，都把结果落库。
+                        // 否则「首次发现超过 15s」的 server 会因为超时后无人消费 channel
+                        // 而永远落不了库，且它的 tools 为空 → 每次都要重新发现 →
+                        // 在 agent 路径上永不出现（只能靠设置页手动刷新救）。
+                        if (discovered != null) {
+                            runCatching { McpServerRepository.updateDiscovery(discovered) }
+                        }
+                        // send 在 channel 已被取消时会抛 CancellationException；
+                        // 那是正常竞态（本 run 已经不等了），吞掉即可。
+                        runCatching { channel.send(server.id to discovered) }
+                    }
+                }
+                buildMap {
+                    withTimeoutOrNull(LOAD_TIMEOUT_MS) {
+                        repeat(discover.size) {
+                            val (id, discovered) = channel.receive()
+                            if (discovered != null) put(id, discovered)
+                        }
+                    }
+                    // 超时后不再等待；已经收到的条目已经写进这个 map。
+                    channel.cancel()
+                }
+            }
+
+            // 回写不需要额外的「写调度器」：一致性由 Room 的 @Transaction
+            // （updateDiscoveryInTransaction）保证，它是真正的串行化点。
+            // 曾经用 Dispatchers.IO.limitedParallelism(1) 包一层，但那个东西只在
+            // 「同一时刻一个 worker 在执行」意义上串行，协程一挂起就释放许可，
+            // 给不出互斥；反而把网络 I/O 关进唯一许可，让 load() 的回写被 SWR 阻塞。
+            refreshed.values.forEach { server ->
+                runCatching { McpServerRepository.updateDiscovery(server) }
+            }
+            background.forEach { (server, _) -> scheduleRefresh(server.id) }
+
+            val merged = configured.map { (server, token) -> (refreshed[server.id] ?: server) to token }
+            // 刻意不加 sortedBy：project() 的分配额度与省略名单对顺序敏感，
+            // 排序会改变「哪台服务器拿到保底份额」并让既有投影测试的断言失效。
+            return project(merged)
+        }
+
+        /**
+         * 单台 server 的发现调用：异常归一为 null，取消原样抛出。
+         *
+         * **它不负责让超时提前返回**——那由调用方「不等子协程、只等到期」的结构保证。
+         * 这里曾声称 `runInterruptible` 的中断能让 OkHttp 阻塞读立刻退出，这是错的：
+         * `mcpClient` 走经典 `java.net.Socket`（非 `InterruptibleChannel`），
+         * 阻塞读不响应 `Thread.interrupt`，真正关掉 socket 的是 `callTimeout`。
+         *
+         * 保留 `runInterruptible` 只为两点：让取消时线程中断标志被正确清理，
+         * 以及把 `CancellationException` 与普通失败分开（前者必须上抛，
+         * 否则 `runCatching` 会把取消信号当成「发现失败」静默转成 null）。
+         */
+        private suspend fun discoverInterruptibly(
+            server: McpServerSetting,
+            token: String?,
+        ): McpServerSetting? = runInterruptible(Dispatchers.IO) {
+            try {
+                McpServerManager.discover(server, token)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                // 单台失败不影响其它台：返回 null，由调用方过滤掉。
+                null
+            }
+        }
+
+        /** 是否需要刷新工具列表：未发现过，或 LATEST 协议的缓存已过期。 */
+        private fun needsRefresh(server: McpServerSetting, now: Long): Boolean =
+            server.lastProtocolVersion == null ||
+                server.lastProtocolVersion == McpProtocolMode.LATEST &&
+                (server.toolsExpireAt == null || server.toolsExpireAt <= now)
+
+        /** 后台单飞刷新：同一 server 同时只允许一个刷新任务，避免 SWR 叠加成多跑。 */
+        private fun scheduleRefresh(serverId: String) {
+            if (!refreshing.add(serverId)) return
+            refreshScope.launch {
+                try {
+                    // 不把网络塞进任何「写锁」：refresh 内部先 discover（阻塞网络）、
+                    // 再 updateDiscovery（Room 事务）。分块一致性由那个 @Transaction 保证，
+                    // 把整段包进单许可调度器只会让 load() 的回写被一次网络刷新阻塞。
+                    runCatching { McpServerManager.refresh(serverId) }
+                } finally {
+                    refreshing.remove(serverId)
+                }
+            }
         }
 
         /** 只从已选目录做投影：与发现/联网分开，便于锁定注册上限及执行边界。 */
@@ -217,6 +372,15 @@ internal class McpRunSnapshot(
 
         private const val MAX_RUN_TOOLS = 64
 
+        /** 并发发现的总预算：超时后本轮降级为「没有新发现」，已有缓存照常可用。 */
+        private const val LOAD_TIMEOUT_MS = 15_000L
+
+        /** SWR 后台刷新作用域：SupervisorJob 保证一台失败不牵连其它。 */
+        private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /** 正在后台刷新的 server id（单飞标记）。 */
+        private val refreshing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
         /** MCP 动态组 id 前缀：`mcp:<serverId>`。与 `AgentToolGroups.MCP_GROUP_PREFIX` 保持一致。 */
         const val MCP_GROUP_PREFIX = "mcp:"
 
@@ -249,6 +413,19 @@ internal class McpToolExecutor(
             }
             adaptResult(tool, client.callTool(tool.definition, arguments))
         }.getOrElse { throwable ->
+            // 先判「暂时忙」：这是可重试的瞬时状态，必须与「工具真的坏了」分开报。
+            // 归到 MCP_CALL_FAILED 时模型会判定该服务器不可用而改用别的服务器的相近工具，
+            // 用户看到的就是「引用 A 检索 B」。
+            (throwable as? McpBusyException)?.let { busy ->
+                EtaTrace.log(
+                    "perf.mcp.call.busy",
+                    "server=${tool.server.id} tool=${tool.definition.name}",
+                )
+                return failure(
+                    code = "MCP_BUSY",
+                    message = "MCP 客户端忙：${busy.message}；稍后重试同一调用即可，不要改用其它服务器的相近工具。",
+                )
+            }
             // 不能吞异常：底层 McpHttpStatusException/McpJsonRpcException 已带净化后的
             // 状态码与原因，透传才能让模型与用户下一步有法可依（此前只报「调用失败」）。
             val reason = throwable.message?.takeIf { it.isNotBlank() } ?: throwable.javaClass.simpleName

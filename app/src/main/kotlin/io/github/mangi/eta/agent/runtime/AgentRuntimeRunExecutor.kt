@@ -229,7 +229,28 @@ internal class AgentRuntimeRunExecutor(
                     McpRunSnapshot.EMPTY
                 }
             }
-            val mcpTools = JSONArray().also(mcpSnapshot::appendModelTools)
+            // MCP 按需暴露：未设置时**必须**跟随档位裁决，显式设置优先。
+            // 这里不能写成 `?: true`：档位为 off（全量声明）时按 true 处理会把 MCP schema 从
+            // additionalTools 里清空，而 OFF 档又没有开组入口（groupSession 为 null），
+            // MCP 工具就彻底消失——既没下发、也无法开组找回。
+            // 只有主 run（CHAT）走按需加载，子代理/复盘/压缩与其它入口保持一致的全量语义。
+            val mcpExposureDeferred = (request.operation == AgentRuntimeWire.OP_CHAT) &&
+                io.github.mangi.eta.agent.model.AgentToolGroupLoadingPolicy.enabled(
+                    request.config.providerType,
+                ) &&
+                (io.github.mangi.eta.config.Prefs.mcpToolExposureDeferred() ?: true)
+            // 这里始终产出**全量** MCP schema，不做延迟裁剪。
+            //
+            // 原因：这份 mcpTools 有两个消费者，语义不同。
+            // 1) 主 run 的 additionalTools —— 延迟暴露由 AgentModelClient 侧的
+            //    mcpProjection/mcpDeferred 决定，那里的目录裁剪才是「按需加载」的落点；
+            // 2) 子代理的 profile.filterTools(mcpTools) —— 子代理 toolGroupLoading=false、
+            //    没有任何开组入口，若这里给空数组，MCP 工具在子代理里会永久消失。
+            // 在主 run 侧提前清空，等于用一个「给子代理用」的全量源去承担「主 run 裁剪」的职责，
+            // 两个消费者互相污染。裁剪只在目录层做，源保持全量。
+            val mcpTools = JSONArray().also { destination ->
+                mcpSnapshot.appendModelTools(destination, null)
+            }
             timing.stage("mcp_snapshot", mark)
             mark = stageMark()
             // 工具调用审查「智能」档的 LLM 裁决器：优先用 toolReviewDecisionModelId 指定的决策模型，
@@ -532,6 +553,7 @@ internal class AgentRuntimeRunExecutor(
                 mcpGroupSummaries = mcpSnapshot.serverGroupSummaries(),
                 mcpOriginalToolNames = mcpSnapshot.originalToolNames(),
                 mcpOmittedToolNames = mcpSnapshot.omittedToolNames,
+                mcpProjection = if (mcpExposureDeferred) mcpSnapshot else null,
                 onContextSnapshot = { snapshot ->
                     // 压缩会把历史里的记忆写入摘要掉，下一轮需要重新注入最新记忆。
                     ConversationMemoryPins.forget(conversationId)

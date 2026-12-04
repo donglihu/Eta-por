@@ -133,6 +133,53 @@ Eta 直接作为 MCP 客户端连接远程 Streamable HTTP 服务器，不把协
 
 MCP 地址由用户直接配置，HTTP、HTTPS、局域网与本机地址使用同一条连接链路，并沿用共享 OkHttp 客户端的默认重定向和超时行为；HTTP 会明文传输 Token、工具参数和结果。Bearer Token 通过 Android Keystore 加密后保存在本机。MCP 原始参数与结果只在当前回合使用，持久 transcript、运行 checkpoint 和归档只保留脱敏记录；文本、结构化结果、图片、分页次数和单次 run 工具数仍有独立预算，不支持或超出预算的结果会携带明确标记。取消 run 会立即封闭新调用并关闭在途 HTTP 请求，legacy session 的释放只做异步 best-effort，不阻塞取消线程。
 
+### 按需加载与渐进暴露
+
+工具目录支持三档加载：`off`（全量声明，回滚开关）、`group`（按组延迟加载，默认）、`search`（按工具搜索）。`group` 与 `search` 的差别只在 `tools_search` 命中后的放行粒度：默认整组解锁，开启 `agent_tool_search_narrow_to_hits` 后才只放行命中的工具名。未设置档位时按 `providerType` 灰度，`custom` 这类自建中转保持全量。
+
+窄放行是**全链路**语义，不是目录层的装饰：目录裁剪（`holdDeferredGroups` / `appendOpenedMcpTools`）、`tool_call` 转发判定（`resolve`）、MCP 白名单放行（`isOpenedMcpTool`）三处都按「该工具是否被点名」裁决，未点名的同组工具回 `TOOL_NOT_OPENED`。目录侧用 `fullyOpenedGroups()`（剔除窄放行组）而不是 `openedGroups()`：后者按组统计，会把只点名的组当成整组放行。
+
+MCP 工具纳入同一套按需加载：`agent_mcp_exposure_deferred` 未设置时跟随档位裁决，设 `false` 回滚成每轮全量下发。延迟暴露时 run 起点不下发任何 MCP schema，开组后由目录侧转正回灌；远端工具名从 `McpToolProjection.serverGroups()` 补全，否则白名单模式会把所有 MCP 调用挡成 `TOOL_POLICY`。
+
+### MCP 热缓存与并发发现
+
+`McpRunSnapshot.load()` 按三档分流：需刷新且工具集为空 → 本 run 并发发现；需刷新且工具集非空 → 用过期缓存并在后台单飞刷新（SWR）；不需刷新 → 直接用。后台刷新按 server 单飞，不会与 SWR 叠加成多跑。
+
+并发发现**刻意不用 `coroutineScope`/`awaitAll`**：结构化并发要求等所有子协程结束，而 `discover` 卡在阻塞 socket 读上，经典 `java.net` IO 不响应 `Thread.interrupt`，取消打不断它——用 `withTimeoutOrNull` 包 `coroutineScope`，超时只是「取消子协程」，实际仍要等到 `callTimeout`（120s），15s 预算名不副实。现在的结构是：发现任务派到独立 scope，主流程用 `Channel` 逐条收结果，超时就停止等待。**已完成的结果保留并落库**（不因一台卡住而丢弃其它台的成功发现），未完成的任务在后台自然结束并自行落库。
+
+discovery 回写不做额外「写串行化」：一致性由 Room 的 `@Transaction`（`updateDiscoveryInTransaction`）保证，那才是真正的串行化点。曾经用 `Dispatchers.IO.limitedParallelism(1)` 包一层，但那个东西只在「同一时刻一个 worker 在执行」意义上串行，协程一挂起就释放许可，给不出互斥；反而把网络 I/O 关进唯一许可，让回写被 SWR 阻塞。
+
+discovery 回写走定向 UPDATE（`updateDiscoveryColumn`），只写标量列，工具集未变化时不重建分块：既避免与 UI 的逐工具勾选抢写同一行，也不会抹掉刚拿到的协议版本与 TTL。整段「读现状 → 比较 → 重建 tools 分块 → 写标量列」包在 `updateDiscoveryInTransaction` 的单一事务里——拆开做会在「分块已重建、列头未更新」的窗口里让并发读者撞上 `length mismatch`，且失败后该行无法自愈。
+
+「工具集未变化」按**顺序无关的指纹**比较 `(name, inputSchemaJson, description, readOnlyHint)`：服务端每次返回的工具顺序、schema 键序都可能不同，字面比较会把「没变」判成「变了」，每次发现都重写一遍分块（实测可达 733 块）。`description` 必须在内，否则服务端只修正描述时旧文本会永久滞留；`readOnlyHint` 必须在内，它决定风险工具确认框是否跳过，属安全语义而非展示字段。
+
+`enabledToolNames` 不再与本次可用名单取交集——服务器临时少返回一个工具时，交集会把用户勾选永久抹掉。
+
+同一 client 的并发撞车抛 `McpBusyException`，上层映射成 `MCP_BUSY` 并提示稍后重试同一调用，不再归为 `MCP_CALL_FAILED`（模型会误判成永久故障而改用别的服务器工具）。MCP 走专用 `mcpClient`：`callTimeout` 是整体 deadline，到点由 OkHttp 主动 cancel，阻塞中的 `execute` 也会被打断，`activeCall` 因此一定会释放。
+
+### 跨 run 开组恢复
+
+`agent_tool_restore_from_history` 默认关。开启后从压缩摘要的标记恢复已打开的组。
+
+**标记只从 `role=assistant` 且带 `contextSummary` 标记的压缩摘要消息里读**，绝不扫全量历史正文。这条限制是安全边界而不是优化：`read_file` 读到的文件、`fetch_url` 抓的网页、MCP 工具返回、用户消息都属于不可信输入，只要其中出现一行 `[Eta opened tool groups v1] ["terminal"]`，扫全量正文就会把它当成「上轮已开组」而自动整组解锁，还能把窄放行升格为整组。合法的标记只由 `AgentContextCompactor` 写进它生成的那条摘要消息，来源可判定。
+
+标记写端为对象数组 `[{"group":"mcp:abc","tools":["mcp_abc_ping_1a2b3c4d"]}]`，组名与工具全名双写；读端兼容旧的字符串数组 `["mcp:abc"]`。结束位置用方括号深度计数（跳过 JSON 字符串内部的括号）找，`indexOf(']')` 会命中嵌套的 `tools` 数组而截出半截 JSON。恢复时**双写**组名与工具名，否则目录侧的逐工具判定会看到「组已开但子集为空」的半开状态。
+
+### 语音与角色扮演入口
+
+语音（`EtaAssistantOverlayService`）与角色扮演会话构造 `RunRequest` 时未显式传 `operation`，取默认值 `OP_CHAT`，因此与主对话走同一条按需加载链路：`toolGroupLoading` 与 MCP 延迟暴露都生效。这是有意保留的——这两个入口确实使用完整工具能力，没有理由豁免按需加载。副作用是它们的 MCP 工具需要开组才能用，与主对话一致。若将来需要豁免，应在入口显式传独立 operation 而不是在共享路径上加特例。
+
+### 四个回滚开关的手动改法
+
+以下开关没有设置页 UI 入口，属于应急回滚手段，需直接改 App 私有配置 `eta_agent_preferences`：
+
+| 键 | 默认 | 作用 |
+|---|---|---|
+| `agent_tool_group_loading` | 未设（按 provider 灰度） | 写 `off` = 全量声明，目录回到改动前 |
+| `agent_tool_search_narrow_to_hits` | `false` | `true` = 搜索命中只放行命中的工具（仅 `group`/`search` 档生效） |
+| `agent_mcp_exposure_deferred` | 未设（跟随档位） | `false` = MCP schema 每轮全量下发 |
+| `agent_tool_restore_from_history` | `false` | `true` = 从压缩摘要恢复开组状态 |
+
 ## 长期记忆
 
 默认助手的现实长期记忆保存在 App 私有目录的 `MEMORY.md` 中。文件使用 UTF-8，安全上限为 1 MiB；仓库在进程内锁中应用变更，并通过 `AtomicFile` 覆盖完整文件。模型写入携带当前内容的 SHA-256 revision，revision 不一致时返回 `MEMORY_CONFLICT`，不会覆盖并发更新。角色剧情使用独立文件，并复用容量、原子写入和冲突检查规则。

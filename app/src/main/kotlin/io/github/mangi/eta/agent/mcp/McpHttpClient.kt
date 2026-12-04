@@ -368,10 +368,13 @@ internal class McpHttpClient(
         expectsBody: Boolean,
         expectedId: Long?,
     ): WireResponse {
-        val call = AgentHttpClient.client.newCall(request)
+        // mcpClient 带 callTimeout：到点由 OkHttp 主动 cancel，阻塞中的 execute 也会被打断，
+        // activeCall 因此一定能在 finally 里释放，不会把后续请求永久堵死。
+        val call = AgentHttpClient.mcpClient.newCall(request)
         synchronized(lifecycleLock) {
             check(!closed) { "MCP 客户端已关闭" }
-            check(activeCall == null) { "MCP 客户端正在执行其他请求" }
+            // 用专用异常而不是 IllegalStateException：上层才能把「暂时忙」与「真的坏了」分开报。
+            if (activeCall != null) throw McpBusyException("MCP 客户端正在执行其他请求")
             activeCall = call
         }
         try {
@@ -533,6 +536,16 @@ internal class McpHttpClient(
         val MODERN_JSON_RPC_ERRORS = setOf(-32601, -32020, -32021, -32022)
     }
 }
+
+/**
+ * 同一 client 已有在途请求。
+ *
+ * 与 [McpHttpStatusException] 的区别：这不是「工具坏了」，而是**暂时忙**。
+ * 上层据此映射成 `MCP_BUSY` 并提示模型稍后重试同一调用，
+ * 不再统一归为 `MCP_CALL_FAILED`（模型会误判成永久故障而改用别的服务器工具，
+ * 用户看到的就是「引用 A 检索 B」）。
+ */
+internal class McpBusyException(message: String) : IOException(message)
 
 internal class McpHttpStatusException(
     val code: Int,
