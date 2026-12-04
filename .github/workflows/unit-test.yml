@@ -3,6 +3,19 @@ name: Unit Test
 # 只跑单元测试：比 PR Check 少掉 lint 与 assembleDebug，验证改动最快的一条路。
 # 本地不再跑 Gradle（手机发热），编译与单测统一交给这里。
 on:
+  # 推到 branch 即自动跑：GitHub 只给「默认分支上的 workflow」提供 dispatch 入口，
+  # 这个文件只存在于 branch，靠 dispatch 会一直 404（2026-12-04 实测）。
+  push:
+    branches:
+      - branch
+    paths:
+      - "app/src/**"
+      - "app/build.gradle.kts"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - ".github/workflows/unit-test.yml"
+      - ".github/actions/**"
   workflow_dispatch:
     inputs:
       ref:
