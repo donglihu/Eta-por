@@ -1,24 +1,35 @@
-name: Eta Build
+name: Eta Pipeline
 
-# branch 分支：只出未签名 Release APK（无 Secrets 依赖，不构建 Debug）
-# main / v* 标签仍走签名发版链路（原文件保留在 main）。
+# 一条流水线：单元测试 → 出未签名 Release APK。
+#
+# 为什么是这一个文件：
+#   ① GitHub 只给「默认分支上已注册的 workflow」提供 workflow_dispatch 入口，
+#      新建的独立单测 workflow 只存在于 branch，dispatch 必然 404（2026-12-04 实测）；
+#      本文件在默认分支上已注册，直接当流水线入口。
+#   ② 单测与出包放在同一个 workflow 里用 needs 串联：单测失败就不出包；
+#      concurrency 让同一分支同时只跑一条，不会两套 Gradle 并发抢缓存。
 on:
-  # 不再随 push 自动出包：每次推 branch 都出一次 Release 既费额度也没人装。
-  # 出包统一由 tools/eta-release.sh 触发（fork 的默认分支上已有本 workflow，dispatch 可用）。
   workflow_dispatch:
+    inputs:
+      skip_build:
+        description: "只跑单元测试，不出包"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# 同一分支只允许一条流水线在跑：新的一次会取消旧的那条。
 concurrency:
-  group: android-build-${{ github.ref }}
+  group: eta-pipeline-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-release:
-    name: 构建未签名 Release APK
+  unit-test:
+    name: 单元测试
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: 检出代码
@@ -29,9 +40,59 @@ jobs:
       - name: 配置构建环境
         uses: ./.github/actions/setup-build
 
-      # 不传 ETA_RELEASE_* 环境变量：build.gradle.kts 的 hasReleaseSigning 为 false，
-      # release buildType 的 signingConfig 为 null，产出未签名 APK。
-      # 只跑 assembleRelease，不跑 assembleDebug。
+      # --continue：某个测试类失败也把其余跑完，一次拿到完整失败清单，省一轮往返。
+      - name: 编译并运行单元测试
+        run: >-
+          ./gradlew --no-daemon --no-configuration-cache --continue
+          "-Peta.buildMetadata=${GITHUB_SHA::7}"
+          :app:testDebugUnitTest
+
+      # 报告无论成败都上传：失败时它就是唯一的诊断依据。
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: unit-test-reports-${{ github.sha }}
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 测试摘要
+        if: always()
+        run: |
+          {
+            echo "### 单元测试"
+            echo ""
+            echo "- 提交：\`${GITHUB_SHA::7}\`"
+            echo "- 分支：\`${GITHUB_REF_NAME}\`"
+            if [[ -d app/build/test-results/testDebugUnitTest ]]; then
+              total=$(grep -ho 'tests="[0-9]*"' app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -o '[0-9]*' | paste -sd+ | bc 2>/dev/null || echo 0)
+              failed=$(grep -ho 'failures="[0-9]*"' app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -o '[0-9]*' | paste -sd+ | bc 2>/dev/null || echo 0)
+              errors=$(grep -ho 'errors="[0-9]*"' app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -o '[0-9]*' | paste -sd+ | bc 2>/dev/null || echo 0)
+              echo "- 用例：${total:-0} 个，失败 ${failed:-0}，错误 ${errors:-0}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-release:
+    name: 出未签名 Release
+    # 单测必须通过才出包；手动选「只跑单测」时跳过。
+    needs: unit-test
+    if: ${{ !inputs.skip_build }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: 配置构建环境
+        uses: ./.github/actions/setup-build
+
+      # 不传 ETA_RELEASE_*：build.gradle.kts 的 hasReleaseSigning 为 false，产出未签名 APK。
       - name: 构建 Release APK
         run: |
           metadata_arg=()
@@ -46,13 +107,10 @@ jobs:
         run: |
           shopt -s nullglob
           release_apks=(app/build/outputs/apk/release/Eta-v*.apk)
-
           if [[ ${#release_apks[@]} -ne 1 ]]; then
             echo "::error::Release APK 数量异常（${#release_apks[@]}）。"
             exit 1
           fi
-
-          # 未签名包不做 apksigner verify（无签名必然失败），只记录大小与 sha256
           rel="${release_apks[0]}"
           echo "release_path=$rel" >> "$GITHUB_OUTPUT"
           echo "release_name=$(basename "$rel")" >> "$GITHUB_OUTPUT"
@@ -71,7 +129,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: branch-build-reports-${{ github.sha }}
+          name: pipeline-reports-${{ github.sha }}
           path: |
             app/build/reports/
             app/build/test-results/
@@ -82,11 +140,11 @@ jobs:
         if: always()
         run: |
           {
-            echo "### Eta Branch Build（仅未签名 Release）"
+            echo "### 出包结果"
             echo ""
             echo "- 分支：\`${GITHUB_REF_NAME}\`"
             echo "- 提交：\`${GITHUB_SHA::7}\`"
-            echo "- Release APK：\`${{ steps.apk.outputs.release_name }}\`"
+            echo "- APK：\`${{ steps.apk.outputs.release_name }}\`"
             echo "- 大小：${{ steps.apk.outputs.release_size }} 字节"
             echo "- SHA256：\`${{ steps.apk.outputs.release_sha256 }}\`"
             echo ""
