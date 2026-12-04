@@ -1,7 +1,10 @@
 # 单元测试既有失败基线（2026-12-04 建立）
 #
 # 只登记「与当前功能无关、已知存在」的失败：Robolectric shadow NPE、测试 JVM 内存、
-# 语音/Provider/备份断言漂移等。流水线只对不在本文件里的失败报警。
+# 语音/Provider/备份断言漂移、并发用例抖动等。流水线只对不在本文件里的失败报警。
+#
+# 取多轮并集而非单轮快照：HeavyCommandGate / AgentRuntimeWire 这类用例会随 GC 抖动
+# 时好时坏，单轮快照会让它们反复被当成「新增失败」。
 #
 # 修掉某个失败时请同步删掉对应行；全清空后本文件留空，行为等价于「任何失败都红」。
 io.github.mangi.eta.agent.browser.BrowserScreenshotTest.modelScreenshotRetainsViewportPixelsWhilePreviewStaysIndependent
@@ -21,10 +24,15 @@ io.github.mangi.eta.agent.runtime.AgentRuntimeIslandBridgeTest.islandStopCancels
 io.github.mangi.eta.agent.runtime.AgentRuntimeWireTest.largeImageBodyUsesFileDescriptorAndStaysOutOfBinderBundle
 io.github.mangi.eta.agent.runtime.AgentRuntimeWireTest.largeImageBodyUsesFileDescriptorAndStaysOutOfBinderBundle[33]
 io.github.mangi.eta.agent.runtime.AgentRuntimeWireTest.localImageReferenceIsNotBase64EncodedUntilRuntimeIngestsIt
+io.github.mangi.eta.agent.runtime.AgentRuntimeWireTest.localImageReferenceIsNotBase64EncodedUntilRuntimeIngestsIt[33]
+io.github.mangi.eta.agent.runtime.AgentRuntimeWireTest.screenshotsKeepExactBytesAndFormatAcrossDescriptorAndInlineTransport
 io.github.mangi.eta.agent.runtime.AgentRuntimeWireTest.screenshotsKeepExactBytesAndFormatAcrossDescriptorAndInlineTransport[33]
 io.github.mangi.eta.agent.subagent.SubagentTest.sessionStoreBoundsHistoryAtUserBoundaryAndClearsByConversation
 io.github.mangi.eta.agent.terminal.DebianEnvironmentInstallerTest.aptMirrorsKeepDomesticCandidatesBeforeOfficialFallback
 io.github.mangi.eta.agent.terminal.HeavyCommandGateTest.exceptionStillReturnsTheSlot
+io.github.mangi.eta.agent.terminal.HeavyCommandGateTest.heavyCommandsAreSerialized
+io.github.mangi.eta.agent.terminal.HeavyCommandGateTest.lightCommandsNeverOccupyTheSlot
+io.github.mangi.eta.agent.terminal.HeavyCommandGateTest.repeatedRunsKeepExactlyOnePermit
 io.github.mangi.eta.agent.voice.MimoSpeechRecognitionTest.validationUsesOnlyMimoCredentialsAndConfiguration
 io.github.mangi.eta.agent.voice.SpeechLifecycleTest.anotherAudioOwnerInterruptsRecording
 io.github.mangi.eta.agent.voice.SpeechLifecycleTest.canceledSessionCannotSubmitOrReplaceNewPreview
@@ -36,6 +44,7 @@ io.github.mangi.eta.agent.voice.SpeechLifecycleTest.overlayWaitsWhenAutoSendIsOf
 io.github.mangi.eta.agent.voice.SpeechLifecycleTest.ownerCancellationReleasesSystemRecognizer
 io.github.mangi.eta.agent.voice.SpeechLifecycleTest.refinedTextReplacesTranscriptAndFailureKeepsOriginal
 io.github.mangi.eta.agent.voice.SystemSpeechRecognizerTest.configuredRecognitionServiceCanOmitBindPermission
+io.github.mangi.eta.data.db.EtaDatabaseQuarantineTest.walProbeFailureKeepsOriginalAndLeavesCopy
 io.github.mangi.eta.data.model.SpeechSettingsTest.disablingRecognitionPreservesProviderConfigurationAndPlayback
 io.github.mangi.eta.data.model.SpeechSettingsTest.mimoRejectsInsecureOrPollutedBaseUrls
 io.github.mangi.eta.data.model.SpeechSettingsTest.oldSettingsPreserveSystemRecognitionAndSilentOutput

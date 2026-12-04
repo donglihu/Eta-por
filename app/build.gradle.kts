@@ -150,6 +150,10 @@ android {
         unitTests.isReturnDefaultValues = true
         // Robolectric 在高版本 JDK 下需要访问内部 API，参数只作用于测试 JVM。
         unitTests.all {
+            // 测试 JVM 默认堆只有 512MiB：AgentRuntimeImageTransfer 会按堆占用判「内存紧张」
+            // 直接中止，HeavyCommandGate 也会因为 GC 抖动出现槽位竞争误判。
+            // 这两类失败与代码逻辑无关，纯属堆太小，这里给足 2GiB。
+            it.maxHeapSize = "2g"
             it.jvmArgs(
                 "--add-opens=java.base/java.lang=ALL-UNNAMED",
                 "--add-opens=java.base/java.util=ALL-UNNAMED",
