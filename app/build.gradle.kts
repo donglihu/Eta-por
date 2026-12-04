@@ -143,6 +143,11 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // 纯 JVM 单测里 android.os.* 的静态方法默认抛 "not mocked"：
+        // AgentLoop / AgentModelClient 会调 SystemClock.elapsedRealtime 做计时，
+        // 不开这个开关时它们连带 19 个用例全红，且报错与被测逻辑毫无关系。
+        // 开启后这些方法返回类型默认值（0/false/null），计时相关断言仍由各用例自己钉。
+        unitTests.isReturnDefaultValues = true
         // Robolectric 在高版本 JDK 下需要访问内部 API，参数只作用于测试 JVM。
         unitTests.all {
             it.jvmArgs(
