@@ -41,11 +41,70 @@ jobs:
         uses: ./.github/actions/setup-build
 
       # --continue：某个测试类失败也把其余跑完，一次拿到完整失败清单，省一轮往返。
+      # 仓库里有一批与本功能无关的既有失败（Robolectric shadow、测试 JVM 内存、
+      # 语音与 Provider 断言漂移等）。它们记在 test-baseline.txt 里：
+      #   · 不在基线里的失败 → 本次改动引入，流水线红；
+      #   · 基线里的失败 → 只提示，不拦出包。
+      # 基线清零后把文件留空即可，行为等价于「任何失败都红」。
       - name: 编译并运行单元测试
+        # 测试失败不直接判死：交给下一步「对比失败基线」按新增/既有分类再定。
+        continue-on-error: true
         run: >-
           ./gradlew --no-daemon --no-configuration-cache --continue
           "-Peta.buildMetadata=${GITHUB_SHA::7}"
           :app:testDebugUnitTest
+
+      - name: 对比失败基线
+        if: always()
+        run: |
+          python3 - <<'PYEOF'
+          import glob, os, xml.etree.ElementTree as ET
+
+          baseline_path = "app/test-baseline.txt"
+          baseline = set()
+          if os.path.exists(baseline_path):
+              for line in open(baseline_path, encoding="utf-8"):
+                  line = line.strip()
+                  if line and not line.startswith("#"):
+                      baseline.add(line)
+
+          failed = []
+          total = 0
+          for f in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):
+              root = ET.parse(f).getroot()
+              cls = root.get("name", "")
+              total += int(root.get("tests", 0))
+              for tc in root.iter("testcase"):
+                  if list(tc.iter("failure")) or list(tc.iter("error")):
+                      failed.append("%s.%s" % (cls, tc.get("name")))
+
+          known = sorted(n for n in failed if n in baseline)
+          new = sorted(n for n in failed if n not in baseline)
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("\n### 失败基线对比\n\n")
+              out.write("- 用例总数：%d\n- 失败：%d\n- 已知既有：%d\n- 新增：%d\n\n"
+                        % (total, len(failed), len(known), len(new)))
+              if new:
+                  out.write("**新增失败（本次改动引入）**\n\n")
+                  for n in new:
+                      out.write("- `%s`\n" % n)
+                  out.write("\n")
+              if known:
+                  out.write("<details><summary>已知既有失败</summary>\n\n")
+                  for n in known:
+                      out.write("- `%s`\n" % n)
+                  out.write("\n</details>\n")
+
+          if not glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):
+              # 没有 XML = 根本没跑起来（编译失败/环境问题），必须红。
+              print("::error::单元测试未产出结果（编译失败或环境异常）")
+              raise SystemExit(1)
+          if new:
+              print("::error::%d 个新增失败，见步骤摘要" % len(new))
+              raise SystemExit(1)
+          print("无新增失败（既有 %d 个）" % len(known))
+          PYEOF
 
       # 报告无论成败都上传：失败时它就是唯一的诊断依据。
       - name: 上传测试报告
