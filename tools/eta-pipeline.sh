@@ -8,12 +8,18 @@
 #   ① 单测与出包在同一个 workflow 里用 needs 串联，单测挂了不会白出一个包；
 #   ② 本地加互斥锁，杜绝两个终端同时跑把缓存和产物搅乱；
 #   ③ 手机不再跑 Gradle，全部计算在 GitHub 上完成。
+#   ④ 默认只用一个账号跑一遍：流水线跑完但结论失败时不再换账号重跑（换账号结果一样，
+#      只会把同样的单测+打包再烧一次）。只有调度层面异常才自动换账号。
 #
 # 用法：
 #   sh tools/eta-pipeline.sh run [说明]    全链路（有改动才提交；无改动直接验证当前提交）
 #   sh tools/eta-pipeline.sh test-only     只跑单测，不出包
 #   sh tools/eta-pipeline.sh status        两个 fork 最近流水线状态 + 本地包体
 #   sh tools/eta-pipeline.sh clean [run_id] 删除远端 run 与产物（默认最近一次）
+#
+# 环境变量：
+#   ETA_FORCE_FALLBACK=1   即使代码/测试失败也换第二个账号重跑（排查账号差异时才用）
+#   ETA_SKIP_BUILD=1       等价于 test-only，只跑单测不出包
 #
 # 产物：projects/ETA/build/*.apk、projects/ETA/build/构建文档/、projects/ETA/build/ci/<sha7>/
 
@@ -164,11 +170,29 @@ do_pipeline(){
   extra=""
   [ "$skip_build" = "1" ] && extra='"skip_build":true'
 
-  for pair in "$FORK_A:$TOK_A" "$FORK_B:$TOK_B"; do
+  # 默认只用主账号跑一遍。
+  #
+  # 以前是无条件 for 循环遍历两个 fork：主账号只要「未通过」就换第二个账号再完整跑一次
+  # 单测 + 打包。可「未通过」绝大多数是代码/测试本身的问题，换账号结果一模一样，
+  # 等于把同样的失败流程和 Action 时长白烧一遍。
+  #
+  # 现在只在「调度层面」失败时回退（fork 同步不上、dispatch 被拒、查不到运行/超时），
+  # 这些换账号才可能好；流水线自己跑完但结论是 failure 时直接报错退出。
+  # 需要强制换账号时显式设 ETA_FORCE_FALLBACK=1。
+  for pair in "$FORK_A:$TOK_A" ${ETA_FORCE_FALLBACK:+"$FORK_B:$TOK_B"}; do
     fk=${pair%%:*}; tk=${pair##*:}
-    if sync_fork "$fk" "$sha" "$tk" && dispatch "$fk" "$tk" "$WORKFLOW_FILE" "$extra" \
-       && wait_run "$fk" "$tk" "$WORKFLOW_NAME" 120 "$sha"; then
-      rid=$(cat /tmp/eta-run-id 2>/dev/null)
+    if ! sync_fork "$fk" "$sha" "$tk"; then
+      say "[pipeline] $fk 同步失败 → 换账号重试"
+      continue
+    fi
+    if ! dispatch "$fk" "$tk" "$WORKFLOW_FILE" "$extra"; then
+      say "[pipeline] $fk 触发失败 → 换账号重试"
+      continue
+    fi
+    wait_run "$fk" "$tk" "$WORKFLOW_NAME" 120 "$sha"
+    rc=$?
+    rid=$(cat /tmp/eta-run-id 2>/dev/null)
+    if [ "$rc" = "0" ]; then
       say "[pipeline] $fk 通过（run $rid）"
       save_all "$fk" "$tk" "$rid" "$sha" "$short"
       prune_apk
@@ -176,13 +200,19 @@ do_pipeline(){
       release_lock
       return 0
     fi
-    say "[pipeline] $fk 未通过 → 回退下一个账号"
+    if [ "$rc" = "2" ]; then
+      say "[pipeline] $fk 调度异常（查不到运行或超时）→ 换账号重试"
+      continue
+    fi
+    # rc=1：流水线跑完了，结论是 failure —— 代码或测试的问题，换账号没有意义。
+    say "[pipeline] $fk 流水线未通过（run ${rid:-?}）：代码/测试问题，不再换账号重跑"
+    [ -n "$rid" ] && save_all "$fk" "$tk" "$rid" "$sha" "$short"
+    release_lock
+    die "流水线未通过，报告见 $BUILD_DIR/ci/$short/"
   done
 
-  rid=$(cat /tmp/eta-run-id 2>/dev/null)
-  [ -n "$rid" ] && save_all "$FORK_B" "$TOK_B" "$rid" "$sha" "$short"
   release_lock
-  die "两个账号均未通过，报告见 $BUILD_DIR/ci/$short/"
+  die "两个账号均无法完成调度（同步或触发失败），未产生新的运行记录"
 }
 
 case "$1" in

@@ -100,10 +100,13 @@ except Exception:
     case "$st" in
       completed)
         echo "$rid" > /tmp/eta-run-id
+        # 0=通过，1=流水线结论失败（代码/测试问题，换账号没有意义）
         [ "$con" = "success" ] && return 0 || return 1 ;;
-      NONE|ERR|"") return 1 ;;
+      # 2=调度层面异常（查不到运行、API 报错），换账号可能有用
+      NONE|ERR|"") return 2 ;;
     esac
     i=$((i+1)); sleep 30
   done
-  return 1
+  # 轮询用尽仍未完成：同样属于调度层面，允许换账号
+  return 2
 }
