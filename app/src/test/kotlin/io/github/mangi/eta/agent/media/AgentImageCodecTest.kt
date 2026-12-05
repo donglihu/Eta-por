@@ -165,7 +165,10 @@ class AgentImageCodecTest {
     fun fileToolImageUsesJpegAndKeepsDimensions() {
         val context = RuntimeEnvironment.getApplication()
         val sourceFile = File(context.cacheDir, "tool-image-${System.nanoTime()}.jpg")
-        val bitmap = patternedBitmap(width = 3_200, height = 2_400)
+        // 尺寸取在 ModelImageBudget.DEFAULT_MAX_PIXELS（400 万）以内：这条用例验证的是
+        // 「文件工具图转 JPEG 且不改尺寸」，不是降采样策略。用 3200×2400（768 万）会触发
+        // 预算压缩，得到 2309×1732，与用例意图无关。
+        val bitmap = patternedBitmap(width = 2_000, height = 1_500)
         FileOutputStream(sourceFile).use { output ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 100, output)
         }
@@ -178,9 +181,33 @@ class AgentImageCodecTest {
             val height = image.height ?: error("缺少图片高度")
 
             assertEquals("image/jpeg", image.mimeType)
-            assertEquals(3_200, width)
-            assertEquals(2_400, height)
+            assertEquals(2_000, width)
+            assertEquals(1_500, height)
             assertTrue(image.bytes < sourceFile.length())
+        } finally {
+            sourceFile.delete()
+        }
+    }
+
+    @Test
+    fun fileToolImageBeyondPixelBudgetIsDownscaled() {
+        val context = RuntimeEnvironment.getApplication()
+        val sourceFile = File(context.cacheDir, "tool-image-large-${System.nanoTime()}.jpg")
+        val bitmap = patternedBitmap(width = 3_200, height = 2_400)
+        FileOutputStream(sourceFile).use { output ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 100, output)
+        }
+        bitmap.recycle()
+
+        try {
+            val image = AgentImageCodec.fromToolFile(sourceFile, "tool_read_image")
+                ?: error("无法压缩文件工具图片")
+            val width = image.width ?: error("缺少图片宽度")
+            val height = image.height ?: error("缺少图片高度")
+
+            // 超预算必须按面积缩到 400 万像素以内，而不是原样发送。
+            assertTrue("应被降采样：${width}x$height", width.toLong() * height < 4_000_000L)
+            assertTrue("宽高比应保持", kotlin.math.abs(width.toDouble() / height - 4.0 / 3.0) < 0.01)
         } finally {
             sourceFile.delete()
         }

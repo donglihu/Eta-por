@@ -26,9 +26,9 @@ internal const val WORKSPACE_BINARY_SNIFF_BYTES: Int = 8000
 
 internal class WorkspaceFileStore(
     context: Context,
-    private val backendFor: (File) -> FileToolBackend = ::workspaceBackend,
     /** 浏览根；生产恒为 root 工作区，测试注入临时目录以免依赖真机路径。 */
     rootPath: String = TerminalRuntime.ROOT_WORKSPACE_PATH,
+    private val backendFor: (File) -> FileToolBackend = ::workspaceBackend,
 ) {
     private val appContext = context.applicationContext
 
