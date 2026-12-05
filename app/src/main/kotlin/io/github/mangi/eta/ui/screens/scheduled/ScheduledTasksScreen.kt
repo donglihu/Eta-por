@@ -9,18 +9,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -34,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,32 +42,42 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskHealthChecker
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskHealthSnapshot
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskRunner
+import io.github.mangi.eta.agent.scheduler.ScheduledTaskScheduleCalculator
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.model.ScheduledTask
 import io.github.mangi.eta.data.model.ScheduledTaskPresets
 import io.github.mangi.eta.data.repository.ScheduledTaskRepository
-import io.github.mangi.eta.ui.components.EtaArrowPreference
-import io.github.mangi.eta.ui.components.EtaCard
-import io.github.mangi.eta.ui.components.EtaPreferenceDivider
-import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
+import io.github.mangi.eta.ui.components.MiuixTopBarActionButton
 import io.github.mangi.eta.ui.navigation.AppRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Add
+import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.PressFeedbackType
 
 /**
  * 定时任务列表页。
  *
- * 布局按上游一比一还原：圆形返回 + 圆形加号、折叠大标题「定时任务」、
- * 一行灰色计数副标题，然后是每个任务一张独立卡片（名称 / 排期与交付 / 状态三段 + 右侧开关）。
- * 后台可靠性自检仍然保留，但只在有缺项时出现，并且排在任务列表之后，
- * 避免健康提示把任务卡挤出首屏。
+ * 布局与上游 `mariusarva/Eta`（backup-20261205）一比一还原：
+ * 顶栏玻璃圆钮「+」、`SmallTitle` 分组标题、每个任务一张 `Card` 包 `BasicComponent`
+ * （标题 / 排期与交付摘要 / 底部 7dp 圆点 + 12sp 状态行 + 右侧开关），
+ * 卡片外边距 12dp 横向、5dp 纵向。
+ *
+ * 与上游的差异只有一处：上游用的是 Miuix 玻璃拟态组件（`MiuixTopBarActionButton`、
+ * `GlassBottomSheet`），本项目 Miuix 版本没有 glass 包，改用同位置的自绘圆钮与
+ * `OverlayBottomSheet`，尺寸、间距与层级保持一致。
  */
 @Composable
 internal fun ScheduledTasksScreen(
@@ -79,17 +85,16 @@ internal fun ScheduledTasksScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val tasks by remember(context) { ScheduledTaskRepository.observeTasks(context) }
         .collectAsState(initial = emptyList())
     val activeTaskIds by ScheduledTaskRunner.activeTaskIds.collectAsState()
-    val scheduledMoments by remember(context) {
-        ScheduledTaskRepository.observeLatestScheduledMoments(context)
-    }.collectAsState(initial = emptyMap())
     var health by remember(context) { mutableStateOf(ScheduledTaskHealthChecker.inspect(context)) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // 每次点「+」都先弹快速任务选择；已有任务时也一样，不再只在空列表里出现。
+    var showPresetPicker by remember { mutableStateOf(false) }
 
-    // 精确闹钟、电池白名单、通知权限都可能在系统设置里被改，回前台必须重查一次。
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -111,251 +116,320 @@ internal fun ScheduledTasksScreen(
             }.onFailure {
                 Toast.makeText(
                     context,
-                    context.getString(R.string.scheduled_toast_toggle_failed),
+                    resources.getString(R.string.scheduled_toast_toggle_failed),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
         }
     }
 
+    val onFixHealth: () -> Unit = { openPrimaryHealthFix(context, health) }
+    val title = stringResource(R.string.route_scheduled_tasks)
+    val createLabel = stringResource(R.string.route_scheduled_task_new)
+
     MiuixScaffoldPage(
-        title = stringResource(R.string.route_scheduled_tasks),
+        title = title,
         onBack = onBack,
-        navigationIcon = {
-            ScheduledCircleIconButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = stringResource(R.string.action_back),
-                onClick = onBack,
-            )
-        },
         actions = {
-            ScheduledCircleIconButton(
-                icon = Icons.Rounded.Add,
-                contentDescription = stringResource(R.string.route_scheduled_task_new),
-                onClick = { onNavigate(AppRoute.ScheduledTaskEditor()) },
+            MiuixTopBarActionButton(
+                icon = MiuixIcons.Add,
+                contentDescription = createLabel,
+                onClick = { showPresetPicker = true },
             )
         },
     ) {
+        if (!health.allHealthy) {
+            item(key = "health_banner") {
+                HealthBannerCard(health = health, onFix = onFixHealth)
+            }
+        }
         if (tasks.isEmpty()) {
-            item(key = "presets_title") { ScheduledSectionTitle(stringResource(R.string.scheduled_section_quick_start)) }
-            item(key = "presets") {
-                EtaPreferenceGroup {
-                    ScheduledTaskPresets.all.forEachIndexed { index, preset ->
-                        if (index > 0) EtaPreferenceDivider(hasLeading = true)
-                        EtaArrowPreference(
+            item(key = "empty_intro") {
+                SmallTitle(text = stringResource(R.string.scheduled_section_quick_start))
+            }
+            item(key = "empty_hint") {
+                Text(
+                    text = stringResource(R.string.scheduled_empty_hint),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+            }
+            item(key = "presets_card") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    ScheduledTaskPresets.all.forEach { preset ->
+                        ArrowPreference(
                             title = stringResource(preset.titleRes),
-                            summary = stringResource(preset.subtitleRes),
-                            summaryMaxLines = 2,
+                            summary = "${ScheduledTaskScheduleCalculator.describeSchedule(preset.schedule)} · ${
+                                stringResource(preset.subtitleRes)
+                            }",
                             onClick = { onNavigate(AppRoute.ScheduledTaskEditor(presetId = preset.id)) },
                         )
                     }
                 }
             }
-            item(key = "empty_hint") {
-                Text(
-                    text = stringResource(R.string.scheduled_empty_hint),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(
-                        start = ScheduledTaskVisuals.PageSidePadding + 8.dp,
-                        end = ScheduledTaskVisuals.PageSidePadding + 8.dp,
-                        bottom = 8.dp,
-                    ),
-                )
-            }
         } else {
-            item(key = "tasks_count") {
-                Text(
+            item(key = "tasks_header") {
+                val enabledCount = tasks.count { it.enabled }
+                SmallTitle(
                     text = stringResource(
                         R.string.scheduled_section_all_tasks,
-                        tasks.count { it.enabled },
+                        enabledCount,
                         tasks.size,
-                    ),
-                    fontSize = 15.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(
-                        start = ScheduledTaskVisuals.PageSidePadding,
-                        end = ScheduledTaskVisuals.PageSidePadding,
-                        bottom = 10.dp,
                     ),
                 )
             }
-            items(
-                count = tasks.size,
-                key = { index -> tasks[index].id },
-            ) { index ->
-                val task = tasks[index]
+            itemsIndexed(
+                items = tasks,
+                key = { _, item -> item.id },
+            ) { _, task ->
                 ScheduledTaskCard(
                     task = task,
                     isRunning = task.id in activeTaskIds,
-                    scheduledForAt = scheduledMoments[task.id],
                     nowMs = nowMs,
                     onClick = { onNavigate(AppRoute.ScheduledTaskDetail(task.id)) },
                     onToggle = { checked -> onToggleEnabled(task, checked) },
                 )
             }
         }
-        if (!health.allHealthy) {
-            item(key = "health_title") {
-                // LazyColumn 的 item 不会自动竖向排列，标题前的留白必须自己套一层 Column。
-                Column {
-                    Spacer(Modifier.height(ScheduledTaskVisuals.CardSpacing))
-                    ScheduledSectionTitle(stringResource(R.string.scheduled_health_section_title))
-                }
+    }
+
+    // 快速任务选择：新建任务前先让用户选模板，「空白任务」作为最后一项兜底。
+    val pickerTitle = stringResource(R.string.scheduled_new_picker_title)
+    OverlayBottomSheet(
+        show = showPresetPicker,
+        title = pickerTitle,
+        onDismissRequest = { showPresetPicker = false },
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            ScheduledTaskPresets.all.forEach { preset ->
+                ArrowPreference(
+                    title = stringResource(preset.titleRes),
+                    summary = "${ScheduledTaskScheduleCalculator.describeSchedule(preset.schedule)} · ${
+                        stringResource(preset.subtitleRes)
+                    }",
+                    onClick = {
+                        showPresetPicker = false
+                        onNavigate(AppRoute.ScheduledTaskEditor(presetId = preset.id))
+                    },
+                )
             }
-            item(key = "health") {
-                EtaPreferenceGroup {
-                    HealthRows(health, context)
-                }
-            }
+            ArrowPreference(
+                title = stringResource(R.string.scheduled_new_blank_title),
+                summary = stringResource(R.string.scheduled_new_blank_subtitle),
+                onClick = {
+                    showPresetPicker = false
+                    onNavigate(AppRoute.ScheduledTaskEditor())
+                },
+            )
+            Spacer(Modifier.size(8.dp))
         }
     }
 }
 
 /**
- * 单个任务卡：名称、排期与交付、状态三段纵向排列，右侧固定开关。
+ * 后台可靠性提示卡。
  *
- * 开关与整张卡是两个独立点击目标：点卡进详情，点开关只切启用状态，
- * 所以开关用 clearAndSetSemantics 之外的默认语义，不并进卡的 clickable。
+ * 上游是 `Card` + `Column`（标题 15sp 中等字重、说明 13sp/18sp 行高、底部整宽主色按钮），
+ * 这里逐项对齐。
+ */
+@Composable
+private fun HealthBannerCard(
+    health: ScheduledTaskHealthSnapshot,
+    onFix: () -> Unit,
+) {
+    val (title, summary, actionText) = healthGuidance(health)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(top = 8.dp, bottom = 12.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = summary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            TextButton(
+                text = actionText,
+                onClick = onFix,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+            )
+        }
+    }
+}
+
+/**
+ * 单个任务卡，与上游 `MiuixScheduledTaskCard` 完全同构。
+ *
+ * `BasicComponent` 自带标题 / 摘要两行与右侧 `endActions` 槽位；
+ * 状态行放在 `bottomAction` 里，靠 7dp 圆点 + 12sp 灰字还原上游第三行。
  */
 @Composable
 private fun ScheduledTaskCard(
     task: ScheduledTask,
     isRunning: Boolean,
-    scheduledForAt: Long?,
     nowMs: Long,
     onClick: () -> Unit,
     onToggle: (Boolean) -> Unit,
 ) {
-    val scheduleLine = ScheduledTaskUiFormatting.scheduleMomentLine(task, nowMs, scheduledForAt)
-    val statusLine = ScheduledTaskUiFormatting.statusMomentLine(task, isRunning, nowMs)
+    val scheduleLine = buildScheduleMetaLine(task, nowMs)
+    val statusLine = buildStatusMetaLine(task, isRunning, nowMs)
     val dotColor = ScheduledTaskUiFormatting.statusDotColor(
         status = task.lastStatus,
         runningNow = isRunning,
         autoDisabled = !task.autoDisabledReason.isNullOrBlank(),
     )
 
-    EtaCard(
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                start = ScheduledTaskVisuals.PageSidePadding,
-                end = ScheduledTaskVisuals.PageSidePadding,
-                bottom = ScheduledTaskVisuals.CardSpacing,
-            ),
-        insideMargin = PaddingValues(0.dp),
-        pressFeedbackType = PressFeedbackType.Sink,
-        showIndication = true,
-        onClick = onClick,
+            .padding(horizontal = 12.dp, vertical = 5.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = ScheduledTaskVisuals.CardInsidePadding,
-                    end = 12.dp,
-                    top = 16.dp,
-                    bottom = 16.dp,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = task.name.ifBlank { stringResource(R.string.scheduled_unnamed_task) },
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Medium,
-                    // 上游两张卡都是停用态、文字统一降为次要灰；启用态仍用主文字色保持层次。
-                    color = if (task.enabled) {
-                        MiuixTheme.colorScheme.onSurface
-                    } else {
-                        MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = scheduleLine,
-                    fontSize = 15.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+        BasicComponent(
+            onClick = onClick,
+            title = task.name.ifBlank { stringResource(R.string.scheduled_unnamed_task) },
+            summary = scheduleLine,
+            bottomAction = {
+                Row(
+                    modifier = Modifier.padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(ScheduledTaskVisuals.StatusDotSize)
+                            .size(7.dp)
                             .clip(CircleShape)
                             .background(dotColor),
                     )
-                    Spacer(Modifier.width(6.dp))
                     Text(
                         text = statusLine,
-                        fontSize = 15.sp,
+                        fontSize = 12.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            Spacer(Modifier.width(12.dp))
-            Switch(checked = task.enabled, onCheckedChange = onToggle)
-        }
+            },
+            endActions = {
+                Switch(checked = task.enabled, onCheckedChange = onToggle)
+            },
+        )
     }
 }
 
-/** 三项后台可靠性授权：只显示缺的那几项，避免已正常的项继续占位。 */
+/** 第二行：排期描述 · 交付方式，启用且有下次触发时追加 ` · 下次 …`。 */
 @Composable
-private fun HealthRows(health: ScheduledTaskHealthSnapshot, context: Context) {
-    var shown = false
-    if (!health.ignoringBatteryOptimizations) {
-        shown = true
-        EtaArrowPreference(
-            title = stringResource(R.string.scheduled_health_battery_title),
-            summary = stringResource(R.string.scheduled_health_battery_summary),
-            summaryMaxLines = 3,
-            onClick = { context.openScheduledSettings(ScheduledTaskHealthChecker.batteryOptimizationIntent(context)) },
+private fun buildScheduleMetaLine(task: ScheduledTask, nowMs: Long): String {
+    val scheduleText = ScheduledTaskScheduleCalculator.describeSchedule(task.schedule)
+    val deliveryText = ScheduledTaskUiFormatting.deliveryBadge(task.deliveryMode)
+    val nextText = if (task.enabled && task.nextRunAt != null) {
+        " · " + stringResource(
+            R.string.scheduled_meta_next_run,
+            ScheduledTaskScheduleCalculator.formatNextRunLabel(task.nextRunAt, nowMs),
+        )
+    } else {
+        ""
+    }
+    return "$scheduleText · $deliveryText$nextText"
+}
+
+/** 第三行：运行中 / 熔断原因 / 等待首次触发 / 时间 · 状态 · 摘要。 */
+@Composable
+private fun buildStatusMetaLine(task: ScheduledTask, isRunning: Boolean, nowMs: Long): String {
+    if (isRunning) return stringResource(R.string.scheduled_status_running_background)
+    if (!task.autoDisabledReason.isNullOrBlank()) return task.autoDisabledReason
+    if (task.lastStatus == null) {
+        return stringResource(
+            if (task.enabled) {
+                R.string.scheduled_status_awaiting_first_run
+            } else {
+                R.string.scheduled_status_paused
+            },
         )
     }
-    if (!health.canScheduleExactAlarms) {
-        if (shown) EtaPreferenceDivider(hasLeading = true)
-        shown = true
-        EtaArrowPreference(
-            title = stringResource(R.string.scheduled_health_exact_alarm_title),
-            summary = stringResource(R.string.scheduled_health_exact_alarm_summary),
-            summaryMaxLines = 3,
-            onClick = { context.openScheduledSettings(ScheduledTaskHealthChecker.exactAlarmSettingsIntent(context)) },
-        )
-    }
-    if (!health.notificationsEnabled) {
-        if (shown) EtaPreferenceDivider(hasLeading = true)
-        EtaArrowPreference(
-            title = stringResource(R.string.scheduled_health_notification_title),
-            summary = stringResource(R.string.scheduled_health_notification_summary),
-            summaryMaxLines = 3,
-            onClick = { context.openScheduledSettings(ScheduledTaskHealthChecker.notificationSettingsIntent(context)) },
-        )
+    val statusText = ScheduledTaskUiFormatting.statusLabel(task.lastStatus, runningNow = false)
+    val timeText = ScheduledTaskUiFormatting.formatTimestamp(task.lastRunAt, nowMs)
+    val summarySnippet = task.lastSummary.trim().take(36)
+    return buildString {
+        if (timeText.isNotEmpty()) append(timeText).append(" · ")
+        append(statusText)
+        if (summarySnippet.isNotEmpty()) append(" · ").append(summarySnippet)
     }
 }
+
+@Composable
+private fun healthGuidance(health: ScheduledTaskHealthSnapshot): Triple<String, String, String> =
+    when {
+        !health.ignoringBatteryOptimizations -> Triple(
+            stringResource(R.string.scheduled_health_battery_title),
+            stringResource(R.string.scheduled_health_battery_summary),
+            stringResource(R.string.scheduled_health_battery_action),
+        )
+        !health.canScheduleExactAlarms -> Triple(
+            stringResource(R.string.scheduled_health_exact_alarm_title),
+            stringResource(R.string.scheduled_health_exact_alarm_summary),
+            stringResource(R.string.scheduled_health_exact_alarm_action),
+        )
+        else -> Triple(
+            stringResource(R.string.scheduled_health_notification_title),
+            stringResource(R.string.scheduled_health_notification_summary),
+            stringResource(R.string.scheduled_health_notification_action),
+        )
+    }
 
 /**
- * 部分 ROM 没有对应的系统设置页，直接 startActivity 会抛 ActivityNotFoundException。
+ * 打开最该修的那一项系统设置。
  *
- * 统一兜底：主入口失败退回应用详情页，再失败只记日志，绝不把异常抛给界面。
+ * 主入口失败退回应用详情页，再失败只记日志：部分 ROM 没有对应设置页，
+ * 直接 startActivity 会抛 ActivityNotFoundException。
  */
-internal fun Context.openScheduledSettings(intent: Intent) {
-    runCatching { startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+private fun openPrimaryHealthFix(context: Context, health: ScheduledTaskHealthSnapshot) {
+    val intent = when {
+        !health.ignoringBatteryOptimizations -> ScheduledTaskHealthChecker.batteryOptimizationIntent(context)
+        !health.canScheduleExactAlarms -> ScheduledTaskHealthChecker.exactAlarmSettingsIntent(context)
+        else -> ScheduledTaskHealthChecker.notificationSettingsIntent(context)
+    }
+    runCatching { context.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         .onFailure {
             runCatching {
-                startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                        .setData(Uri.parse("package:$packageName"))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+                val fallback = if (!health.ignoringBatteryOptimizations) {
+                    ScheduledTaskHealthChecker.batterySettingsFallbackIntent(context)
+                } else {
+                    ScheduledTaskHealthChecker.appDetailsIntent(context)
+                }
+                context.startActivity(Intent(fallback).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }.onFailure { error ->
-                AndroidAgentLogger.warn("Scheduled task settings page unavailable: type=${error.safeLogType()}")
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                            .setData(Uri.parse("package:${context.packageName}"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.onFailure { inner ->
+                    AndroidAgentLogger.warn(
+                        "Scheduled task settings page unavailable: type=${inner.safeLogType()}"
+                    )
+                }
             }
         }
 }

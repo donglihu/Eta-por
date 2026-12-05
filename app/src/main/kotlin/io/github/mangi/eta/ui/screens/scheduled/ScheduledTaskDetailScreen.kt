@@ -5,29 +5,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,82 +30,71 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.scheduler.ScheduledTaskRunner
+import io.github.mangi.eta.agent.scheduler.ScheduledTaskScheduleCalculator
 import io.github.mangi.eta.data.model.ScheduledTask
 import io.github.mangi.eta.data.model.ScheduledTaskRun
+import io.github.mangi.eta.data.model.ScheduledTaskRunStatus
 import io.github.mangi.eta.data.model.enabledModel
 import io.github.mangi.eta.data.repository.ProviderRepository
 import io.github.mangi.eta.data.repository.ScheduledTaskRepository
-import io.github.mangi.eta.ui.components.EtaCard
-import io.github.mangi.eta.ui.components.EtaTextButton
 import io.github.mangi.eta.ui.components.EtaWindowDialog
 import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
+import io.github.mangi.eta.ui.components.MiuixTopBarActionButton
 import io.github.mangi.eta.ui.navigation.AppRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Edit
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 定时任务详情页。
  *
- * 布局按上游一比一还原：紧凑顶栏（圆形返回 + 任务名 + 圆形编辑）、
- * 控制卡（暂停态 / 大号蓝色「立即试跑」/ 启用定时排期开关）、
- * 「任务指令与配置」分组、「运行时间线」分组，最后是红色删除按钮。
+ * 布局与上游 `mariusarva/Eta`（backup-20261205）的 MIUIX 分支一比一还原：
+ * 顶栏「编辑」圆钮、控制卡（排期描述 16sp 半粗 + 下次运行 13sp + 整宽文字按钮 + 排期开关）、
+ * `SmallTitle`「任务指令与配置」卡（指令正文 14sp/20sp + 模型元信息 12sp + 能力元信息 12sp）、
+ * 可选记事本卡、`SmallTitle`「运行时间线」、每条运行一张 `Card` 包 `BasicComponent`
+ * （8dp 圆点作 startAction、时间 12sp 作 endActions），最后整宽红色删除按钮。
+ *
+ * 与上游的差异只有两处，都是本项目没有对应上游依赖：
+ * 1. 上游顶栏用 `MiuixTopBarActionButton`（glass 包），本项目用同规格自绘版本；
+ * 2. 上游弹窗用 `GlassDialog`，本项目用全 App 统一的 `EtaWindowDialog` + `MiuixDialogActions`。
  */
 @Composable
 internal fun ScheduledTaskDetailScreen(
     taskId: String,
     onNavigate: (AppRoute) -> Unit,
+    onOpenRun: (ScheduledTaskRun, ScheduledTask, Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val taskFlow = remember(taskId) { ScheduledTaskRepository.observeTask(taskId, context) }
-    val task by taskFlow.collectAsState(initial = null)
-    val runs by remember(taskId) {
-        ScheduledTaskRepository.observeRuns(taskId, limit = 20, context = context)
+    val task by remember(context, taskId) {
+        ScheduledTaskRepository.observeTask(taskId, context)
+    }.collectAsState(initial = null)
+    val runs by remember(context, taskId) {
+        ScheduledTaskRepository.observeRuns(taskId, limit = 50, context = context)
     }.collectAsState(initial = emptyList())
     val activeTaskIds by ScheduledTaskRunner.activeTaskIds.collectAsState()
     val providers by ProviderRepository.providersFlow().collectAsState(initial = emptyList())
-    val nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showClearMemoConfirm by remember { mutableStateOf(false) }
 
-    val current = task
-    if (current == null) {
-        // 任务可能刚被别处删掉：给一个明确出口，不要停在空白页。
-        MiuixScaffoldPage(
-            title = stringResource(R.string.route_scheduled_task_detail),
-            onBack = onBack,
-            compactTitle = true,
-            navigationIcon = {
-                ScheduledCircleIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    onClick = onBack,
-                )
-            },
-        ) {
-            item(key = "missing") {
-                Text(
-                    text = stringResource(R.string.scheduled_detail_missing),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                )
-            }
-        }
-        return
-    }
+    val isRunning = taskId in activeTaskIds
+    val currentTask = task
+    val nowMs = System.currentTimeMillis()
 
-    val isRunning = current.id in activeTaskIds
-    val displayName = current.name.ifBlank { stringResource(R.string.scheduled_unnamed_task) }
-
-    val customModelId = current.modelId?.takeIf { it.isNotBlank() }
+    val customModelId = currentTask?.modelId?.takeIf { it.isNotBlank() }
     val resolvedModel = remember(providers, customModelId) {
         customModelId?.let { providers.enabledModel(it) }
     }
@@ -122,29 +106,29 @@ internal fun ScheduledTaskDetailScreen(
 
     val onRunOrStop: () -> Unit = {
         if (isRunning) {
-            ScheduledTaskRunner.cancelRunningTask(context, current.id)
+            ScheduledTaskRunner.cancelRunningTask(context, taskId)
             Toast.makeText(
                 context,
-                context.getString(R.string.scheduled_toast_stopping),
+                resources.getString(R.string.scheduled_toast_stopping),
                 Toast.LENGTH_SHORT,
             ).show()
         } else {
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
-                    ScheduledTaskRunner.triggerManualRun(context, current.id)
+                    ScheduledTaskRunner.triggerManualRun(context, taskId)
                 }
                 when (result) {
                     ScheduledTaskRunner.ManualTriggerResult.Started -> Unit
                     ScheduledTaskRunner.ManualTriggerResult.AlreadyRunning ->
                         Toast.makeText(
                             context,
-                            context.getString(R.string.scheduled_toast_already_running),
+                            resources.getString(R.string.scheduled_toast_already_running),
                             Toast.LENGTH_SHORT,
                         ).show()
                     ScheduledTaskRunner.ManualTriggerResult.NotFound ->
                         Toast.makeText(
                             context,
-                            context.getString(R.string.scheduled_toast_task_not_found),
+                            resources.getString(R.string.scheduled_toast_task_not_found),
                             Toast.LENGTH_SHORT,
                         ).show()
                 }
@@ -156,113 +140,198 @@ internal fun ScheduledTaskDetailScreen(
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    ScheduledTaskRepository.setEnabled(current.id, enabled, context = context)
+                    ScheduledTaskRepository.setEnabled(taskId, enabled, context = context)
                 }
             }.onFailure {
                 Toast.makeText(
                     context,
-                    context.getString(R.string.scheduled_toast_toggle_failed),
+                    resources.getString(R.string.scheduled_toast_toggle_failed),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
         }
     }
 
-    MiuixScaffoldPage(
-        title = displayName,
-        onBack = onBack,
-        compactTitle = true,
-        navigationIcon = {
-            ScheduledCircleIconButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = stringResource(R.string.action_back),
-                onClick = onBack,
-            )
-        },
-        actions = {
-            ScheduledCircleIconButton(
-                icon = Icons.Rounded.Edit,
-                contentDescription = stringResource(R.string.route_scheduled_task_edit),
-                onClick = { onNavigate(AppRoute.ScheduledTaskEditor(taskId = current.id)) },
-            )
-        },
-    ) {
-        item(key = "control") {
-            TaskControlCard(
-                task = current,
-                isRunning = isRunning,
-                nowMs = nowMs,
-                onRunOrStop = onRunOrStop,
-                onToggleEnabled = onToggleEnabled,
-            )
-        }
-        item(key = "config_title") {
-            ScheduledSectionTitle(stringResource(R.string.scheduled_detail_section_config))
-        }
-        item(key = "config") {
-            TaskConfigCard(task = current, modelDisplay = modelDisplay)
-        }
-        // 记事本默认是空的（上游截图里也没有这一块），只有任务真的写过游标才出现，
-        // 这样既保持界面与上游一致，又不把「供下次运行对比」的能力藏掉。
-        if (current.memo.isNotBlank()) {
-            item(key = "memo_title") {
-                ScheduledSectionTitle(stringResource(R.string.scheduled_detail_memo_title))
+    val onConfirmDelete: () -> Unit = {
+        showDeleteConfirm = false
+        scope.launch {
+            ScheduledTaskRunner.cancelRunningTask(context, taskId)
+            withContext(Dispatchers.IO) {
+                ScheduledTaskRepository.deleteTask(taskId, rescheduleAlarm = true, context = context)
             }
-            item(key = "memo") {
-                MemoCard(
-                    memo = current.memo,
-                    onClear = { showClearMemoConfirm = true },
+            onBack()
+        }
+    }
+
+    val onConfirmClearMemo: () -> Unit = {
+        showClearMemoConfirm = false
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                ScheduledTaskRepository.updateMemo(taskId, "", context = context)
+            }
+            Toast.makeText(
+                context,
+                resources.getString(R.string.scheduled_toast_memo_cleared),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    val title = currentTask?.name?.ifBlank { stringResource(R.string.route_scheduled_task_detail) }
+        ?: stringResource(R.string.route_scheduled_task_detail)
+
+    MiuixScaffoldPage(
+        title = title,
+        onBack = onBack,
+        actions = {
+            if (currentTask != null) {
+                MiuixTopBarActionButton(
+                    icon = MiuixIcons.Edit,
+                    contentDescription = stringResource(R.string.route_scheduled_task_edit),
+                    onClick = { onNavigate(AppRoute.ScheduledTaskEditor(taskId = taskId)) },
                 )
             }
-        }
-        item(key = "timeline_title") {
-            ScheduledCaptionTitle(stringResource(R.string.scheduled_detail_section_timeline))
-        }
-        if (runs.isEmpty()) {
-            item(key = "timeline_empty") {
+        },
+    ) {
+        if (currentTask == null) {
+            item(key = "missing") {
                 Text(
-                    text = stringResource(R.string.scheduled_detail_timeline_empty),
-                    style = MiuixTheme.textStyles.footnote1,
+                    text = stringResource(R.string.scheduled_detail_missing),
+                    fontSize = 14.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(
-                        start = ScheduledTaskVisuals.PageSidePadding + 8.dp,
-                        end = ScheduledTaskVisuals.PageSidePadding + 8.dp,
-                    ),
+                    modifier = Modifier.padding(24.dp),
                 )
             }
         } else {
-            items(
-                count = runs.size,
-                key = { index -> runs[index].id },
-            ) { index ->
-                val run = runs[index]
-                ScheduledRunCard(
-                    run = run,
-                    runningNow = isRunning && index == 0,
+            item(key = "hero") {
+                TaskControlCard(
+                    task = currentTask,
+                    isRunning = isRunning,
                     nowMs = nowMs,
+                    onRunOrStop = onRunOrStop,
+                    onToggleEnabled = onToggleEnabled,
                 )
             }
-        }
-        item(key = "delete") {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = ScheduledTaskVisuals.PageSidePadding,
-                        end = ScheduledTaskVisuals.PageSidePadding,
-                        top = 8.dp,
-                        bottom = 8.dp,
-                    ),
-            ) {
-                EtaTextButton(
-                    text = stringResource(R.string.scheduled_action_delete_task),
-                    onClick = { showDeleteConfirm = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    minHeight = 48.dp,
-                    colors = ButtonDefaults.textButtonColors(
-                        textColor = MiuixTheme.colorScheme.error,
-                    ),
-                )
+            item(key = "prompt_section") {
+                SmallTitle(text = stringResource(R.string.scheduled_detail_section_config))
+            }
+            item(key = "prompt_card") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = currentTask.prompt,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.scheduled_detail_miuix_model_meta,
+                                modelDisplay,
+                                ScheduledTaskUiFormatting.deliveryBadge(currentTask.deliveryMode),
+                                stringResource(
+                                    if (currentTask.showRunningNotification) {
+                                        R.string.scheduled_progress_badge_show_full
+                                    } else {
+                                        R.string.scheduled_progress_badge_silent
+                                    },
+                                ),
+                            ),
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.scheduled_detail_miuix_capabilities_meta,
+                                buildCapabilitiesSummary(currentTask),
+                            ),
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+            if (currentTask.memo.isNotBlank()) {
+                item(key = "memo_section") {
+                    SmallTitle(text = stringResource(R.string.scheduled_detail_memo_title))
+                }
+                item(key = "memo_card") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 12.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = currentTask.memo,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 8,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TextButton(
+                                text = stringResource(R.string.scheduled_action_clear_memo),
+                                onClick = { showClearMemoConfirm = true },
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "history_section") {
+                SmallTitle(text = stringResource(R.string.scheduled_detail_section_timeline))
+            }
+            if (runs.isEmpty()) {
+                item(key = "history_empty") {
+                    Text(
+                        text = stringResource(R.string.scheduled_detail_timeline_empty),
+                        fontSize = 13.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    )
+                }
+            } else {
+                itemsIndexed(items = runs, key = { _, run -> run.id }) { _, run ->
+                    val runIsLive = isRunning && run.status == ScheduledTaskRunStatus.RUNNING
+                    RunTimelineItem(
+                        run = run,
+                        isLive = runIsLive,
+                        nowMs = nowMs,
+                        onOpenConversation = { onOpenRun(run, currentTask, runIsLive) },
+                    )
+                }
+            }
+            item(key = "danger_zone") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 16.dp),
+                ) {
+                    TextButton(
+                        text = stringResource(R.string.scheduled_action_delete_task),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColors(
+                            textColor = MiuixTheme.colorScheme.error,
+                        ),
+                        onClick = { showDeleteConfirm = true },
+                    )
+                }
             }
         }
     }
@@ -271,27 +340,20 @@ internal fun ScheduledTaskDetailScreen(
         EtaWindowDialog(
             show = true,
             title = stringResource(R.string.scheduled_action_delete_task),
-            summary = stringResource(R.string.scheduled_delete_dialog_message, displayName),
+            summary = stringResource(
+                R.string.scheduled_delete_dialog_message,
+                currentTask?.name.orEmpty(),
+            ),
             onDismissRequest = { showDeleteConfirm = false },
         ) {
             MiuixDialogActions(
                 confirmText = stringResource(R.string.action_delete),
                 destructive = true,
                 onCancel = { showDeleteConfirm = false },
-                onConfirm = {
-                    showDeleteConfirm = false
-                    scope.launch {
-                        ScheduledTaskRunner.cancelRunningTask(context, current.id)
-                        withContext(Dispatchers.IO) {
-                            ScheduledTaskRepository.deleteTask(current.id, context = context)
-                        }
-                        onBack()
-                    }
-                },
+                onConfirm = onConfirmDelete,
             )
         }
     }
-
     if (showClearMemoConfirm) {
         EtaWindowDialog(
             show = true,
@@ -303,75 +365,16 @@ internal fun ScheduledTaskDetailScreen(
                 confirmText = stringResource(R.string.scheduled_action_clear),
                 destructive = true,
                 onCancel = { showClearMemoConfirm = false },
-                onConfirm = {
-                    showClearMemoConfirm = false
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            ScheduledTaskRepository.updateMemo(current.id, "", context = context)
-                        }
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.scheduled_toast_memo_cleared),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                },
+                onConfirm = onConfirmClearMemo,
             )
         }
     }
 }
 
 /**
- * 任务小记事本卡：给模型下次运行对比用的游标，默认不出现，写了才显示。
- *
- * 与上游截图保持一致的排版（纯文本 + 底部一个次要按钮），
- * 但只在 memo 非空时插入，所以正常任务页与上游视觉完全一致。
- */
-@Composable
-private fun MemoCard(
-    memo: String,
-    onClear: () -> Unit,
-) {
-    EtaCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = ScheduledTaskVisuals.PageSidePadding,
-                end = ScheduledTaskVisuals.PageSidePadding,
-                bottom = ScheduledTaskVisuals.CardSpacing,
-            ),
-        insideMargin = PaddingValues(0.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    horizontal = ScheduledTaskVisuals.CardInsidePadding,
-                    vertical = 14.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = memo,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                maxLines = 8,
-                overflow = TextOverflow.Ellipsis,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-            EtaTextButton(
-                text = stringResource(R.string.scheduled_action_clear_memo),
-                onClick = onClear,
-            )
-        }
-    }
-}
-
-/**
- * 控制卡：状态行 + 立即试跑 + 启用排期开关。
- *
- * 上游截图里「当前已暂停」在卡片内部、蓝色主按钮正上方，分割线以下才是排期开关行，
- * 所以这里保持「上组（状态 + 按钮） / 分割线 / 下组（开关）」的三段结构。
+ * 控制卡，与上游 `MiuixTaskControlCard` 同构：
+ * 上方 Column（排期描述 16sp 半粗、下次运行 13sp、间距后整宽文字按钮），
+ * 下方 `SwitchPreference`（标题 + 启用态说明）。
  */
 @Composable
 private fun TaskControlCard(
@@ -381,236 +384,133 @@ private fun TaskControlCard(
     onRunOrStop: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
 ) {
-    EtaCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = ScheduledTaskVisuals.PageSidePadding,
-                end = ScheduledTaskVisuals.PageSidePadding,
-                bottom = ScheduledTaskVisuals.CardSpacing,
-            ),
-        insideMargin = PaddingValues(0.dp),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = ScheduledTaskVisuals.CardInsidePadding)
-                    .padding(top = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = ScheduledTaskUiFormatting.controlStatusLine(task, isRunning, nowMs),
-                    fontSize = 14.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-                EtaTextButton(
-                    text = if (isRunning) {
-                        stringResource(R.string.scheduled_action_stop)
-                    } else {
-                        stringResource(R.string.scheduled_action_run_now)
-                    },
-                    onClick = onRunOrStop,
-                    modifier = Modifier.fillMaxWidth(),
-                    minHeight = ScheduledTaskVisuals.RunButtonHeight,
-                    cornerRadius = ScheduledTaskVisuals.RunButtonCornerRadius,
-                    colors = if (isRunning) {
-                        ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error)
-                    } else {
-                        ButtonDefaults.textButtonColorsPrimary()
-                    },
-                )
-            }
-            ScheduledCardDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = ScheduledTaskVisuals.CardInsidePadding,
-                        end = 12.dp,
-                        top = 12.dp,
-                        bottom = 12.dp,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.scheduled_detail_enable_schedule_title),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(
-                            if (task.enabled) {
-                                R.string.scheduled_detail_enable_schedule_on_summary
-                            } else {
-                                R.string.scheduled_detail_enable_schedule_off_summary
-                            },
-                        ),
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = task.enabled, onCheckedChange = onToggleEnabled)
-            }
-        }
+    val scheduleText = ScheduledTaskScheduleCalculator.describeSchedule(task.schedule)
+    val nextText = if (task.enabled && task.nextRunAt != null) {
+        stringResource(
+            R.string.scheduled_next_run_prefix,
+            ScheduledTaskScheduleCalculator.formatNextRunLabel(task.nextRunAt, nowMs),
+        )
+    } else if (!task.autoDisabledReason.isNullOrBlank()) {
+        task.autoDisabledReason.orEmpty()
+    } else {
+        stringResource(R.string.scheduled_status_currently_paused)
     }
-}
 
-/**
- * 任务指令与配置卡：指令正文、执行模型、通知与会话、能力范围四段。
- *
- * 前三段是「左标题 + 右灰值」，最后一段的值是长串能力列表，改成标题在上、值在下，
- * 与上游截图里能力范围占满两行的排版一致。
- */
-@Composable
-private fun TaskConfigCard(
-    task: ScheduledTask,
-    modelDisplay: String,
-) {
-    val notifySession = listOf(
-        ScheduledTaskUiFormatting.deliveryBadge(task.deliveryMode),
-        ScheduledTaskUiFormatting.progressBadge(task.showRunningNotification),
-        ScheduledTaskUiFormatting.sessionBadge(task.sessionMode),
-    ).joinToString(" · ")
-
-    EtaCard(
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                start = ScheduledTaskVisuals.PageSidePadding,
-                end = ScheduledTaskVisuals.PageSidePadding,
-                bottom = ScheduledTaskVisuals.CardSpacing,
-            ),
-        insideMargin = PaddingValues(0.dp),
+            .padding(horizontal = 12.dp)
+            .padding(top = 8.dp, bottom = 12.dp),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
-                text = task.prompt,
+                text = scheduleText,
                 fontSize = 16.sp,
-                lineHeight = 24.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        horizontal = ScheduledTaskVisuals.CardInsidePadding,
-                        vertical = 16.dp,
-                    ),
             )
-            ScheduledCardDivider()
-            ScheduledValueRow(
-                title = stringResource(R.string.scheduled_field_model),
-                value = modelDisplay,
+            Text(
+                text = nextText,
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
-            ScheduledCardDivider()
-            ScheduledValueRow(
-                title = stringResource(R.string.scheduled_detail_field_notify_session),
-                value = notifySession,
-                valueMaxLines = 2,
-            )
-            ScheduledCardDivider()
-            ScheduledStackedValueRow(
-                title = stringResource(R.string.scheduled_detail_field_capabilities),
-                value = buildCapabilitiesSummary(task),
+            Spacer(modifier = Modifier.height(4.dp))
+            TextButton(
+                text = if (isRunning) {
+                    stringResource(R.string.scheduled_action_stop)
+                } else {
+                    stringResource(R.string.scheduled_action_run_now)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = if (isRunning) {
+                    ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error)
+                } else {
+                    ButtonDefaults.textButtonColorsPrimary()
+                },
+                onClick = onRunOrStop,
             )
         }
+        SwitchPreference(
+            title = stringResource(R.string.scheduled_detail_enable_schedule_title),
+            summary = stringResource(
+                if (task.enabled) {
+                    R.string.scheduled_detail_enable_schedule_on_summary
+                } else {
+                    R.string.scheduled_detail_enable_schedule_off_summary
+                },
+            ),
+            checked = task.enabled,
+            onCheckedChange = onToggleEnabled,
+        )
     }
 }
 
 /**
- * 单条运行记录卡：两行结构，与上游截图一致。
+ * 单条运行记录，与上游 `MiuixRunTimelineItem` 同构。
  *
- * 第一行 状态点 + 「已跳过 · 定时触发 · <1 秒」，时间右对齐在同一行；
- * 第二行 结论摘要「错过触发时间超过补跑窗口，已跳过」。
- * 上游实测第一行 ink 高 10.7dp（约 17sp），摘要行更小更灰。
+ * `Card` 横向 12dp、纵向 4dp；`BasicComponent` 的 `startAction` 是 8dp 状态圆点
+ * （右侧再留 10dp），`endActions` 是 12sp 时间；摘要为空时按「实时查看 / 查看对话」兜底。
  */
 @Composable
-private fun ScheduledRunCard(
+private fun RunTimelineItem(
     run: ScheduledTaskRun,
-    runningNow: Boolean,
+    isLive: Boolean,
     nowMs: Long,
+    onOpenConversation: () -> Unit,
 ) {
+    val canOpen = !run.archiveConversationKey.isNullOrBlank() &&
+        (isLive || (run.status != ScheduledTaskRunStatus.RUNNING && run.status != ScheduledTaskRunStatus.SKIPPED))
     val dotColor = ScheduledTaskUiFormatting.statusDotColor(
         status = run.status,
-        runningNow = runningNow,
+        runningNow = isLive,
         autoDisabled = false,
     )
     val headline = buildString {
-        append(ScheduledTaskUiFormatting.statusLabel(run.status, runningNow))
+        append(ScheduledTaskUiFormatting.statusLabel(run.status, runningNow = isLive))
         append(" · ")
         append(ScheduledTaskUiFormatting.triggerSourceLabel(run.triggerSource))
         val duration = ScheduledTaskUiFormatting.formatDuration(run.durationMs)
         if (duration.isNotEmpty()) append(" · ").append(duration)
     }
-    val timeText = ScheduledTaskUiFormatting.formatTimestamp(
-        run.finishedAt ?: run.startedAt,
-        nowMs,
-    )
-    val summary = run.summary.trim().ifBlank {
-        if (runningNow) stringResource(R.string.scheduled_timeline_tap_live) else ""
-    }
+    val timeText = ScheduledTaskUiFormatting.formatTimestamp(run.startedAt, nowMs)
 
-    EtaCard(
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                start = ScheduledTaskVisuals.PageSidePadding,
-                end = ScheduledTaskVisuals.PageSidePadding,
-                bottom = ScheduledTaskVisuals.CardSpacing,
-            ),
-        insideMargin = PaddingValues(0.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    horizontal = ScheduledTaskVisuals.CardInsidePadding,
-                    vertical = 14.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        BasicComponent(
+            onClick = if (canOpen) onOpenConversation else null,
+            title = headline,
+            summary = run.summary.ifBlank {
+                when {
+                    isLive -> stringResource(R.string.scheduled_timeline_tap_live)
+                    canOpen -> stringResource(R.string.scheduled_timeline_tap_conversation)
+                    else -> ""
+                }
+            },
+            startAction = {
                 Box(
                     modifier = Modifier
-                        .size(ScheduledTaskVisuals.StatusDotSize)
+                        .padding(end = 10.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
                         .background(dotColor),
                 )
-                Spacer(Modifier.width(8.dp))
+            },
+            endActions = {
                 Text(
-                    text = headline,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (timeText.isNotEmpty()) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = timeText,
-                        fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1,
-                    )
-                }
-            }
-            if (summary.isNotEmpty()) {
-                Text(
-                    text = summary,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
+                    text = timeText,
+                    fontSize = 12.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
-            }
-        }
+            },
+        )
     }
 }
 

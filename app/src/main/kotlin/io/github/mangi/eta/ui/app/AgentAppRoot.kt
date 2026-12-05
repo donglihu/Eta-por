@@ -1096,6 +1096,15 @@ fun AgentAppRoot(
                 ScheduledTaskDetailScreen(
                     taskId = route.taskId,
                     onNavigate = { target -> pushRoute(target) },
+                    // 点运行记录直接跳进那条归档会话：先切会话，再把定时任务详情弹出栈，
+                    // 否则返回时会停在一条已被替换掉的任务页上。
+                    onOpenRun = { run, _, _ ->
+                        val key = run.archiveConversationKey
+                        if (!key.isNullOrBlank()) {
+                            selectConversation(key)
+                            popRoute()
+                        }
+                    },
                     onBack = { popRoute() },
                 )
             }
