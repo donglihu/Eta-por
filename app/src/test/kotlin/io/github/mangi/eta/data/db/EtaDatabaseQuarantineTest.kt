@@ -278,14 +278,21 @@ class EtaDatabaseQuarantineTest {
         assertEquals("原库内容不能被改动", 100L, db.length())
         assertTrue("不该产生 broken 文件", dir.listFiles()!!.none { it.name.contains(".broken-") })
 
-        // 副本名形如 eta.db.probefail-<ts>，而 sidecar 副本是 eta.db-wal.probefail-<ts>。
-        // 只用 contains(".probefail-") 会随机命中 -wal 副本（64 字节），必须按精确前缀挑主库副本。
-        val copy = dir.listFiles()!!.firstOrNull {
-            it.name.startsWith(db.name + ".probefail-")
+        // 主库副本名形如 eta.db.probefail-<ts>，而 sidecar 副本是同一个名字再加 -wal/-shm 后缀，
+        // 也就是 eta.db.probefail-<ts>-wal —— 两者共享同一个前缀。只按 startsWith 挑会随目录
+        // 枚举顺序随机命中 64 字节的 -wal 副本，用例就会间歇性红。必须同时排掉 sidecar 后缀。
+        val sidecars = listOf("-wal", "-shm", "-journal")
+        val copies = dir.listFiles()!!.filter { candidate ->
+            candidate.name.startsWith(db.name + ".probefail-") &&
+                sidecars.none { suffix -> candidate.name.endsWith(suffix) }
         }
-        assertNotNull("必须留下 .probefail- 副本作为保底", copy)
-        assertEquals("副本字节数要与原库一致", 100L, copy!!.length())
+        assertTrue("主库副本必须恰好一份，不能随目录顺序挑中 sidecar", copies.size == 1)
+        val copy = copies.single()
+        assertEquals("副本字节数要与原库一致", 100L, copy.length())
         assertTrue("副本内容要与原库一致", originalBytes.contentEquals(copy.readBytes()))
+        val walCopy = dir.listFiles()!!.firstOrNull { it.name == copy.name + "-wal" }
+        assertNotNull("sidecar 副本要跟着一起留，否则副本里的 WAL 数据就丢了", walCopy)
+        assertEquals("sidecar 副本字节数要与原 -wal 一致", 64L, walCopy!!.length())
     }
 
     /** 探针失败时日志 sink 必须收到说明原因的记录（纯 JVM 下不能碰 android.util.Log）。 */
