@@ -37,6 +37,18 @@ internal interface ScheduledTaskDao {
     @Query("SELECT * FROM scheduled_task_runs WHERE task_id = :taskId ORDER BY started_at DESC LIMIT :limit")
     fun observeRuns(taskId: String, limit: Int = 50): Flow<List<ScheduledTaskRunEntity>>
 
+    /**
+     * 每个任务最近一次带排期时刻的运行的排期时刻。
+     *
+     * 列表卡第二行要显示「那次运行对应的排期时刻」，只有运行记录知道准确值；
+     * 按任务取最大值即可（排期时刻随时间单调推进），不额外建表也不改 schema。
+     */
+    @Query(
+        "SELECT task_id AS taskId, MAX(scheduled_for_at) AS scheduledForAt " +
+            "FROM scheduled_task_runs WHERE scheduled_for_at IS NOT NULL GROUP BY task_id"
+    )
+    fun observeLatestScheduledMoments(): Flow<List<ScheduledTaskScheduleMoment>>
+
     @Query("SELECT * FROM scheduled_task_runs WHERE task_id = :taskId ORDER BY started_at DESC LIMIT :limit")
     suspend fun listRuns(taskId: String, limit: Int = 50): List<ScheduledTaskRunEntity>
 

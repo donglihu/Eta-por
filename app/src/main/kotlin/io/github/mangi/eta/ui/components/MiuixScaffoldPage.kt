@@ -44,12 +44,16 @@ fun MiuixScaffoldPage(
     overlay: @Composable () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     compactTitle: Boolean = false,
+    /** 自定义返回区；默认使用全 App 统一的 [MiuixBackButton]。 */
+    navigationIcon: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     EtaPreferenceTheme {
         val scrollBehavior = MiuixScrollBehavior()
         val backdrop = rememberTopBarBackdrop()
         val topBarColor = topBarContainerColor(backdrop)
+        val defaultNavigationIcon: @Composable () -> Unit = { MiuixBackButton(onClick = onBack) }
+        val resolvedNavigationIcon: @Composable () -> Unit = navigationIcon ?: defaultNavigationIcon
 
         Scaffold(
             modifier = modifier.fillMaxSize(),
@@ -60,7 +64,7 @@ fun MiuixScaffoldPage(
                         SmallTopAppBar(
                             title = title,
                             color = topBarColor,
-                            navigationIcon = { MiuixBackButton(onClick = onBack) },
+                            navigationIcon = resolvedNavigationIcon,
                             actions = actions,
                             scrollBehavior = scrollBehavior,
                         )
@@ -68,7 +72,7 @@ fun MiuixScaffoldPage(
                         AdaptiveTopAppBar(
                             title = title,
                             color = topBarColor,
-                            navigationIcon = { MiuixBackButton(onClick = onBack) },
+                            navigationIcon = resolvedNavigationIcon,
                             actions = actions,
                             scrollBehavior = scrollBehavior,
                         )

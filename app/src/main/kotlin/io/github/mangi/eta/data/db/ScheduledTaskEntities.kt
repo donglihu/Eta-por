@@ -73,3 +73,9 @@ internal data class ScheduledTaskRunEntity(
     @ColumnInfo(name = "archive_conversation_key") val archiveConversationKey: String?,
     @ColumnInfo(name = "model_label") val modelLabel: String,
 )
+
+/** 列表页用的轻量投影：每个任务最近一次排期时刻，不承载整条运行记录。 */
+internal data class ScheduledTaskScheduleMoment(
+    val taskId: String,
+    val scheduledForAt: Long?,
+)

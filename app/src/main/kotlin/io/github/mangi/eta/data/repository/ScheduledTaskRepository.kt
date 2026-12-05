@@ -55,6 +55,16 @@ internal object ScheduledTaskRepository {
     fun observeRuns(taskId: String, limit: Int = 50, context: Context? = null): Flow<List<ScheduledTaskRun>> =
         dao(context).observeRuns(taskId, limit).map { list -> list.map { it.toDomain() } }
 
+    /**
+     * 每个任务最近一次的排期时刻，供列表卡第二行显示「那次运行对应的排期时刻」。
+     *
+     * 只读投影，不做任何写入，也不改表结构。
+     */
+    fun observeLatestScheduledMoments(context: Context? = null): Flow<Map<String, Long>> =
+        dao(context).observeLatestScheduledMoments().map { rows ->
+            rows.mapNotNull { row -> row.scheduledForAt?.let { row.taskId to it } }.toMap()
+        }
+
     suspend fun allTasks(context: Context? = null): List<ScheduledTask> =
         dao(context).allTasks().map { it.toDomain() }
 
