@@ -69,6 +69,17 @@ internal fun EtaQueuedMessageStrip(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (item.pendingImages.isNotEmpty()) {
+                    // 带图片的条目要把图片数标出来：运行内插话只承载文本，带图消息会整条留在这里等本轮
+                    // 收尾后连同图片一起发出，不标就会被当成「图片又丢了」。
+                    Text(
+                        text = stringResource(R.string.chat_queue_image_count, item.pendingImages.size),
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
                 IconButton(
                     onClick = { onSendNow(item.id) },
                     minWidth = 32.dp,

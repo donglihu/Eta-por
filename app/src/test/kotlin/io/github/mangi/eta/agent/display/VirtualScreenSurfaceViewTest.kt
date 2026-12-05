@@ -45,6 +45,9 @@ class VirtualScreenSurfaceViewTest {
     fun cancelledAndViewOnlyTouchesDoNotSendInput() {
         val inputs = mutableListOf<JSONObject>()
         val view = view(inputs)
+        // 顶部留白只在「等比完整显示」时存在：fitContent=false 走裁切，y=40 落在画面内，
+        // 会被当成一次正常点击。要让 y=40 落在画面之外，必须显式开 fitContent。
+        view.fitContent = true
         touch(view, MotionEvent.ACTION_DOWN, 500f, 40f, 1000)
         touch(view, MotionEvent.ACTION_UP, 500f, 40f, 1100)
         touch(view, MotionEvent.ACTION_DOWN, 500f, 1000f, 2000)

@@ -90,11 +90,21 @@ class AgentCompactionProviderTest {
                 }
                 val body = captured.get()
                 assertNotNull(body)
-                assertFalse(body.has("tools"))
-                assertFalse(body.has("tool_choice"))
+                // 压缩请求刻意复用主会话的工具目录以保住前缀缓存命中（见 3c3da234a），
+                // 因此不再断言「无 tools」；真正约束是「不得真的调用工具」，且自定义 body 覆盖必须被隔离。
                 assertFalse(body.toString().contains("BAD_INPUT"))
                 assertFalse(body.toString().contains("BAD_MESSAGES"))
                 assertTrue(body.toString().contains("总结以下历史"))
+                if (body.has("tools")) {
+                    // 有工具目录时，必须显式禁止调用；Anthropic 为保缓存不改成 none，走无工具隔离重试。
+                    val choice = body.opt("tool_choice")
+                    if (provider !== AnthropicMessagesProvider) {
+                        assertTrue(
+                            "压缩请求必须 tool_choice=none，实际=$choice",
+                            choice == "none" || (choice is JSONObject && choice.optString("type") == "none"),
+                        )
+                    }
+                }
             } finally {
                 server.stop(0)
             }

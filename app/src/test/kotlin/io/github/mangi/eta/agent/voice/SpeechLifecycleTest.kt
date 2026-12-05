@@ -36,8 +36,24 @@ class SpeechLifecycleTest {
     }
     @After fun close() { controller.cancel(); scope.cancel() }
 
+    /**
+     * 测试用的默认配置：语音识别默认关闭（recognitionEnabled = false），
+     * 而本类验证的是「已开启识别后的生命周期」，因此必须显式打开；
+     * 否则 SpeechInputController.start() 会在识别开关处直接返回，拿不到识别器。
+     */
+    private fun enabledSettings(
+        asr: AsrProvider = AsrProvider.SYSTEM,
+        autoSendSilenceMs: Int = SpeechSettings.DEFAULT_AUTO_SEND_SILENCE_MS,
+        refineTranscript: Boolean = false,
+    ) = SpeechSettings(
+        asr = asr,
+        autoSendSilenceMs = autoSendSilenceMs,
+        refineTranscript = refineTranscript,
+        recognitionEnabled = true,
+    )
+
     private fun start(): ShadowSpeechRecognizer {
-        controller.start(SpeechSettings(), SpeechCredentials())
+        controller.start(enabledSettings(), SpeechCredentials())
         shadowOf(Looper.getMainLooper()).idle()
         return shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).also {
             it.triggerSupportError(SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)
@@ -139,15 +155,15 @@ class SpeechLifecycleTest {
     @Test fun overlaySubmitsAfterPauseByDefault() {
         val overlay = overlay()
         try {
-            overlay.begin(SpeechSettings()).triggerOnResults(text("打开设置"))
+            overlay.begin(enabledSettings()).triggerOnResults(text("打开设置"))
             assertEquals(listOf("打开设置"), results)
         } finally { overlay.cancel() }
     }
 
     @Test fun overlayWaitsWhenAutoSendIsOffOrHoldingToTalk() {
         listOf(
-            SpeechSettings(autoSendSilenceMs = 0) to false,
-            SpeechSettings() to true,
+            enabledSettings(autoSendSilenceMs = 0) to false,
+            enabledSettings() to true,
         ).forEach { (settings, hold) ->
             val overlay = overlay()
             try {
@@ -185,7 +201,7 @@ class SpeechLifecycleTest {
         ).forEach { (refiner, expected) ->
             val overlay = overlay(refiner)
             try {
-                overlay.begin(SpeechSettings(refineTranscript = true)).triggerOnResults(text("用配森写脚本"))
+                overlay.begin(enabledSettings(refineTranscript = true)).triggerOnResults(text("用配森写脚本"))
                 val deadline = System.nanoTime() + 3_000_000_000
                 while (results.isEmpty() && System.nanoTime() < deadline) {
                     shadowOf(Looper.getMainLooper()).idle()

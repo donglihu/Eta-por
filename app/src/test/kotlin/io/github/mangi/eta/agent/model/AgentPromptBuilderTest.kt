@@ -109,7 +109,8 @@ class AgentPromptBuilderTest {
         )
 
         assertEquals(
-            listOf("system", "system", "system", "system", "user", "assistant", "user"),
+            // 专家创建段（expert_manage）恒定注入，因此比早期多一个 system。
+            listOf("system", "system", "system", "system", "system", "user", "assistant", "user"),
             messages.roles(),
         )
         assertEquals("自定义系统约束", messages.getJSONObject(0).getString("content"))
@@ -181,7 +182,8 @@ class AgentPromptBuilderTest {
             skillContext = SkillContext(installedSkills = listOf(skill)),
         )
 
-        assertEquals(listOf("system", "system", "system", "system", "user"), messages.roles())
+        // 专家创建段（expert_manage）现在恒定注入，比早期多一个 system。
+        assertEquals(listOf("system", "system", "system", "system", "system", "user"), messages.roles())
         val systemContents = messages.systemContents()
         assertTrue(systemContents.any { it.contains("browser_use") })
         assertFalse(systemContents.any { it.contains("只需 command") })
@@ -194,7 +196,7 @@ class AgentPromptBuilderTest {
         assertTrue(skillMessage.contains("name=屏幕审计"))
         assertTrue(skillMessage.contains("- screen-audit | name=屏幕审计 | 检查屏幕 并输出 结论"))
         assertTrue(skillMessage.contains("正文按需调用 skills_read 加载对应 SKILL.md"))
-        assertEquals("读取网页", messages.getJSONObject(4).getString("content"))
+        assertEquals("读取网页", messages.getJSONObject(5).getString("content"))
     }
 
     @Test

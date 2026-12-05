@@ -86,9 +86,12 @@ class GeminiProviderConfigurationTest {
         assertEquals(ReasoningEffort.DEFAULT, config.reasoningEffort)
         assertEquals(ReasoningEffort.DEFAULT, config.effectiveReasoningEffort)
         val capabilities = requireNotNull(config.reasoningCapabilities)
-        assertEquals(listOf(ReasoningEffort.DEFAULT), capabilities.selectableEfforts)
+        // 未知模型没有档位明细，但也不能把用户锁死在思考上：
+        // selectableEfforts 对 !mandatory 一律补一个 OFF，因此是 [OFF, DEFAULT]。
+        assertEquals(listOf(ReasoningEffort.OFF, ReasoningEffort.DEFAULT), capabilities.selectableEfforts)
         assertNull(capabilities.defaultEnabled)
         assertFalse(capabilities.mandatory)
+        assertFalse(capabilities.canDisable)
     }
 
     @Test

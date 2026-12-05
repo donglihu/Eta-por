@@ -14,7 +14,10 @@ class SpeechSettingsTest {
         assertEquals(AsrProvider.SYSTEM, config.asr)
         assertEquals(TtsProvider.SYSTEM, config.tts)
         assertFalse(config.autoSpeak)
-        assertTrue(config.recognitionEnabled)
+        // 语音输入默认关闭：SpeechSettingsStore 里有一次性的 recognition_default_off 迁移，
+        // 会把老用户残留的 true 主动改回 false，所以这里的默认值必须是 false。
+        assertFalse(config.recognitionEnabled)
+        // 关闭状态下 validate 必须直接放行，不能因为没配凭据就报错。
         validateSpeechSettings(config, SpeechCredentials(), synthesis = false)
     }
 
@@ -45,10 +48,19 @@ class SpeechSettingsTest {
     }
 
     @Test fun selectedMimoProviderRequiresItsOwnCredentialsWithoutFallback() {
+        // 识别默认关闭，校验会直接放行；要验证凭据约束必须显式打开 recognitionEnabled。
         assertThrows(SpeechFailure::class.java) {
-            validateSpeechSettings(SpeechSettings(asr = AsrProvider.MIMO), SpeechCredentials(), false)
+            validateSpeechSettings(
+                SpeechSettings(asr = AsrProvider.MIMO, recognitionEnabled = true),
+                SpeechCredentials(),
+                false,
+            )
         }
-        validateSpeechSettings(SpeechSettings(asr = AsrProvider.MIMO), SpeechCredentials(mimoAsr = "test"), false)
+        validateSpeechSettings(
+            SpeechSettings(asr = AsrProvider.MIMO, recognitionEnabled = true),
+            SpeechCredentials(mimoAsr = "test"),
+            false,
+        )
         assertThrows(SpeechFailure::class.java) {
             validateSpeechSettings(SpeechSettings(tts = TtsProvider.MIMO), SpeechCredentials(mimoAsr = "test"), true)
         }
@@ -70,7 +82,11 @@ class SpeechSettingsTest {
         )) {
             assertEquals(SpeechErrorCodeExpectation.CONFIGURATION, runCatching {
                 validateSpeechSettings(
-                    SpeechSettings(asr = AsrProvider.MIMO, mimoAsr = MimoAsrConfig(baseUrl = url)),
+                    SpeechSettings(
+                        asr = AsrProvider.MIMO,
+                        mimoAsr = MimoAsrConfig(baseUrl = url),
+                        recognitionEnabled = true,
+                    ),
                     SpeechCredentials(mimoAsr = "test"),
                     synthesis = false,
                 )
@@ -108,7 +124,9 @@ class SpeechSettingsTest {
         val disabled = original.copy(recognitionEnabled = false)
         val restored = json.decodeFromString<SpeechSettings>(json.encodeToString(disabled))
         assertFalse(restored.recognitionEnabled)
-        assertEquals(original, restored.copy(recognitionEnabled = true))
+        // 只比较「除识别开关以外」的字段：original 未显式设置 recognitionEnabled，
+        // 取默认值 false，与 restored 相同，不能再用 copy(recognitionEnabled = true) 反向对齐。
+        assertEquals(original, restored)
         // 识别关闭时不做识别侧校验；播报仍需要凭据。
         validateSpeechSettings(restored, SpeechCredentials(), synthesis = false)
         assertThrows(SpeechFailure::class.java) {

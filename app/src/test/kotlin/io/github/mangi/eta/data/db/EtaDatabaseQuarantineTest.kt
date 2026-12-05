@@ -278,7 +278,11 @@ class EtaDatabaseQuarantineTest {
         assertEquals("原库内容不能被改动", 100L, db.length())
         assertTrue("不该产生 broken 文件", dir.listFiles()!!.none { it.name.contains(".broken-") })
 
-        val copy = dir.listFiles()!!.firstOrNull { it.name.contains(".probefail-") }
+        // 副本名形如 eta.db.probefail-<ts>，而 sidecar 副本是 eta.db-wal.probefail-<ts>。
+        // 只用 contains(".probefail-") 会随机命中 -wal 副本（64 字节），必须按精确前缀挑主库副本。
+        val copy = dir.listFiles()!!.firstOrNull {
+            it.name.startsWith(db.name + ".probefail-")
+        }
         assertNotNull("必须留下 .probefail- 副本作为保底", copy)
         assertEquals("副本字节数要与原库一致", 100L, copy!!.length())
         assertTrue("副本内容要与原库一致", originalBytes.contentEquals(copy.readBytes()))

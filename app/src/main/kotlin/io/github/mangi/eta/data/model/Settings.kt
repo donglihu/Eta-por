@@ -2,6 +2,27 @@ package io.github.mangi.eta.data.model
 
 import kotlinx.serialization.Serializable
 
+/**
+ * 灵屏空闲回收档位与默认值。
+ *
+ * 声明在 [Settings] 之前：`Settings` 的默认参数直接引用 [DEFAULT_MINUTES]，
+ * 避免依赖同文件内的前向引用。
+ */
+internal object VirtualScreenIdleTimeout {
+    val options = listOf(5, 10, 20, 60, 0)
+
+    /**
+     * 缺省与非法值统一回落到这里。
+     *
+     * 以前 normalize 兜底 5、而 [io.github.mangi.eta.data.datastore.SettingsDataStore]
+     * 读取缺省时用 20，两处默认值不一致：全新安装（内存默认）显示 5 分钟，
+     * 落盘后读回来变 20 分钟。统一到 20。
+     */
+    const val DEFAULT_MINUTES = 20
+
+    fun normalize(minutes: Int): Int = minutes.takeIf { it in options } ?: DEFAULT_MINUTES
+}
+
 @Serializable
 data class Settings(
     val selectedProviderId: String? = null,
@@ -18,7 +39,7 @@ data class Settings(
     val virtualScreenOffEnabled: Boolean = false,
     val virtualScreenFallbackEnabled: Boolean = false,
     val virtualScreenAutoRestartApps: Boolean = false,
-    val virtualScreenIdleTimeoutMinutes: Int = 5,
+    val virtualScreenIdleTimeoutMinutes: Int = VirtualScreenIdleTimeout.DEFAULT_MINUTES,
     /** 灵屏运行期间保持屏幕常亮（Agent 操作不因息屏中断）。 */
     val virtualScreenKeepScreenOn: Boolean = true,
     val virtualScreenFloatWindowEnabled: Boolean = false,
@@ -111,11 +132,6 @@ data class Settings(
     val toolReviewDecisionModelId: String = "",
     val appearance: AppearanceSettings = AppearanceSettings(),
 )
-
-internal object VirtualScreenIdleTimeout {
-    val options = listOf(5, 10, 20, 60, 0)
-    fun normalize(minutes: Int): Int = minutes.takeIf { it in options } ?: 5
-}
 
 /** 自动备份周期：统一按分钟存，支持「每 10 分钟一次」这类短周期。 */
 internal object AutoBackupInterval {

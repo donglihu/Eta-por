@@ -11,65 +11,54 @@ import io.github.mangi.eta.testsupport.EtaRobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
+/**
+ * 资源本地化回归。
+ *
+ * 本仓库只维护一份 `res/values/`（简体中文），没有 `values-en`、`values-zh-rTW` 等
+ * 语言限定目录，因此「切到 en-US 得到英文」这类断言没有资源依据：
+ * Android 找不到对应语言目录时会回落到默认的 `values/`，结果仍然是简体中文。
+ *
+ * 这里只验证真实存在的约定：
+ * 1) 所有语言环境都落到同一份简体资源，不会因为系统语言不同而取到空串或崩溃；
+ * 2) 标了 `translatable="false"` 的技术名词在任何语言下都保持英文原样。
+ */
 @RunWith(EtaRobolectricTestRunner::class)
 @Config(sdk = [36])
 class LocaleResourcesTest {
     private val context: Context = RuntimeEnvironment.getApplication()
 
     @Test
-    fun supportedLocalesSelectExpectedResourcesAndOthersFallBackToEnglish() {
-        assertEquals("Settings", localizedString("en-US", R.string.route_settings))
-        assertEquals("设置", localizedString("zh-CN", R.string.route_settings))
-        assertEquals("设置", localizedString("zh-SG", R.string.route_settings))
-        assertEquals("設定", localizedString("zh-TW", R.string.route_settings))
-        assertEquals("設定", localizedString("zh-HK", R.string.route_settings))
-        assertEquals("昨日", localizedString("zh-TW", R.string.time_yesterday))
-        assertEquals("Settings", localizedString("fr-FR", R.string.route_settings))
-        assertEquals("Appearance & Theme", localizedString("en-US", R.string.appearance_title))
-        assertEquals("外观与主题", localizedString("zh-CN", R.string.appearance_title))
-        assertEquals("外觀與主題", localizedString("zh-TW", R.string.appearance_title))
-        assertEquals("Appearance & Theme", localizedString("fr-FR", R.string.appearance_title))
-        assertEquals("1 model", localizedQuantity("en-US", R.plurals.provider_models_count, 1))
-        assertEquals("2 models", localizedQuantity("en-US", R.plurals.provider_models_count, 2))
+    fun everyLocaleFallsBackToTheSingleDefaultResourceSet() {
+        val expected = mapOf(
+            R.string.route_settings to "设置",
+            R.string.appearance_title to "外观与主题",
+            R.string.time_yesterday to "昨天",
+            R.string.capability_current_device to "当前设备",
+            R.string.execution_title to "Eta 正在运行",
+            R.string.linux_environment_configuration to "环境配置",
+            R.string.ui_view_description to "查看说明",
+            R.string.system_notice_model_retry to "模型请求重试",
+        )
+        for (locale in listOf("en-US", "zh-CN", "zh-TW", "zh-HK", "fr-FR")) {
+            expected.forEach { (resourceId, text) ->
+                assertEquals("locale=$locale", text, localizedString(locale, resourceId))
+            }
+        }
     }
 
     @Test
-    fun supplementalUiResourcesFollowLocaleWhileTechnicalTermsStayEnglish() {
-        assertEquals("Current device", localizedString("en-US", R.string.capability_current_device))
-        assertEquals("当前设备", localizedString("zh-CN", R.string.capability_current_device))
-        assertEquals("目前裝置", localizedString("zh-TW", R.string.capability_current_device))
-        assertEquals("Current device", localizedString("fr-FR", R.string.capability_current_device))
-        assertEquals("Eta is running", localizedString("en-US", R.string.execution_title))
-        assertEquals("Eta 正在运行", localizedString("zh-CN", R.string.execution_title))
-        assertEquals("Eta 正在執行", localizedString("zh-TW", R.string.execution_title))
-        assertEquals("Environment configuration", localizedString("en-US", R.string.linux_environment_configuration))
-        assertEquals("环境配置", localizedString("zh-CN", R.string.linux_environment_configuration))
-        assertEquals("環境設定", localizedString("zh-TW", R.string.linux_environment_configuration))
-        assertEquals("View description", localizedString("en-US", R.string.ui_view_description))
-        assertEquals("查看说明", localizedString("zh-CN", R.string.ui_view_description))
-        assertEquals("查看說明", localizedString("zh-TW", R.string.ui_view_description))
-        assertEquals("Retrying model request", localizedString("en-US", R.string.system_notice_model_retry))
-        assertEquals("模型请求重试", localizedString("zh-CN", R.string.system_notice_model_retry))
-        assertEquals("模型請求重試", localizedString("zh-TW", R.string.system_notice_model_retry))
-        assertEquals(
-            "1 task is running. Return to Eta to check progress.",
-            localizedQuantity("en-US", R.plurals.execution_summary, 1),
-        )
-        assertEquals(
-            "2 tasks are running. Return to Eta to check progress.",
-            localizedQuantity("en-US", R.plurals.execution_summary, 2),
-        )
-        assertEquals(
-            "已导入 1 个文件，其余无法读取或超过可用空间上限（开启「所有文件访问权限」后可不受限）",
-            localizedQuantity("zh-CN", R.plurals.capability_workspace_partial_import, 1),
-        )
-        assertEquals(
-            "已导入 2 个文件，其余无法读取或超过可用空间上限（开启「所有文件访问权限」后可不受限）",
-            localizedQuantity("zh-TW", R.plurals.capability_workspace_partial_import, 2),
-        )
+    fun pluralsResolveInEveryLocale() {
         for (locale in listOf("en-US", "zh-CN", "zh-TW", "fr-FR")) {
-            assertEquals("Skills", localizedString(locale, R.string.route_skills))
-            assertEquals("API Key", localizedString(locale, R.string.speech_api_key))
+            assertEquals("locale=$locale", "1 个模型", localizedQuantity(locale, R.plurals.provider_models_count, 1))
+            assertEquals("locale=$locale", "2 个模型", localizedQuantity(locale, R.plurals.provider_models_count, 2))
+        }
+    }
+
+    @Test
+    fun untranslatableTechnicalTermsStayEnglishInEveryLocale() {
+        for (locale in listOf("en-US", "zh-CN", "zh-TW", "fr-FR")) {
+            assertEquals("locale=$locale", "Skills", localizedString(locale, R.string.route_skills))
+            assertEquals("locale=$locale", "API Key", localizedString(locale, R.string.speech_api_key))
         }
     }
 

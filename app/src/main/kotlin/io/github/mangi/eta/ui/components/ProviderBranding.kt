@@ -4,11 +4,15 @@ import androidx.annotation.DrawableRes
 import io.github.mangi.eta.R
 import io.github.mangi.eta.data.model.ProviderSetting
 import io.github.mangi.eta.data.model.ProviderSourceTypes
+import io.github.mangi.eta.data.provider.BuiltinProviders
 import io.github.mangi.eta.data.provider.ProviderSourceRegistry
 
 @DrawableRes
 internal fun providerBrandLogoRes(provider: ProviderSetting): Int? =
-    providerBrandLogoRes(ProviderSourceRegistry.resolve(provider))
+    // 本地地址代理的 sourceType 是 CUSTOM（为了走「未知来源」的连接画像），
+    // 但它是一个有名字的内置项，需要自己的图标；普通自定义提供商仍然回落到通用图标。
+    if (provider.id == BuiltinProviders.LOCAL_ID) R.drawable.provider_logo_local
+    else providerBrandLogoRes(ProviderSourceRegistry.resolve(provider))
 
 @DrawableRes
 internal fun providerBrandLogoRes(sourceType: String): Int? =
@@ -25,6 +29,13 @@ internal fun providerBrandLogoRes(sourceType: String): Int? =
         ProviderSourceTypes.STEPFUN -> R.drawable.provider_logo_stepfun
         ProviderSourceTypes.SILICONFLOW -> R.drawable.provider_logo_siliconflow
         ProviderSourceTypes.OPENROUTER -> R.drawable.provider_logo_openrouter
+        // 以下五个内置项此前没有品牌图，落到通用地球图标；测试 everyBuiltInProviderHasABrandLogo
+        // 直接暴露了这一点（17 个内置项只有 12 个有 logo）。智谱/火山/千帆/混元复用各自
+        // 模型系列已有的品牌图，本地代理用新建的服务器图标。
+        ProviderSourceTypes.ZHIPU -> R.drawable.model_logo_zai
+        ProviderSourceTypes.VOLCENGINE -> R.drawable.model_logo_doubao
+        ProviderSourceTypes.QIANFAN -> R.drawable.model_logo_qwen
+        ProviderSourceTypes.HUNYUAN -> R.drawable.model_logo_hunyuan
         else -> null
     }
 

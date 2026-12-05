@@ -61,9 +61,15 @@ class DebianEnvironmentInstallerTest {
     fun aptMirrorsKeepDomesticCandidatesBeforeOfficialFallback() {
         assertEquals(listOf("tuna", "official"), DebianEnvironmentInstaller.APT_MIRRORS.map { it.id })
         assertTrue(DebianEnvironmentInstaller.APT_MIRRORS.dropLast(1).all { it.archiveBaseUrl.startsWith("https://mirrors.") })
+        // 国内镜像同时镜像 security 仓：security.debian.org 单连接常只有几十 KB/s，
+        // 走官方源会把安装拖过超时，因此 tuna 这一档的 security 也必须指向 tuna。
+        val domestic = DebianEnvironmentInstaller.APT_MIRRORS.first()
+        assertTrue(domestic.archiveBaseUrl.startsWith("https://mirrors."))
+        assertTrue(domestic.securityBaseUrl.startsWith("https://mirrors."))
+        // 官方兜底档才用 security.debian.org。
         assertEquals(
             "https://security.debian.org/debian-security",
-            DebianEnvironmentInstaller.APT_MIRRORS.first().securityBaseUrl,
+            DebianEnvironmentInstaller.APT_MIRRORS.last().securityBaseUrl,
         )
         val script = DebianEnvironmentInstaller.aptMirrorScript()
         assertTrue(script.contains("apt-get -o Acquire::Retries=2"))

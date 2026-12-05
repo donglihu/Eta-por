@@ -5,6 +5,7 @@ import android.app.UiModeManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -50,6 +51,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 系统返回兜底：miuix NavDisplay 在栈底会把返回让给系统（PredictiveBackHandler
+        // enabled = backStack.size > 1），系统默认 finish 会让正在跑的会话随界面一起消失。
+        // 这里占一个低优先级回调（setContent 之后注册的 Compose 处理器优先级更高）：
+        // 只有没有任何页面/浮层消费返回时，才把任务移到后台，界面与导航栈原样保留。
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!moveTaskToBack(true)) {
+                    io.github.mangi.eta.core.AndroidAgentLogger.info(
+                        "system back at root: moveTaskToBack refused, ui stays",
+                    )
+                }
+            }
+        })
         var contentReady = false
         installStartupSplash { contentReady }
         enableEdgeToEdge()

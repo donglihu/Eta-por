@@ -31,10 +31,23 @@ class SystemSpeechRecognizerTest {
         }
     }
 
-    @Test fun configuredRecognitionServiceCanOmitBindPermission() {
+    @Test fun configuredRecognitionServiceIsPreferredWhenItDeclaresBindPermission() {
         val configured = ComponentName("com.google.android.tts", "GoogleTTSRecognitionService")
         assertEquals(
             configured,
+            SystemSpeechRecognizer.selectExternalService(
+                listOf(service(configured.packageName, configured.className, permission = BIND_SPEECH_RECOGNITION_SERVICE)),
+                "io.github.mangi.eta",
+                configured,
+            ),
+        )
+    }
+
+    @Test fun configuredServiceWithoutBindPermissionIsNotSelected() {
+        // 只声明 exported/enabled 但没带 BIND_SPEECH_RECOGNITION_SERVICE 的服务不是识别服务，
+        // 即使它正是用户配置的那一个也不能选。
+        val configured = ComponentName("com.google.android.tts", "GoogleTTSRecognitionService")
+        assertNull(
             SystemSpeechRecognizer.selectExternalService(
                 listOf(service(configured.packageName, configured.className)),
                 "io.github.mangi.eta",

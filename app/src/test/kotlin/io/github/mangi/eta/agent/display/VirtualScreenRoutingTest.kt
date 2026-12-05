@@ -16,23 +16,35 @@ import org.robolectric.annotation.Config
  * 原文件里按 [VirtualScreenRoutingPolicy] 断言「工具被改道到虚拟屏」「虚拟树缺失降级」
  * 「回退主屏授权」的七条用例随功能一起作废，只留下仍然成立的执行顺序口径。
  *
- * 保留原因：这条断言守的是「Root / 逐工具开关在工具真正派发之前就拦住」，
- * 与灵屏无关，删掉会让闸门顺序失去回归保护。
+ * 保留原因：这条断言守的是「逐工具开关在工具真正派发之前就拦住」，
+ * 删掉会让闸门顺序失去回归保护。
+ *
+ * 关于 Root：`tap` 等无障碍点击工具在 [io.github.mangi.eta.agent.tool.AgentToolRequirements]
+ * 里登记为 RootRequirement.NONE（无障碍点击本来就不需要 Root），所以这里不再断言 ROOT_REQUIRED。
+ * 真正生效的闸门是「设备直达工具开关」——关掉时必须在派发前拦下，不能落到具体工具实现。
  */
 @RunWith(EtaRobolectricTestRunner::class)
 @Config(sdk = [36])
 class VirtualScreenRoutingTest {
     @Test
-    fun rootAndDirectToolPermissionAreCheckedBeforeDispatch() {
-        var root = false
-        var direct = true
-        tools(root = { root }, direct = { direct }).use { tools ->
+    fun directToolPermissionIsCheckedBeforeDispatch() {
+        var direct = false
+        tools(direct = { direct }).use { tools ->
             val call = AgentModelClient.ToolCall("call", "tap", "{}")
-            assertEquals("ROOT_REQUIRED", JSONObject(tools.execute(call).content).getString("code"))
-            root = true; direct = false
             assertEquals(
                 "DEVICE_DIRECT_TOOLS_DISABLED",
-                JSONObject(tools.execute(call).content).getString("code")
+                JSONObject(tools.execute(call).content).getString("code"),
+            )
+        }
+    }
+
+    @Test
+    fun unknownToolIsRejectedBeforeAnyDispatch() {
+        tools().use { tools ->
+            val call = AgentModelClient.ToolCall("call", "definitely_not_a_tool", "{}")
+            assertEquals(
+                "UNKNOWN_TOOL",
+                JSONObject(tools.execute(call).content).getString("code"),
             )
         }
     }

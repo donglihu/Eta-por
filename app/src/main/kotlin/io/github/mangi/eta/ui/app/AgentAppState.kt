@@ -2401,6 +2401,13 @@ internal class AgentAppState(
                 updateConversation(targetConversationId, demoted, updateTimestamp = false)
             }
         }
+        // 纵深防御：steering 通道只承载文本。带图片的条目一旦进来就会被受理、随即出队，
+        // 图片跟着条目一起消失（用户只看到文字发出）。调用方本应提前拦下，这里再兜一次：
+        // 清掉插话标记后留在队首，等本轮收尾按正常队列发出，图片不丢。
+        if (item.pendingImages.isNotEmpty()) {
+            demoteToQueueHead()
+            return
+        }
         // 插话必须投给**这个会话自己的** run：以前取全局 currentRunId，多会话并行时
         // 后启动的会话会把它抢走，A 会话插的话被注入 B 会话的运行里，界面表现为串台。
         val activeRunId = conversationRuns.runIdOf(targetConversationId)
@@ -2535,6 +2542,30 @@ internal class AgentAppState(
         }
 
         if (homeState.isStreaming) {
+            // 运行内 steering 通道只承载文本（AgentRunController.steer 收的是 String，AgentLoop 也只
+            // 把它包成一段补充指令正文），图片无法随插话注入下一轮。所以「运行中带图片发送」必须在
+            // 这里就拦下：整条置队首、等当前运行自然收尾后优先发出，走完整的图片管线。
+            // 以前只有显式插话分支有这道守卫，运行中直接点发送没有，图片会随队列条目被 steer 取走
+            // 后静默丢弃——表现就是插话只发出文字，图片再也不出现。
+            if (!queueOnly && pendingImages.isNotEmpty()) {
+                val deferred = QueuedMessageUi(
+                    id = "queue-${UUID.randomUUID()}",
+                    content = prompt,
+                    pendingImages = pendingImages,
+                    pendingFileReferences = pendingFileReferences,
+                    immediateInterrupt = false,
+                )
+                updateCurrentConversation(
+                    state = AgentMessageQueueReducer.enqueueAtHead(homeState, deferred),
+                    updateTimestamp = false,
+                )
+                Toast.makeText(
+                    appContext,
+                    appContext.getString(R.string.chat_queue_steer_images_deferred),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                return
+            }
             if (queueOnly) {
                 // 长按发送：只入队，等当前运行自然收尾后发出。
                 val queued = QueuedMessageUi(
@@ -2555,20 +2586,8 @@ internal class AgentAppState(
                     content = prompt,
                     pendingImages = pendingImages,
                     pendingFileReferences = pendingFileReferences,
-                    immediateInterrupt = immediateInterrupt && pendingImages.isEmpty(),
+                    immediateInterrupt = true,
                 )
-                if (immediateInterrupt && pendingImages.isNotEmpty()) {
-                    updateCurrentConversation(
-                        state = AgentMessageQueueReducer.enqueueAtHead(homeState, queued),
-                        updateTimestamp = false,
-                    )
-                    Toast.makeText(
-                        appContext,
-                        appContext.getString(R.string.chat_queue_steer_images_deferred),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    return
-                }
                 updateCurrentConversation(
                     state = AgentMessageQueueReducer.enqueue(homeState, queued),
                     updateTimestamp = false,

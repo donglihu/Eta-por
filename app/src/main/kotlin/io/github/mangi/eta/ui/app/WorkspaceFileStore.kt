@@ -27,6 +27,8 @@ internal const val WORKSPACE_BINARY_SNIFF_BYTES: Int = 8000
 internal class WorkspaceFileStore(
     context: Context,
     private val backendFor: (File) -> FileToolBackend = ::workspaceBackend,
+    /** 浏览根；生产恒为 root 工作区，测试注入临时目录以免依赖真机路径。 */
+    rootPath: String = TerminalRuntime.ROOT_WORKSPACE_PATH,
 ) {
     private val appContext = context.applicationContext
 
@@ -36,7 +38,7 @@ internal class WorkspaceFileStore(
      * 不用 App 私有的 terminal-user/workspace：那里只有 proot 和 skill-backup，
      * 用户真正在用的项目、临时、产物都在 root 工作区。私有目录那个位置留给终端默认 cwd。
      */
-    private val root: File = File(TerminalRuntime.ROOT_WORKSPACE_PATH).canonicalFile
+    private val root: File = File(rootPath).canonicalFile
 
     /**
      * backend 只建一次。每次 new ShellProcessSupervisor 都会新起一条 shell 进程，

@@ -45,21 +45,30 @@ class WorkspaceFileStoreTest {
     @Test
     fun freshWorkspaceCanBeListedWithoutRuntimeInitialization() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
-        val store = WorkspaceFileStore(context)
-
-        assertTrue(store.list("").isEmpty())
+        // 浏览根是 root 工作区（真机路径由 TerminalRuntime.ROOT_WORKSPACE_PATH 决定），
+        // 纯 JVM 下不存在，因此注入一个临时目录来验证「空目录能列出来、且不抛异常」。
+        val root = File(context.cacheDir, "workspace-root-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val store = WorkspaceFileStore(context, rootPath = root.absolutePath)
+            assertTrue(store.list("").isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
         assertTrue(TerminalPrivateStorage.workspace(context.filesDir).isDirectory)
     }
 
     @Test
     fun existingWorkspaceFilesRemainVisible() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
-        val legacy = File(context.filesDir, "terminal/workspace").apply { mkdirs() }
-        File(legacy, "saved.txt").writeText("saved")
+        val root = File(context.cacheDir, "workspace-root-${System.nanoTime()}").apply { mkdirs() }
+        val saved = File(root, "saved.txt").apply { writeText("saved") }
+        try {
+            val entries = WorkspaceFileStore(context, rootPath = root.absolutePath).list("")
 
-        val entries = WorkspaceFileStore(context).list("")
-
-        assertEquals(listOf("saved.txt"), entries.map { it.path })
-        assertEquals("saved", File(legacy, "saved.txt").readText())
+            assertEquals(listOf("saved.txt"), entries.map { it.path })
+            assertEquals("saved", saved.readText())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

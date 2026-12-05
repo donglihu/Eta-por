@@ -401,8 +401,13 @@ fun AgentAppRoot(
     }
 
     fun popRoute() {
-        if (!navigator.pop()) {
-            (context as? Activity)?.finish()
+        if (navigator.pop()) return
+        // 返回栈已到首页：不再 finish 主界面。
+        // finish 会销毁整棵 Compose 树，正在跑的会话与界面状态一起消失；改为把任务移到后台，
+        // 界面、导航栈、侧栏状态与活跃 run 原样保留，用户从最近任务回来即可继续。
+        val activity = context as? Activity ?: return
+        if (!activity.moveTaskToBack(true)) {
+            AndroidAgentLogger.info("back at root: moveTaskToBack refused, ui stays")
         }
     }
 

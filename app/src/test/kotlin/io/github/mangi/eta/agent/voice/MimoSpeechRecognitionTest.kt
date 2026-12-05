@@ -101,7 +101,12 @@ class MimoSpeechRecognitionTest {
     }
 
     @Test fun validationUsesOnlyMimoCredentialsAndConfiguration() {
-        val settings = SpeechSettings(asr = AsrProvider.MIMO, mimoAsr = MimoAsrConfig(language = MimoAsrLanguage.ENGLISH))
+        // 识别默认关闭，validate 会直接放行；要验证凭据约束必须显式打开 recognitionEnabled。
+        val settings = SpeechSettings(
+            asr = AsrProvider.MIMO,
+            mimoAsr = MimoAsrConfig(language = MimoAsrLanguage.ENGLISH),
+            recognitionEnabled = true,
+        )
         validateSpeechSettings(settings, SpeechCredentials(mimoAsr = "test-key"), synthesis = false)
         assertEquals(SpeechErrorCode.CONFIGURATION, assertThrows(SpeechFailure::class.java) {
             validateSpeechSettings(settings, SpeechCredentials(), synthesis = false)

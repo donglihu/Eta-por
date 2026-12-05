@@ -115,7 +115,6 @@ import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
 import io.github.mangi.eta.ui.components.EtaPreferenceIcon
 import io.github.mangi.eta.ui.components.EtaSwitchPreference
 import io.github.mangi.eta.ui.components.EtaWindowDialog
-import io.github.mangi.eta.ui.components.LanguagePreference
 import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
 import io.github.mangi.eta.ui.components.ModelBrandMark
@@ -360,8 +359,18 @@ private fun SettingsPageContent(
                         startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Mic, tint = EtaPreferenceColors.Blue) },
                         onClick = { onNavigate(AppRoute.SpeechSettings) },
                     )
+
                     EtaPreferenceDivider()
-                    LanguagePreference(iconTint = EtaPreferenceColors.Blue)
+                    EtaArrowPreference(
+                        title = stringResource(R.string.route_github_account),
+                        startAction = {
+                            EtaPreferenceIcon(
+                                icon = Icons.Rounded.Code,
+                                tint = EtaPreferenceColors.Blue,
+                            )
+                        },
+                        onClick = { onNavigate(AppRoute.GitHubAccount) },
+                    )
 
                     EtaPreferenceDivider()
                     EtaArrowPreference(
@@ -852,24 +861,6 @@ private fun SettingsPageContent(
                             iconTint = EtaPreferenceColors.Blue,
                         )
                     }
-                }
-            }
-
-            item(key = "section_accounts") {
-                if (!sectionVisible("section_accounts")) return@item
-                EtaPreferenceGroupTitle(stringResource(R.string.settings_section_accounts))
-                EtaPreferenceGroup {
-                    EtaArrowPreference(
-                        title = stringResource(R.string.route_github_account),
-                        startAction = {
-                            EtaPreferenceIcon(
-                                icon = Icons.Rounded.Code,
-                                tint = EtaPreferenceColors.Blue,
-                            )
-                        },
-                        onClick = { onNavigate(AppRoute.GitHubAccount) },
-                    )
-
                 }
             }
 
@@ -1415,9 +1406,10 @@ private val SETTINGS_SEARCH_INDEX = listOf(
             R.string.settings_general,
             R.string.appearance_title,
             R.string.speech_settings_title,
+            R.string.route_github_account,
             R.string.data_backup_title,
         ),
-        keywords = "通用 外观 主题 深色 浅色 夜间 跟随系统 monet 取色 色彩 强调色 纯黑 模糊 顶栏 横移 返回 手势 预测性返回 界面缩放 字号 语言 语音 朗读 播报 tts 音色 语速 音调 发音人 语音识别 自动播报 备份 导入 导出 恢复 自动备份 周期 保留份数 备份格式 备份文件夹",
+        keywords = "通用 外观 主题 深色 浅色 夜间 跟随系统 monet 取色 色彩 强调色 纯黑 模糊 顶栏 横移 返回 手势 预测性返回 界面缩放 字号 语音 朗读 播报 tts 音色 语速 音调 发音人 语音识别 自动播报 github 账号 登录 仓库 令牌 token oauth 凭据 授权 断开 备份 导入 导出 恢复 自动备份 周期 保留份数 备份格式 备份文件夹",
     ),
     SettingsSearchEntry(
         sectionKey = "section_agent",
@@ -1494,14 +1486,6 @@ private val SETTINGS_SEARCH_INDEX = listOf(
             R.string.ui_only_take_over_with_agent_prefix_d17556,
         ),
         keywords = "系统集成 系统增强 能力增强 root 授权 超级用户 权限 magisk kernelsu ksu 框架 lsposed xposed 模块 作用域 语音唤醒 系统化 系统应用 gemini 一圈即搜 无障碍保护 受保护数据 系统助手 接管 助手 assistant 数字助理 默认助理 电源键 长按 语音助手 唤醒 唤醒词 默认应用 拨号 厂商助手 兼容 入口 小布 小爱 超级小爱 vivo 蓝心 蓝心小v oppo 自定义模型 前缀 agent 前缀 语音入口 侧键",
-    ),
-    SettingsSearchEntry(
-        sectionKey = "section_accounts",
-        labels = listOf(
-            R.string.settings_section_accounts,
-            R.string.route_github_account,
-        ),
-        keywords = "账号 连接 登录 github 账号 仓库 令牌 token oauth 凭据 授权 断开",
     ),
     SettingsSearchEntry(
         sectionKey = "section_diagnostics",

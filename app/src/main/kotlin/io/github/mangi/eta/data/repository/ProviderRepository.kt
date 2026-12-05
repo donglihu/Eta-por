@@ -153,12 +153,16 @@ internal object ProviderRepository {
         val current = allProviders()
         val existing = current.mapTo(mutableSetOf()) { it.id }
         val missing = BuiltinProviders.PROVIDERS.filter { it.id in kept && it.id !in existing }
-        if (missing.isNotEmpty()) insertProviders(missing)
+        // 首次插入必须带官方模型：BuiltinProviders 里只声明提供商，模型来自 OfficialModelCatalog。
+        // 少了这一步，全新安装的 OpenAI 条目模型列表为空，模型选择器里一个 OpenAI 模型都看不到。
+        if (missing.isNotEmpty()) insertProviders(missing.map(::seedOfficialModelsIfEmpty))
         // 目录修订号增量补齐（取自上游 3.3.4）：只对保留下来的内置条目做增量，
         // 不改变「不注入普通内置提供商」的定制口径。
         val appliedRevision = SettingsDataStore.officialModelCatalogRevision()
         if (appliedRevision < OfficialModelCatalog.CURRENT_REVISION) {
-            current.filter {
+            // 重新读一次：刚插入的条目不在上面的 current 快照里，漏掉它们会让新装的
+            // 内置项错过修订号补模型与 OpenAI 上下文窗口回填。
+            allProviders().filter {
                 it.isBuiltIn && it.authMode == ProviderAuthModes.API_KEY && BuiltinProviders.providerById(it.id) != null
             }.forEach { provider ->
                 val additions = if (ProviderSourceRegistry.resolve(provider) == ProviderSourceTypes.OPENAI) {
@@ -173,7 +177,7 @@ internal object ProviderRepository {
                 }
             }
             if (appliedRevision < 3) {
-                current.filter { ProviderSourceRegistry.resolve(it) == ProviderSourceTypes.OPENAI }.forEach { provider ->
+                allProviders().filter { ProviderSourceRegistry.resolve(it) == ProviderSourceTypes.OPENAI }.forEach { provider ->
                     providerById(provider.id)?.let { fillOpenAiContextWindows(it) }
                 }
             }

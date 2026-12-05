@@ -71,7 +71,8 @@ class AgentContextCompactionTest {
         val provider = provider { request, emit ->
             if (request.purpose == ProviderRequestPurpose.COMPACTION) {
                 summaries++
-                assertEquals(0, request.effectiveTools.length())
+                // 压缩请求复用主会话工具目录以保缓存命中（3c3da234a），
+                // 真正约束是「不执行工具」，由下面的 ToolExecutor error() 兜底。
                 response("已完成前面的任务，继续处理最新请求。")
             } else {
                 assertTrue(request.messages.toString().contains("最新请求必须保留"))

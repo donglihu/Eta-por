@@ -38,16 +38,28 @@ internal const val MAX_AGENT_IMAGE_BYTES = 12 * 1024 * 1024
  * 刻意不复用原图合同 [MAX_SCREEN_IMAGE_BYTES]（32 MiB）：那个上限回答的是「整张原图能不能传」，
  * 而截图走整张 PNG → Base64，不经 [ModelImageBudget] 压缩，闸门必须更紧。
  * 截图落盘属新设计，本轮不实现，只把闸门收敛并留日志。
+ *
+ * 注意：8M 像素的复杂画面（照片壁纸、渐变）PNG 可能超过 12 MiB。此时不是直接失败，
+ * 而是按 [SCREEN_BYTE_OVERFLOW_RETRY_SCALE] 继续缩小后重试，见 [AgentModelImageEncoder.screen]。
  */
 internal const val SCREEN_ENCODE_MAX_BYTES = 12 * 1024 * 1024
 
+/** 字节超限时每次重试的缩放系数；最多重试 [SCREEN_BYTE_OVERFLOW_MAX_RETRY] 次。 */
+internal const val SCREEN_BYTE_OVERFLOW_RETRY_SCALE = 0.7
+internal const val SCREEN_BYTE_OVERFLOW_MAX_RETRY = 3
+
 /**
- * 截图编码前的像素上界：400 万像素（ARGB_8888 位图约 16 MB）。
+ * 截图编码前的像素上界：800 万像素（ARGB_8888 位图约 32 MB）。
  *
  * [SCREEN_ENCODE_MAX_BYTES] 只约束「进 Base64 的字节」，管不到压缩前的峰值：位图 + BAOS + toByteArray 拷贝
- * + Base64 串会叠加成上百 MB。编码前先把像素数卡死，超出直接拒绝，不给压缩阶段把进程推到 OOM 的机会。
+ * + Base64 串会叠加成上百 MB。编码前先把像素数卡住，超出就按比例降采样，不给压缩阶段把进程推到 OOM 的机会。
+ *
+ * 为什么是 800 万而不是 400 万：400 万会在 1440×3200（460 万）与 1600×2560（410 万）这类 2K 屏、
+ * 折叠屏、平板上直接拒绝编码，表现为「截图功能静默失效」——调用方普遍用 runCatching 吞掉异常，
+ * 用户只看到截不出图。截图面积天然有界（等于屏幕像素），不像用户照片可以任意大，
+ * 因此这里放宽到覆盖真实屏幕，仍对极端尺寸保留降采样兜底。
  */
-internal const val SCREEN_MAX_PIXELS = 4_000_000L
+internal const val SCREEN_MAX_PIXELS = 8_000_000L
 
 /**
  * 聊天预览单边长边上限。
@@ -184,19 +196,80 @@ internal object AgentModelImageEncoder {
         bitmap: Bitmap,
         source: String,
     ): AgentModelClient.ModelImage {
-        // Bitmap 尚无文件编码，仅序列化一次 PNG；不缩放、不铺底、不转换像素。
         require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) { "图片位图不可用" }
+        // 截图正常等于屏幕像素，几乎不会超限；超限只可能来自异常大的显示或外接屏，
+        // 此时按比例降采样而不是拒绝——拒绝会让调用方的 runCatching 把整次截图静默变成 null。
+        val prepared = downscaleScreenIfNeeded(bitmap, source)
+        var current = prepared
+        try {
+            // 像素没超、但 PNG 字节超 12 MiB 的情况（照片壁纸、渐变、高噪点画面）同样不能直接失败：
+            // 继续按比例缩小重试，直到进闸门或重试次数用尽。
+            var attempt = 0
+            while (true) {
+                val encoded = runCatching {
+                    encodeScreenPng(current.bitmap, current.source, preserveOriginal = !current.scaled)
+                }
+                encoded.getOrNull()?.let { return it }
+                val failure = encoded.exceptionOrNull()
+                // 只有「字节超闸门」值得重试；其它异常（位图不可用、压缩失败）重试没意义。
+                val overflow = failure as? ScreenBytesOverflow
+                if (overflow == null || attempt >= SCREEN_BYTE_OVERFLOW_MAX_RETRY) throw failure!!
+                attempt++
+                // 先把新对象算出来再替换：shrinkForBytes 若抛 OOM，current 仍是旧值，
+                // finally 只会回收一次，不会重复 recycle 已经回收过的位图。
+                val previous = current
+                current = shrinkForBytes(previous, source, attempt, overflow.pendingBytes)
+                if (previous.scaled) previous.bitmap.recycle()
+            }
+        } finally {
+            if (current.scaled) current.bitmap.recycle()
+        }
+    }
+
+    /** PNG 字节超闸门时继续等比缩小；返回的新 bitmap 一定需要回收（scaled=true）。 */
+    private fun shrinkForBytes(
+        previous: PreparedScreenBitmap,
+        source: String,
+        attempt: Int,
+        pendingBytes: Int,
+    ): PreparedScreenBitmap {
+        val from = previous.bitmap
+        val targetWidth = (from.width * SCREEN_BYTE_OVERFLOW_RETRY_SCALE).toInt().coerceIn(1, from.width)
+        val targetHeight = (from.height * SCREEN_BYTE_OVERFLOW_RETRY_SCALE).toInt().coerceIn(1, from.height)
+        EtaTrace.log(
+            "image.screen",
+            "action=downscale reason=bytes attempt=$attempt pending=$pendingBytes " +
+                "limit=$SCREEN_ENCODE_MAX_BYTES from=${from.width}x${from.height} " +
+                "to=${targetWidth}x$targetHeight source=$source",
+        )
+        return PreparedScreenBitmap(
+            Bitmap.createScaledBitmap(from, targetWidth, targetHeight, true),
+            source,
+            scaled = true,
+        )
+    }
+
+    /** 超像素上界时按面积等比缩小；返回的 bitmap 需要调用方回收（scaled=true 时）。 */
+    private fun downscaleScreenIfNeeded(bitmap: Bitmap, source: String): PreparedScreenBitmap {
         val pixels = bitmap.width.toLong() * bitmap.height.toLong()
-        if (pixels > SCREEN_MAX_PIXELS) {
-            EtaTrace.log(
-                "image.screen",
-                "action=reject reason=pixels pixels=$pixels limit=$SCREEN_MAX_PIXELS " +
-                    "size=${bitmap.width}x${bitmap.height} source=$source",
-            )
-        }
-        require(pixels <= SCREEN_MAX_PIXELS) {
-            "图片像素过多：${bitmap.width}x${bitmap.height}"
-        }
+        if (pixels <= SCREEN_MAX_PIXELS) return PreparedScreenBitmap(bitmap, source, scaled = false)
+        val scale = sqrt(SCREEN_MAX_PIXELS.toDouble() / pixels.toDouble())
+        val targetWidth = (bitmap.width * scale).toInt().coerceIn(1, bitmap.width)
+        val targetHeight = (bitmap.height * scale).toInt().coerceIn(1, bitmap.height)
+        EtaTrace.log(
+            "image.screen",
+            "action=downscale reason=pixels pixels=$pixels limit=$SCREEN_MAX_PIXELS " +
+                "from=${bitmap.width}x${bitmap.height} to=${targetWidth}x$targetHeight source=$source",
+        )
+        val scaled = Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
+        return PreparedScreenBitmap(scaled, source, scaled = true)
+    }
+
+    private fun encodeScreenPng(
+        bitmap: Bitmap,
+        source: String,
+        preserveOriginal: Boolean,
+    ): AgentModelClient.ModelImage {
         val initialCapacity = minOf(
             bitmap.width * bitmap.height / 4,
             2 * 1024 * 1024,
@@ -219,20 +292,27 @@ internal object AgentModelImageEncoder {
                     "action=abort bytes=$pending limit=$SCREEN_ENCODE_MAX_BYTES " +
                         "size=${bitmap.width}x${bitmap.height} source=$source",
                 )
-                throw IllegalArgumentException("图片数据过大：$pending")
+                throw ScreenBytesOverflow(pending)
             }
         }
         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "图片编码失败" }
         val encoded = output.toByteArray()
-        if (encoded.isEmpty() || encoded.size > SCREEN_ENCODE_MAX_BYTES) {
+        // 有界流已经拦了绝大部分情况；这里兜住「刚好没触发 write 分支但总量仍超」的边角。
+        if (encoded.isEmpty()) {
+            EtaTrace.log(
+                "image.screen",
+                "action=reject bytes=0 limit=$SCREEN_ENCODE_MAX_BYTES " +
+                    "size=${bitmap.width}x${bitmap.height} source=$source",
+            )
+            throw IllegalArgumentException("图片编码结果为空")
+        }
+        if (encoded.size > SCREEN_ENCODE_MAX_BYTES) {
             EtaTrace.log(
                 "image.screen",
                 "action=reject bytes=${encoded.size} limit=$SCREEN_ENCODE_MAX_BYTES " +
                     "size=${bitmap.width}x${bitmap.height} source=$source",
             )
-        }
-        require(encoded.isNotEmpty() && encoded.size <= SCREEN_ENCODE_MAX_BYTES) {
-            "图片数据过大：${encoded.size}"
+            throw ScreenBytesOverflow(encoded.size)
         }
         return AgentModelClient.ModelImage(
             reference = "data:image/png;base64,${Base64.encodeToString(encoded, Base64.NO_WRAP)}",
@@ -241,9 +321,24 @@ internal object AgentModelImageEncoder {
             width = bitmap.width,
             height = bitmap.height,
             source = source,
-            preserveOriginal = true,
+            preserveOriginal = preserveOriginal,
         )
     }
+
+    private class PreparedScreenBitmap(
+        val bitmap: Bitmap,
+        val source: String,
+        val scaled: Boolean,
+    )
+
+    /**
+     * PNG 编码结果超过 [SCREEN_ENCODE_MAX_BYTES]。
+     *
+     * 单独建类型而不是复用 IllegalArgumentException：调用方要能区分
+     * 「画面太大，可以再缩一档重试」和「位图本身不可用，重试没意义」。
+     */
+    internal class ScreenBytesOverflow(val pendingBytes: Int) :
+        IllegalArgumentException("图片数据过大：$pendingBytes")
 
     /** 文件工具图片在发送模型前流式采样并按目标渠道预算编码为 JPEG。 */
     fun toolVision(

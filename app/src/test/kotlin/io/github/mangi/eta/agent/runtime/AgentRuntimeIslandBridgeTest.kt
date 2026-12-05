@@ -155,11 +155,16 @@ class AgentRuntimeIslandBridgeTest {
         val lifecycle = Robolectric.buildService(AgentRuntimeService::class.java).create()
         val service = lifecycle.get()
         try {
-            val activeField = AgentRuntimeService::class.java.getDeclaredField("activeSession").apply { isAccessible = true }
+            // activeSession 单字段已被 sessions: LinkedHashMap<runId, AgentRuntimeSession> 取代，
+            // onStop(runId) 按 runId 在 map 里查会话并取消，因此这里直接注入 map。
+            @Suppress("UNCHECKED_CAST")
+            val sessionsField = AgentRuntimeService::class.java
+                .getDeclaredField("sessions").apply { isAccessible = true }
+            val sessions = sessionsField.get(service) as MutableMap<String, AgentRuntimeSession>
             val bridgeField = AgentRuntimeService::class.java.getDeclaredField("islandBridge").apply { isAccessible = true }
             val serviceBridge = bridgeField.get(service) as AgentRuntimeIslandBridge
             val session = AgentRuntimeSession("runtime-run")
-            activeField.set(service, session)
+            sessions[session.runId] = session
             serviceBridge.start(request(session.runId))
             ShadowLooper.idleMainLooper()
             val stop = snapshot().stop
@@ -167,7 +172,7 @@ class AgentRuntimeIslandBridgeTest {
             ShadowLooper.idleMainLooper()
             assertTrue(session.controller.isCancelled)
             val replacement = AgentRuntimeSession("replacement")
-            activeField.set(service, replacement)
+            sessions[replacement.runId] = replacement
             stop.send()
             ShadowLooper.idleMainLooper()
             assertFalse(replacement.controller.isCancelled)
