@@ -19,9 +19,11 @@ import org.robolectric.annotation.Config
  * 保留原因：这条断言守的是「逐工具开关在工具真正派发之前就拦住」，
  * 删掉会让闸门顺序失去回归保护。
  *
- * 关于 Root：`tap` 等无障碍点击工具在 [io.github.mangi.eta.agent.tool.AgentToolRequirements]
- * 里登记为 RootRequirement.NONE（无障碍点击本来就不需要 Root），所以这里不再断言 ROOT_REQUIRED。
- * 真正生效的闸门是「设备直达工具开关」——关掉时必须在派发前拦下，不能落到具体工具实现。
+ * 关于工具选择：`tap` 等无障碍点击工具在
+ * [io.github.mangi.eta.agent.tool.AgentToolRequirements] 里是 RootRequirement.NONE，
+ * 也不在 DEVICE_DIRECT_TOOL_NAMES 里（无障碍点击本来就不需要 Root、也不受设备直达开关约束），
+ * 拿它验证闸门只会撞到参数校验。这里改用确实登记在 DEVICE_DIRECT_TOOL_NAMES 的
+ * `get_flashlight`，它同时是无参工具，闸门一旦漏掉就会真的执行。
  */
 @RunWith(EtaRobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -30,7 +32,7 @@ class VirtualScreenRoutingTest {
     fun directToolPermissionIsCheckedBeforeDispatch() {
         var direct = false
         tools(direct = { direct }).use { tools ->
-            val call = AgentModelClient.ToolCall("call", "tap", "{}")
+            val call = AgentModelClient.ToolCall("call", "get_flashlight", "{}")
             assertEquals(
                 "DEVICE_DIRECT_TOOLS_DISABLED",
                 JSONObject(tools.execute(call).content).getString("code"),

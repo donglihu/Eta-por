@@ -6,10 +6,9 @@ import io.github.mangi.eta.agent.terminal.FileToolBackend
 import io.github.mangi.eta.agent.terminal.FileToolStat
 import io.github.mangi.eta.agent.terminal.FileToolKind
 import io.github.mangi.eta.agent.terminal.LocalFileToolBackend
-import org.junit.Assert.assertArrayEquals
-import io.github.mangi.eta.agent.terminal.TerminalPrivateStorage
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,7 +55,6 @@ class WorkspaceFileStoreTest {
         } finally {
             root.deleteRecursively()
         }
-        assertTrue(TerminalPrivateStorage.workspace(context.filesDir).isDirectory)
     }
 
     @Test

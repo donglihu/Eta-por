@@ -144,12 +144,13 @@ class AgentPromptBuilderTest {
         assertTrue(messages.getJSONObject(2).getString("content").contains("只需 command"))
         assertTrue(messages.getJSONObject(2).getString("content").contains("同一轮最多读取一张"))
         assertTrue(messages.getJSONObject(2).getString("content").contains("观察返回内容后再读下一张"))
-        assertTrue(messages.getJSONObject(3).getString("content").contains("可调用 subagent 派发子智能体"))
+        // 专家创建段（expert_manage）恒定注入，占索引 3；subagent 段顺延到 4。
+        assertTrue(messages.getJSONObject(4).getString("content").contains("可调用 subagent 派发子智能体"))
         assertFalse(messages.systemContents().any { it.contains("网页浏览、读取") })
-        assertEquals("旧问题", messages.getJSONObject(4).getString("content"))
-        assertEquals("旧回答", messages.getJSONObject(5).getString("content"))
+        assertEquals("旧问题", messages.getJSONObject(5).getString("content"))
+        assertEquals("旧回答", messages.getJSONObject(6).getString("content"))
 
-        val currentContent = messages.getJSONObject(6).getJSONArray("content")
+        val currentContent = messages.getJSONObject(7).getJSONArray("content")
         assertEquals("当前问题", currentContent.getJSONObject(0).getString("text"))
         assertEquals(
             image.reference,
@@ -187,9 +188,11 @@ class AgentPromptBuilderTest {
         val systemContents = messages.systemContents()
         assertTrue(systemContents.any { it.contains("browser_use") })
         assertFalse(systemContents.any { it.contains("只需 command") })
-        assertTrue(messages.getJSONObject(2).getString("content").contains("可调用 subagent 派发子智能体"))
+        // 段序（terminalTools=false, browserTools=true）：
+        // 0 身份 / 1 浏览器 / 2 专家创建 / 3 subagent / 4 技能索引 / 5 user
+        assertTrue(messages.getJSONObject(3).getString("content").contains("可调用 subagent 派发子智能体"))
         val skillMessage = systemContents.single { it.contains("- screen-audit |") }
-        assertEquals(skillMessage, messages.getJSONObject(3).getString("content"))
+        assertEquals(skillMessage, messages.getJSONObject(4).getString("content"))
         assertTrue(skillMessage.contains("/data/data/io.github.mangi.eta/files/skills/{id}/SKILL.md"))
         assertFalse(skillMessage.contains("path="))
         assertFalse(skillMessage.contains("capabilities="))

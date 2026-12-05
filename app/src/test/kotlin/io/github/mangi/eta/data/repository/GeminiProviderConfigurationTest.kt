@@ -110,7 +110,13 @@ class GeminiProviderConfigurationTest {
         assertEquals(BuiltinProviders.GEMINI_ID, providers.last().id)
         assertEquals(source.id, SettingsDataStore.settings().selectedProviderId)
         assertEquals(source.models.single().id, SettingsDataStore.settings().selectedModelId)
-        assertEquals(3, providers.last().models.size)
+        // 断言「与官方目录一致」而不是写死条数：目录每加一个 Gemini 模型都要改测试，
+        // 而这条用例真正要守的是「首次插入带上了目录里的全部预置模型」。
+        assertEquals(
+            io.github.mangi.eta.data.provider.OfficialModelCatalog.modelsForProvider(providers.last())
+                .map { it.modelId },
+            providers.last().models.map { it.modelId },
+        )
     }
 
     @Test
