@@ -1429,15 +1429,6 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         )
     }
 
-    private fun requestStop() {
-        val session = sessions.values.firstOrNull { it -> !it.isTerminal }
-        if (session == null) {
-            dismissAndStop()
-            return
-        }
-        cancelRun(session.runId)
-    }
-
     private fun cancelRun(runId: String) {
         if (runId.isBlank()) return
         io.github.mangi.eta.core.EtaTrace.log("run.cancel", "runId=$runId")
@@ -1841,46 +1832,57 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     private fun showCapsuleWindow(wm: WindowManager) {
         if (!virtualDisplayState.value.active || capsuleView != null) return
         val capsule = createOverlayComposeView {
-            val controlRunId = controlRunId()
             AgentOverlayCapsule(
                 state = state.value,
                 expanded = capsuleExpanded.value,
                 yielded = capsuleYielded.value,
                 onToggleExpanded = ::toggleCapsule,
                 onCollapsedSettled = ::onCapsuleCollapsedSettled,
+                // 控制目标不在建窗时一次性捕获：胶囊窗口跨 run 存活（画布释放才撤窗），
+                // 早前这里建窗时捕获 controlRunId，虚拟屏换绑新 run 后暂停/停止/插话
+                // 仍打在旧 run 上；目标为空时停止还会走 requestStop() 取消「第一个
+                // 未终态会话」，把别的会话一起停掉。改为每个动作在点击时刻解析目标，
+                // 拿不到目标就什么都不做，绝不回落到「全部/第一个会话」。
                 onPause = {
                     VirtualDisplayController.setUserControlling(false)
-                    requestPause(controlRunId)
+                    controlRunId()?.let { requestPause(it) }
                 },
                 onResume = {
                     VirtualDisplayController.setUserControlling(false)
-                    requestResume(null)
+                    // 早前传 null：requestResume(null) 会恢复全部会话，
+                    // 多会话并发时别的会话被一起唤醒。只恢复虚拟屏绑定的那一次。
+                    controlRunId()?.let { requestResume(it) }
                 },
                 onStop = {
-                    val id = controlRunId
-                    if (id == null) requestStop() else cancelRun(id)
+                    // 只停虚拟屏当前绑定的 run；没有目标就什么都不停，
+                    // 不再用 requestStop() 猜「第一个未终态会话」。
+                    controlRunId()?.let { cancelRun(it) }
                 },
                 onSupplementModeChange = ::setCapsuleInputMode,
                 onDrag = ::dragCapsule,
                 onDragEnd = ::finishCapsuleDrag,
                 edgeCollapsed = capsuleEdgeCollapsed.value,
                 onSupplement = { text ->
-                    // 胶囊插话按 runId 精确投递：胶囊展示的就是这一次运行，
+                    // 胶囊插话按 runId 精确投递：胶囊展示的就是这一块虚拟屏的运行，
                     // 用会话 id 反查在多会话并发时会落错（串台），runId 不会。
-                    requestSupplement(
-                        text,
-                        conversationId = conversationIdOfRun(controlRunId.orEmpty()),
-                        runId = controlRunId.orEmpty(),
-                    )
+                    // 目标同样在点击时刻解析，不用建窗时捕获的旧值。
+                    val target = controlRunId()
+                    if (target != null) {
+                        requestSupplement(
+                            text,
+                            conversationId = conversationIdOfRun(target),
+                            runId = target,
+                        )
+                    }
                 },
                 virtualDisplay = virtualDisplayState.value,
                 onTakeOverVirtualDisplay = {
                     VirtualDisplayController.setUserControlling(true)
-                    requestPause(controlRunId)
+                    controlRunId()?.let { requestPause(it) }
                 },
                 onResumeVirtualDisplay = {
                     VirtualDisplayController.setUserControlling(false)
-                    requestResume(null)
+                    controlRunId()?.let { requestResume(it) }
                 },
                 onFullscreenVirtualDisplay = ::requestFullscreenVirtualDisplay,
                 onTapVirtualCanvas = { nx, ny, longPress ->
