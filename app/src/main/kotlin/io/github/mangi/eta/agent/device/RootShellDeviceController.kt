@@ -542,6 +542,8 @@ internal class RootShellDeviceController(
 
     fun pressKey(button: String, displayId: Int = Display.DEFAULT_DISPLAY): String {
         val normalized = button.uppercase()
+        // 先校验按键名，否则无效值会落到末尾的 Root 检查，被误报为无障碍未连接
+        if (normalized !in PRESS_KEY_BUTTONS) return invalidPressKeyButton()
         if (normalized == "PASTE" && !rootAvailable()) return rootRequired()
         AgentAccessibilityService.current()?.let { service ->
             when (normalized) {
@@ -589,7 +591,7 @@ internal class RootShellDeviceController(
                 "cmd statusbar expand-settings",
                 "press_key",
             ).let { JSONObject(it).put("button", normalized).toString() }
-            else -> return errorJson("INVALID_ARGUMENT", "button 仅支持 BACK/HOME/ENTER/RECENTS/PASTE/NOTIFICATIONS/QUICK_SETTINGS")
+            else -> return invalidPressKeyButton()
         }
         return inputCommand("input keyevent $keyCode", "press_key", displayId)
     }
@@ -1465,6 +1467,9 @@ internal class RootShellDeviceController(
 
     private fun rootRequired(): String = errorJson("ROOT_REQUIRED", "此操作需要设备 Root 权限")
 
+    private fun invalidPressKeyButton(): String =
+        errorJson("INVALID_ARGUMENT", "button 仅支持 ${PRESS_KEY_BUTTONS.joinToString("/")}")
+
     private fun scrollErrorJson(
         tool: String,
         direction: ScrollDirection?,
@@ -1673,5 +1678,6 @@ internal class RootShellDeviceController(
         private const val MAX_REPLACE_TEXT_CHARS = 4_000
         private const val MAX_CLIPBOARD_TEXT_CHARS = 20_000
         private val ROOT_OBSERVATION_IDS = AtomicLong(0)
+        private val PRESS_KEY_BUTTONS = setOf("BACK", "HOME", "ENTER", "RECENTS", "PASTE", "NOTIFICATIONS", "QUICK_SETTINGS")
     }
 }
