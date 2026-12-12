@@ -515,12 +515,17 @@ internal object AgentConversationStore {
      * 若老会话是计划态（plan_mode=1 而 run_mode=0），直接拿 run_mode 会把状态丢掉，
      * 用户看到的就是「本来就开着计划，升级后变普通，还点不回计划」。这里反向补一次。
      */
+    private fun normalizeRunMode(runMode: Int, planMode: Boolean): Int = when {
+        runMode != AGENT_RUN_MODE_NORMAL -> runMode
+        planMode -> AGENT_RUN_MODE_PLAN
+        else -> AGENT_RUN_MODE_NORMAL
+    }
+
     private val ConversationEntity.normalizedRunMode: Int
-        get() = when {
-            runMode != AGENT_RUN_MODE_NORMAL -> runMode
-            planMode -> AGENT_RUN_MODE_PLAN
-            else -> AGENT_RUN_MODE_NORMAL
-        }
+        get() = normalizeRunMode(runMode, planMode)
+
+    private val ConversationMetadata.normalizedRunMode: Int
+        get() = normalizeRunMode(runMode, planMode)
 
     private val ConversationMetadata.reasoningEffortValue: ReasoningEffort
         get() = ReasoningEffort.fromWireValue(reasoningEffort) ?: ReasoningEffort.DEFAULT
