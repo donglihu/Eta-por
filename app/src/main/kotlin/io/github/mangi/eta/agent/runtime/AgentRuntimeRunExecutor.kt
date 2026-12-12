@@ -116,7 +116,7 @@ internal class AgentRuntimeRunExecutor(
             "perf.run.begin",
             "runId=${request.runId.take(12)} op=${request.operation} " +
                 "history=${request.history.size} prompt=${request.prompt.length} " +
-                "images=${request.images.size} plan=${request.planMode}",
+                "images=${request.images.size} plan=${request.planMode} goal=${request.goalMode}",
         )
 
         /** 准备阶段各节点的单调时钟起点：只看相邻两行的差值就能定位慢在哪一步。 */
@@ -432,7 +432,14 @@ internal class AgentRuntimeRunExecutor(
                     }
                     AgentRuntimePolicy.constrain(rawSubagentConfig, currentPermissions())
                 },
-                capabilitiesProvider = { AgentToolCapabilities.capture(appContext).copy(planMode = request.planMode) },
+                capabilitiesProvider = {
+                AgentToolCapabilities.capture(appContext).copy(
+                    planMode = request.planMode,
+                    // 子代理不继承目标模式：目标面板属于主会话，子代理拿 goalMode 会去调
+                    // update_goal 抢主会话的终点。它只按派活方的 prompt 推进。
+                    goalMode = false,
+                )
+            },
                 configForOverride = { modelId, effort ->
                     val overridden = RuntimeConfigRepository.subagentRuntimeConfig(
                         request.config, overrideModelId = modelId, overrideEffortWire = effort,
@@ -620,7 +627,14 @@ internal class AgentRuntimeRunExecutor(
                     AgentRunCheckpointStore.saveTranscript(appContext, request.runId, transcript)
                     session.updateTranscript(transcript)
                 },
-                capabilitiesProvider = { executor.capabilitiesForRun(AgentToolCapabilities.capture(appContext).copy(planMode = request.planMode)) },
+                capabilitiesProvider = {
+                executor.capabilitiesForRun(
+                    AgentToolCapabilities.capture(appContext).copy(
+                        planMode = request.planMode,
+                        goalMode = request.goalMode,
+                    ),
+                )
+            },
                 prompt = request.prompt,
                 assistantScreenContext = request.assistantScreenContext,
                 // 无人值守定时任务：把运行契约（触发方式、交付方式、记事本）作为额外系统段注入，

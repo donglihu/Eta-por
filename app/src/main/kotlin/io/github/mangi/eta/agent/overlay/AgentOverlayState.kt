@@ -93,8 +93,9 @@ private fun AgentOverlayState.projectEvent(event: AgentEvent): AgentOverlayState
     is AgentEvent.UsageReceived,
     is AgentEvent.ToolImagesAttached,
     is AgentEvent.SubagentProgress,
-    // 计划清单与请求侧裁轮只影响会话面板，不影响浮层状态机。
+    // 计划清单、目标快照与请求侧裁轮只影响会话面板，不影响浮层状态机。
     is AgentEvent.PlanUpdated,
+    is AgentEvent.GoalUpdated,
     is AgentEvent.HistoryTrimmed,
     -> this
 }

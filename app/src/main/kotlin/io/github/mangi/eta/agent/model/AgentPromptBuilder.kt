@@ -30,6 +30,8 @@ internal object AgentPromptBuilder {
         virtualScreenFallbackEnabled: Boolean = false,
         customization: PromptCustomization = PromptCustomization(),
         planMode: Boolean = false,
+        /** 目标模式：注入「先定目标再推进」的约束；与 [planMode] 互斥。 */
+        goalMode: Boolean = false,
         /** 破甲模式：独立于自定义提示词，置顶注入；默认关闭。 */
         jailbreak: PromptJailbreak = PromptJailbreak(),
         /** 召唤的专家：定义会话的身份与方法论，紧跟破甲/计划段之后注入；默认无专家。 */
@@ -53,6 +55,7 @@ internal object AgentPromptBuilder {
             virtualScreenFallbackEnabled = virtualScreenFallbackEnabled,
             customization = customization,
             planMode = planMode,
+            goalMode = goalMode,
             jailbreak = jailbreak,
             expert = expert,
             toolGroupLoading = toolGroupLoading,
@@ -88,6 +91,8 @@ internal object AgentPromptBuilder {
         customization: PromptCustomization = PromptCustomization(),
         /** Plan 模式：系统提示尾部追加约束；执行边界不在此，改由审批闸门 + 提示词自约束负责。 */
         planMode: Boolean = false,
+        /** 目标模式：系统提示尾部追加目标约束；与 [planMode] 互斥，两者同真时以计划为准。 */
+        goalMode: Boolean = false,
         /** 破甲模式：置顶为第一条 system，只影响主代理，不参与 roleplay 与自定义提示词的版本语义。 */
         jailbreak: PromptJailbreak = PromptJailbreak(),
         /** 召唤的专家：身份与方法论，紧跟破甲/计划段之后；只影响主代理。 */
@@ -319,6 +324,9 @@ internal object AgentPromptBuilder {
         var ordered = messages
         expert?.takeIf { it.isActivePrompt() }?.let { active -> ordered = insertSystemFirst(ordered, expertBody(active, skillContext, skillToolsAvailable)) }
         if (planMode) ordered = insertSystemFirst(ordered, PLAN_MODE_INSTRUCTION)
+        // 目标模式与计划模式互斥：两者同时为真只可能是调用方把 runMode 写错，
+        // 这时保留计划段（更严格的执行边界），不再叠加第二段清单约束，免得模型两套口径打架。
+        if (goalMode && !planMode) ordered = insertSystemFirst(ordered, GOAL_MODE_INSTRUCTION)
         if (jailbreak.active) ordered = insertSystemFirst(ordered, jailbreakBody(jailbreak))
         return ordered
     }
@@ -496,4 +504,23 @@ internal object AgentPromptBuilder {
             "6. 用户在运行中补充新指令＝新的一轮：先用 " +
             io.github.mangi.eta.agent.tool.PlanModePolicy.PLAN_TOOL_NAME + " 更新清单再动手，" +
             "清单出来之前只允许只读查询。"
+
+    /**
+     * 目标模式的约束提示（**提示词级，不是工具级**）。
+     *
+     * 与 [PLAN_MODE_INSTRUCTION] 的差别只有一处，但这一处决定了两个模式不能共用一个布尔：
+     * 计划模式要求「先交清单再动手」，运行侧用计划闸门硬拦副作用工具；
+     * 目标模式不设这个前置条件——用户选目标是要 agent 自己把长任务推到终点，
+     * 先交清单会把第一轮卡在只读区。这里约束的是「目标要写死、进度要回写、不许偷换终点」。
+     */
+    internal val GOAL_MODE_INSTRUCTION: String =
+        "【目标模式：先钉住目标，再按目标推进】\n" +
+            "1. 本轮第一步调用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
+            " 写下目标：一句话说清最终交付结果与验收标准，并给出推进目标的步骤清单。\n" +
+            "2. 之后每开始或完成一步都用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
+            " 回写全量清单与状态，让用户随时看到进度；状态只有 pending / in_progress / done 三种。\n" +
+            "3. 目标只按用户的要求确定：不要自行缩小范围、替换终点或把「做了一部分」当成完成。\n" +
+            "4. 遇到目标本身不可行或与用户新指令冲突，先停下说明并更新目标，不要悄悄改口径。\n" +
+            "5. 用户补充新指令＝新的一轮：先核对目标是否仍成立，再更新清单后继续推进。\n" +
+            "6. 不得把「目标已列出」说成「已经完成」；完成与否以验收标准逐条对照后再说。"
 }

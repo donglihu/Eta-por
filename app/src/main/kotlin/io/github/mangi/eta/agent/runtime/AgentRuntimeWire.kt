@@ -113,6 +113,8 @@ internal object AgentRuntimeWire {
     const val KEY_CONVERSATION_ID: String = "conversation_id"
     private const val KEY_ASSISTANT_SCREEN_CONTEXT = "assistant_screen_context"
     private const val KEY_PLAN_MODE = "plan_mode"
+    /** 目标模式（runMode=2）的独立通道：与 [KEY_PLAN_MODE] 互斥，不复用布尔位。 */
+    private const val KEY_GOAL_MODE = "goal_mode"
     private const val KEY_MODEL_SESSION_ID = "model_session_id"
     private const val KEY_PROVIDER_ID = "provider_id"
     private const val KEY_PROVIDER_NAME = "provider_name"
@@ -194,8 +196,17 @@ internal object AgentRuntimeWire {
         val operation: String = OP_CHAT,
         val rewriteTargetMessageId: String? = null,
         val assistantScreenContext: String = "",
-        /** Plan 模式：Runtime 侧据此把写类工具从目录里摘掉，并在执行层拒绝越界调用。 */
+        /** Plan 模式：注入先计划约束、声明 update_plan，并开启计划闸门。 */
         val planMode: Boolean = false,
+        /**
+         * 目标模式（runMode=2）：与 [planMode] 互斥。
+         *
+         * 目标模式不注入计划约束、不开计划闸门、不声明 update_plan；它声明 update_goal，
+         * 由模型维护「目标描述 + 目标步骤」，写入会话的 goalText / goalSteps。
+         * 单独用一个字段而不是把 runMode 塞进 [planMode]，是为了让两个模式的运行时语义
+         * 各自可读，避免布尔压平后出现「目标模式误开计划闸门」。
+         */
+        val goalMode: Boolean = false,
     ) {
         // 旧入口沿用会话 handoff；无持久会话的入口以首个 run 为会话起点。
         val effectiveModelSessionId: String
@@ -342,6 +353,7 @@ internal object AgentRuntimeWire {
         AgentWireText.put(this, KEY_PROMPT, request.prompt, payloadDirectory)
         putString(KEY_ASSISTANT_SCREEN_CONTEXT, request.assistantScreenContext)
         putBoolean(KEY_PLAN_MODE, request.planMode)
+        putBoolean(KEY_GOAL_MODE, request.goalMode)
         putString(KEY_MODEL_SESSION_ID, request.modelSessionId)
         putString(KEY_PROVIDER_ID, request.config.providerId)
         putString(KEY_PROVIDER_NAME, request.config.providerName)
@@ -483,6 +495,7 @@ internal object AgentRuntimeWire {
                 require(it.length <= AssistantScreenContextProjection.MAX_CHARS) { "助理屏幕上下文超过容量预算" }
             },
             planMode = bundle.getBoolean(KEY_PLAN_MODE, false),
+            goalMode = bundle.getBoolean(KEY_GOAL_MODE, false),
             operation = bundle.getString("operation")?.also { require(it in setOf(OP_CHAT, OP_COMPACT, OP_REWRITE_REPLY)) } ?: OP_CHAT,
             rewriteTargetMessageId = bundle.getString("rewrite_target_message_id")?.also {
                 require(it.isNotBlank() && it.length <= 256) { "Invalid rewrite target" }
@@ -870,6 +883,13 @@ internal object AgentRuntimeWire {
                 putString("steps_json", event.stepsJson)
             }
 
+            is AgentEvent.GoalUpdated -> {
+                putString(KEY_TYPE, "goal_updated")
+                // 目标正文可能含换行与引号，长度已在产出侧限过；这里不截断，只原样搬运。
+                putString("goal", event.goal)
+                putString("steps_json", event.stepsJson)
+            }
+
             is AgentEvent.ToolFinished -> {
                 putString(KEY_TYPE, "tool_finished")
                 putInt("round", event.round)
@@ -1051,6 +1071,11 @@ internal object AgentRuntimeWire {
         )
 
         "plan_updated" -> AgentEvent.PlanUpdated(
+            stepsJson = bundle.getString("steps_json").orEmpty(),
+        )
+
+        "goal_updated" -> AgentEvent.GoalUpdated(
+            goal = bundle.getString("goal").orEmpty(),
             stepsJson = bundle.getString("steps_json").orEmpty(),
         )
 
