@@ -88,15 +88,6 @@ internal data class AgentChatUiState(
     val reasoningCapabilities: ModelReasoningCapabilities? = null,
     /** 会话运行模式：0=普通、1=计划、2=目标。取代二态 planMode 的持久化事实，PlanModeChip 三态循环。 */
     val runMode: Int = AGENT_RUN_MODE_NORMAL,
-    /**
-     * Plan 模式：先交清单再执行；清单提交前副作用工具会被运行侧拒绕（PLAN_REQUIRED_FIRST）。
-     *
-     * 从 [runMode] 派生，不再单独存字段。之前两个字段各存一份，`updateRunMode` 只写 runMode，
-     * planMode 永远停在旧值：切到计划后提示词不注入、update_plan 不声明，面板也不出来。
-     * 再加上下游漏传 runMode，就出现了「初始普通、点了不切换」（2026-12-12 反馈）。
-     */
-    val planMode: Boolean
-        get() = runMode == AGENT_RUN_MODE_PLAN,
     /** 计划清单：`update_plan` 产出，展示在会话框上方，可展开收起。 */
     val planSteps: List<PlanStepUi> = emptyList(),
     /** 目标模式的目标描述；runMode=2 时展示在面板标题下方，空串表示尚未设定。 */
@@ -129,6 +120,16 @@ internal data class AgentChatUiState(
     /** @ 引用：本次要带进上下文的历史消息（最多 3 条）；发送后清空。 */
     val pendingMessageRefs: List<MessageReferenceUi> = emptyList(),
 ) {
+    /**
+     * Plan 模式：先交清单再执行；清单提交前副作用工具会被运行侧拒绝（PLAN_REQUIRED_FIRST）。
+     *
+     * 从 [runMode] 派生，不再单独存字段。之前两个字段各存一份，`updateRunMode` 只写 runMode，
+     * planMode 永远停在旧值：切到计划后提示词不注入、update_plan 不声明，面板也不出来。
+     * 再加上下游漏传 runMode，就出现了「初始普通、点了不切换」（2026-12-12 反馈）。
+     */
+    val planMode: Boolean
+        get() = runMode == AGENT_RUN_MODE_PLAN
+
     val canCompactContext: Boolean get() = !isStreaming && messageEdit == null && history.any {
         !it.contextSummary && (it.role == "assistant" || it.role == "tool")
     }
