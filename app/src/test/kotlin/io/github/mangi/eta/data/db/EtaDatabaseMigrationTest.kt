@@ -226,7 +226,8 @@ class EtaDatabaseMigrationTest {
                 val tasks = database.scheduledTaskDao().allTasks()
                 assertEquals(emptyList<String>(), tasks.map { it.id })
             }
-            assertEquals(38, database.openHelper.readableDatabase.version)
+            // 跟着 schema 常量走，升版本时不用再改断言（38→39 漏改过一次，流水线红了一轮）。
+            assertEquals(ETA_DB_SCHEMA_VERSION, database.openHelper.readableDatabase.version)
         } finally {
             database.close()
             context.deleteDatabase(databaseName)
