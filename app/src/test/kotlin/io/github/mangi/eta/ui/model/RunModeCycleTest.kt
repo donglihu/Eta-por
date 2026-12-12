@@ -57,5 +57,5 @@ class RunModeCycleTest {
         assertFalse("默认必须是普通态，不是计划态", initial.planMode)
     }
 
-    private fun state(mode: Int) = AgentChatUiState(input = "", isStreaming = false, thinkingEnabled = false, runMode = mode)
+    private fun state(mode: Int) = AgentChatUiState(messages = emptyList(), input = "", isStreaming = false, thinkingEnabled = false, runMode = mode)
 }
