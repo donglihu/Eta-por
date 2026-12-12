@@ -32,6 +32,9 @@ class AgentToolRequirementsTest {
             // 常规目录不声明；它们仍登记在能力表里，否则白名单模式会把调用挡成 TOOL_NOT_AVAILABLE。
             io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.TOOL_UPDATE_MEMO,
             io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.TOOL_REPORT,
+            // 目标清单：goalMode=true 才由 AgentGoalToolCatalog 追加，默认档目录不声明，
+            // 因此同样不进全量目录比对（能力表里必须登记，白名单模式才不会被滤成 TOOL_NOT_AVAILABLE）。
+            io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME,
         )
         assertEquals(AgentToolRequirements.toolNames - executionOnly, tools.names())
         executionOnly.forEach { name -> assertFalse("$name 仅保留执行兼容，不再向模型暴露", name in tools.names()) }
