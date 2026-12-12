@@ -20,6 +20,8 @@ import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.core.safeStackTrace
+import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_NORMAL
+import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_PLAN
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
 import io.github.mangi.eta.ui.model.AgentMessageUi
