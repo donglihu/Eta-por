@@ -1104,15 +1104,19 @@ internal class AgentAppState(
 
     /** 会话运行模式循环：0=普通、1=计划、2=目标。 */
     fun updateRunMode(newMode: Int) {
-        if (homeState.runMode == newMode) return
+        // 值域保护：三态只有 0/1/2。越界值会让 chip 文案落到 else 分支、面板判定也错位。
+        val mode = newMode.coerceIn(AGENT_RUN_MODE_NORMAL, AGENT_RUN_MODE_GOAL)
+        if (homeState.runMode == mode) return
         // 从普通切走＝新开一轮，旧清单必须清空；PLAN↔GOAL 之间交叉切换是同一轮，
         // 清单（计划待办/目标步骤）继续沿用，不清空。
         // 目标描述不随切回普通清空：它是用户对本会话终点的设定，重新切回目标时还要用；
         // 真正要作废旧目标时由模型在新一轮 update_goal 覆盖。
+        // planMode 不再单独存：它由 runMode 派生，这里只改 runMode 一份事实，
+        // 运行时读到的 planMode 自然跟着变（之前两份各存一份，这就是切了不生效的根因）。
         if (homeState.runMode == AGENT_RUN_MODE_NORMAL) {
-            updateCurrentConversation(homeState.copy(runMode = newMode, planSteps = emptyList(), goalSteps = emptyList()))
+            updateCurrentConversation(homeState.copy(runMode = mode, planSteps = emptyList(), goalSteps = emptyList()))
         } else {
-            updateCurrentConversation(homeState.copy(runMode = newMode))
+            updateCurrentConversation(homeState.copy(runMode = mode))
         }
         if (selectedConversationId != null) persistConversations()
     }
@@ -2985,8 +2989,8 @@ internal class AgentAppState(
         // 那一刻 homeState 可能已经切到别的会话（或正在收排队消息），开关就被读成 false。
         // 重写回复与压缩不是用户新开的一轮，不参与 plan。
         val planModeForRun = state.planMode && operation == AgentRuntimeWire.OP_CHAT
-        // 目标模式同理取派发时的快照，且与计划模式互斥（runMode 三态，planMode 已由 store 保证在
-        // runMode==1 时为真）。两者同真只可能是脏数据，这时让计划胜出，与 PromptBuilder 的口径一致。
+        // 目标模式同理取派发时的快照，且与计划模式互斥。planMode 现在由 runMode 直接派生
+        // （get() = runMode == 1），两者不可能同真；保留互斥判断只为兼容旧快照，口径仍以计划优先。
         val goalModeForRun =
             state.runMode == AGENT_RUN_MODE_GOAL && !planModeForRun && operation == AgentRuntimeWire.OP_CHAT
         // 发送即绑定：会话记住本轮实际使用的模型，回落到默认模型时也随之更新。

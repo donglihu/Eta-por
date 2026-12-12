@@ -180,10 +180,8 @@ internal fun AgentChatBody(
     reasoningEffort: ReasoningEffort,
     availableReasoningEfforts: List<ReasoningEffort>,
     reasoningCapabilities: ModelReasoningCapabilities?,
-    /** Plan 模式开关与计划清单（会话框上方面板）。 */
-    planMode: Boolean = false,
-    /** 会话运行模式：0=普通、1=计划、2=目标。 */
-    runMode: Int = 0,
+    /** 会话运行模式：0=普通、1=计划、2=目标。：不给默认值，漏传直接编译失败（曾因漏传静默退化成普通态）。 */
+    runMode: Int,
     /** 计划清单：不给默认值——漏传会直接编译失败，而不是静默让面板永远不显示。 */
     planSteps: List<io.github.mangi.eta.ui.model.PlanStepUi>,
     /** 目标模式步骤清单；与 [planSteps] 同构。 */
@@ -387,6 +385,7 @@ internal fun AgentChatBody(
             reasoningEffort = reasoningEffort,
             availableReasoningEfforts = availableReasoningEfforts,
             reasoningCapabilities = reasoningCapabilities,
+            runMode = runMode,
             planSteps = planSteps,
             goalSteps = goalSteps,
             goalText = goalText,
@@ -505,9 +504,8 @@ private fun AgentChatScaffold(
     reasoningEffort: ReasoningEffort,
     availableReasoningEfforts: List<ReasoningEffort>,
     reasoningCapabilities: ModelReasoningCapabilities?,
-    planMode: Boolean = false,
-    /** 会话运行模式：0=普通、1=计划、2=目标。 */
-    runMode: Int = 0,
+    /** 会话运行模式：0=普通、1=计划、2=目标。：不给默认值，漏传直接编译失败（曾因漏传静默退化成普通态）。 */
+    runMode: Int,
     /** 计划清单：不给默认值——漏传会直接编译失败，而不是静默让面板永远不显示。 */
     planSteps: List<io.github.mangi.eta.ui.model.PlanStepUi>,
     /** 目标模式步骤清单。 */
@@ -634,6 +632,7 @@ private fun AgentChatScaffold(
                 planSteps = planSteps,
                 goalSteps = goalSteps,
                 goalText = goalText,
+                runMode = runMode,
                 onRunModeChange = onRunModeChange,
                 onClearPlan = onClearPlan,
                 onClearGoal = onClearGoal,
@@ -1445,9 +1444,8 @@ private fun AgentChatBottomBar(
     reasoningEffort: ReasoningEffort,
     availableReasoningEfforts: List<ReasoningEffort>,
     reasoningCapabilities: ModelReasoningCapabilities?,
-    planMode: Boolean = false,
-    /** 会话运行模式：0=普通、1=计划、2=目标。 */
-    runMode: Int = 0,
+    /** 会话运行模式：0=普通、1=计划、2=目标。：不给默认值，漏传直接编译失败（曾因漏传静默退化成普通态）。 */
+    runMode: Int,
     /** 计划清单：不给默认值——漏传会直接编译失败，而不是静默让面板永远不显示。 */
     planSteps: List<io.github.mangi.eta.ui.model.PlanStepUi>,
     /** 目标模式步骤清单。 */

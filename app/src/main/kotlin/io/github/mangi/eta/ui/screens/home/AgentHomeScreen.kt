@@ -76,7 +76,6 @@ internal fun AgentHomeScreen(
             reasoningEffort = state.reasoningEffort,
             availableReasoningEfforts = state.availableReasoningEfforts,
             reasoningCapabilities = state.reasoningCapabilities,
-            planMode = state.runMode == 1,
             planSteps = state.planSteps,
             runMode = state.runMode,
             goalSteps = state.goalSteps,

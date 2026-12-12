@@ -164,7 +164,9 @@ internal object AgentConversationStore {
                                     thinkingEnabled = state.reasoningEffort.enablesReasoning,
                                     reasoningEffort = state.reasoningEffort.wireValue,
                                     appliedRuntimeRunIdsJson = json.encodeToString(state.appliedRuntimeRunIds),
-                                    planMode = state.planMode,
+                                    // 旧二态列由 runMode 回填：schema 39 之后 plan_mode 只是冗余镜像，
+                                    // 不再从 state.planMode 读，避免派生值与持久化值两份各自漂移。
+                                    planMode = state.runMode == AGENT_RUN_MODE_PLAN,
                                     planStepsJson = state.planStepsJson,
                                     runMode = state.runMode,
                                     goalText = state.goalText,
@@ -422,9 +424,8 @@ internal object AgentConversationStore {
             thinkingEnabled = conversation.reasoningEffortValue.enablesReasoning,
             reasoningEffort = conversation.reasoningEffortValue,
             modelId = conversation.modelId,
-            planMode = conversation.planMode,
             planSteps = io.github.mangi.eta.ui.model.PlanStepsCodec.decode(conversation.planStepsJson),
-            runMode = conversation.runMode,
+            runMode = conversation.normalizedRunMode,
             goalText = conversation.goalText,
             goalSteps = io.github.mangi.eta.ui.model.PlanStepsCodec.decode(conversation.goalStepsJson),
         ).let { original ->
@@ -500,13 +501,24 @@ internal object AgentConversationStore {
         thinkingEnabled = conversation.reasoningEffortValue.enablesReasoning,
         reasoningEffort = conversation.reasoningEffortValue,
         modelId = conversation.modelId,
-        planMode = conversation.planMode,
         planSteps = io.github.mangi.eta.ui.model.PlanStepsCodec.decode(conversation.planStepsJson),
-        runMode = conversation.runMode,
+        runMode = conversation.normalizedRunMode,
         goalText = conversation.goalText,
         goalSteps = io.github.mangi.eta.ui.model.PlanStepsCodec.decode(conversation.goalStepsJson),
     )
 
+
+    /**
+     * 旧库归一：schema 39 之前只存二态 `plan_mode`，`run_mode` 是迁移时补的默认 0。
+     * 若老会话是计划态（plan_mode=1 而 run_mode=0），直接拿 run_mode 会把状态丢掉，
+     * 用户看到的就是「本来就开着计划，升级后变普通，还点不回计划」。这里反向补一次。
+     */
+    private val ConversationEntity.normalizedRunMode: Int
+        get() = when {
+            runMode != AGENT_RUN_MODE_NORMAL -> runMode
+            planMode -> AGENT_RUN_MODE_PLAN
+            else -> AGENT_RUN_MODE_NORMAL
+        }
 
     private val ConversationMetadata.reasoningEffortValue: ReasoningEffort
         get() = ReasoningEffort.fromWireValue(reasoningEffort) ?: ReasoningEffort.DEFAULT
