@@ -32,6 +32,9 @@ internal object AgentToolCatalog {
             // 这不是 2026-11-18「不按 plan 阶段硬过滤」的反悔：那条讲的是**阶段**（同一轮
             // 里交清单前后工具目录不变），这里过滤的是**开关**（本 run 压根不是计划 run）。
             if (capabilities.planMode) AgentPlanToolCatalog.appendTo(tools)
+            // 目标清单：只有启用目标模式的会话才声明。与计划模式互斥（runMode 三态），
+            // 两者同时为真属于调用方错误，两个工具都声明会让模型在同一轮里交两份清单。
+            if (capabilities.goalMode) AgentGoalToolCatalog.appendTo(tools)
             AgentContextAppToolCatalog.appendTo(tools)
             // 主动提问：模型自己需要用户拍板时用，和系统拦截共用同一张卡。
             AgentAskToolCatalog.appendTo(tools)

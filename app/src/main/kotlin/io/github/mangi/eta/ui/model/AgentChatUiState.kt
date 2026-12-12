@@ -88,8 +88,14 @@ internal data class AgentChatUiState(
     val reasoningCapabilities: ModelReasoningCapabilities? = null,
     /** Plan 模式：先交清单再执行；清单提交前副作用工具会被运行侧拒绝（PLAN_REQUIRED_FIRST）。 */
     val planMode: Boolean = false,
+    /** 会话运行模式：0=普通、1=计划、2=目标。取代二态 planMode 的持久化事实，PlanModeChip 三态循环。 */
+    val runMode: Int = AGENT_RUN_MODE_NORMAL,
     /** 计划清单：`update_plan` 产出，展示在会话框上方，可展开收起。 */
     val planSteps: List<PlanStepUi> = emptyList(),
+    /** 目标模式的目标描述；runMode=2 时展示在面板标题下方，空串表示尚未设定。 */
+    val goalText: String = "",
+    /** 目标模式的目标步骤清单 JSON；与 [planSteps] 同构，runMode=2 时承载目标待办。 */
+    val goalSteps: List<PlanStepUi> = emptyList(),
     val pendingImages: List<PendingImageUi> = emptyList(),
     val pendingFileReferences: List<PendingFileReferenceUi> = emptyList(),
     /** 技能引用：长按技能栏加入，发送时把 SKILL.md 正文块拼在用户消息前；发送后清空。 */
@@ -460,3 +466,8 @@ internal sealed interface AgentPalettePayload {
     /** 模型：点一下直接切换。 */
     data class SwitchModel(val modelId: String) : AgentPalettePayload
 }
+
+/** 会话运行模式：0=普通、1=计划、2=目标。三态共用一枚胶囊循环，持久化在会话行 run_mode 列。 */
+internal const val AGENT_RUN_MODE_NORMAL: Int = 0
+internal const val AGENT_RUN_MODE_PLAN: Int = 1
+internal const val AGENT_RUN_MODE_GOAL: Int = 2

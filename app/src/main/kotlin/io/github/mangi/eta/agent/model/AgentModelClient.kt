@@ -12,6 +12,7 @@ import io.github.mangi.eta.agent.roleplay.RoleplayRunContext
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import io.github.mangi.eta.agent.tool.AgentToolRequirements
+import io.github.mangi.eta.agent.tool.GoalModePolicy
 import io.github.mangi.eta.agent.tool.PlanModePolicy
 import io.github.mangi.eta.core.StableLogType
 import io.github.mangi.eta.data.model.AnthropicProviderSetting
@@ -126,6 +127,13 @@ internal object AgentModelClient {
         toolResultSpill: ((toolName: String, toolCallId: String, content: String) -> String?)? = null,
         /** `update_plan` 是否可用：只有主会话的计划面板算数，子代理与复盘不得覆盖它。 */
         planToolsEnabled: Boolean = true,
+        /**
+         * `update_goal` 是否可用：与 [planToolsEnabled] 同理，只有主会话的目标面板算数。
+         *
+         * 目标模式与计划模式是两个开关位：这里独立，避免「子代理关了计划工具」连带
+         * 把主会话的目标工具也关掉（或反过来）。
+         */
+        goalToolsEnabled: Boolean = true,
         /**
          * 是否允许按组延迟加载工具。
          *
@@ -458,6 +466,7 @@ internal object AgentModelClient {
             virtualScreenFallbackEnabled = initialCapabilities.virtualScreenFallbackEnabled,
             customization = customization,
             planMode = initialCapabilities.planMode,
+            goalMode = initialCapabilities.goalMode,
             jailbreak = jailbreak,
             expert = activeExpert,
             toolGroupLoading = groupLoadingEnabled,
@@ -482,7 +491,7 @@ internal object AgentModelClient {
         val transcript = JSONArray()
         // 旧 history 中的无效消息可能在组装时被跳过，系统边界不能由 history 条数倒推。
         val systemCount = AgentPromptBuilder.buildSystemMessages(
-            config, skillContext, memoryContext, initialCapabilities.rootAvailable, roleplayContext, executionContext, initialCapabilities.virtualScreenEnabled, initialCapabilities.virtualScreenFallbackEnabled, customization, initialCapabilities.planMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, initialToolNames, extraSystemContext,
+            config, skillContext, memoryContext, initialCapabilities.rootAvailable, roleplayContext, executionContext, initialCapabilities.virtualScreenEnabled, initialCapabilities.virtualScreenFallbackEnabled, customization, initialCapabilities.planMode, initialCapabilities.goalMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, initialToolNames, extraSystemContext,
         ).length()
         val tools = initialTools
         // 只在请求侧丢最老轮次：数据库与界面一条不删；系统提示、记忆与当前输入永不裁。
@@ -519,7 +528,7 @@ internal object AgentModelClient {
                 // 重建时技能索引判据要跟「这一轮下发的目录」走：Root 授权变化可能让
                 // skills_read 一起进出目录，拿首轮的名字集合会把索引和目录重新拆开。
                 val systemMessages = AgentPromptBuilder.buildSystemMessages(
-                    config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext, executionContext, capabilities.virtualScreenEnabled, capabilities.virtualScreenFallbackEnabled, customization, capabilities.planMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, toolNames(nextTools), extraSystemContext,
+                    config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext, executionContext, capabilities.virtualScreenEnabled, capabilities.virtualScreenFallbackEnabled, customization, capabilities.planMode, capabilities.goalMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, toolNames(nextTools), extraSystemContext,
                 )
                 for (index in 0 until systemMessages.length()) {
                     messages.put(index, systemMessages.getJSONObject(index))
@@ -592,6 +601,22 @@ internal object AgentModelClient {
                             .getOrNull()?.optBoolean("ok") == true
                         if (accepted) planGate.onPlanAccepted()
                         published
+                    }
+                } else if (call.name == GoalModePolicy.GOAL_TOOL_NAME) {
+                    // 与 update_plan 同两道门，但各自独立判定：目标模式不参与计划闸门，
+                    // 所以这里不能借用 planGate 的 accepted 语义，只做「谁有权写这块面板」的校验。
+                    if (!goalToolsEnabled) {
+                        ToolResult(
+                            JSONObject().put("ok", false).put("code", GoalModePolicy.CODE_GOAL_TOOL_DISABLED)
+                                .put("message", GoalModePolicy.goalToolDisabledMessage()).toString(),
+                        )
+                    } else if (!initialCapabilities.goalMode) {
+                        ToolResult(
+                            JSONObject().put("ok", false).put("code", GoalModePolicy.CODE_GOAL_MODE_OFF)
+                                .put("message", GoalModePolicy.goalModeOffMessage()).toString(),
+                        )
+                    } else {
+                        publishGoal(call, onEvent)
                     }
                 } else if (!planGate.allowsTool(call.name)) {
                     // Plan 模式首步：先给清单，别先动手。拒绝理由写清楚，模型下一轮就会改走 update_plan。
@@ -742,6 +767,54 @@ internal object AgentModelClient {
             JSONObject().put("ok", true).put("count", normalized.length())
                 .put("steps", normalized)
                 .put("message", "计划已更新并显示在会话框上方；按计划清单继续推进。")
+                .toString(),
+        )
+    }
+
+    /**
+     * `update_goal` 的执行体：与 [publishPlan] 同构，只校验、归一与广播，不落库。
+     *
+     * 与计划的差别只有两处，都是目标模式自己的语义：
+     * 1. `goal` 是必填的一句话终点，缺了就整条拒绝——没有目标的「目标清单」等于普通待办；
+     * 2. `steps` 可以缺席（只改目标不改步骤），缺席时下发空清单由界面按「尚未拆步」展示。
+     */
+    private fun publishGoal(call: ToolCall, onEvent: (AgentEvent) -> Unit): ToolResult {
+        val root = runCatching { JSONObject(call.argumentsJson) }.getOrNull()
+        if (root == null) {
+            return ToolResult(
+                JSONObject().put("ok", false).put("code", "GOAL_ARGS_INVALID")
+                    .put("message", "目标参数不是合法 JSON，目标未更新").toString(),
+            )
+        }
+        val goal = root.optString("goal")
+            .ifBlank { root.optString("text") }
+            .trim()
+            .take(GoalModePolicy.MAX_GOAL_TEXT_CHARS)
+        if (goal.isEmpty()) {
+            return ToolResult(
+                JSONObject().put("ok", false).put("code", "GOAL_TEXT_MISSING")
+                    .put("message", "缺少 goal（一句话写清最终交付结果与验收标准），目标未更新").toString(),
+            )
+        }
+        val steps = root.optJSONArray("steps") ?: root.optJSONObject("goal")?.optJSONArray("steps")
+        val normalized = JSONArray()
+        for (index in 0 until (steps?.length() ?: 0)) {
+            val item = steps?.optJSONObject(index) ?: continue
+            if (normalized.length() >= GoalModePolicy.MAX_GOAL_STEPS) break
+            val text = item.optString("text").ifBlank { item.optString("step") }.trim()
+            if (text.isEmpty()) continue
+            normalized.put(
+                JSONObject()
+                    .put("text", text.take(MAX_PLAN_STEP_CHARS))
+                    .put("status", item.optString("status")),
+            )
+        }
+        val payload = normalized.toString()
+        onEvent(AgentEvent.GoalUpdated(goal = goal, stepsJson = payload))
+        return ToolResult(
+            JSONObject().put("ok", true).put("goal", goal).put("count", normalized.length())
+                .put("steps", normalized)
+                .put("message", "目标已更新并显示在会话框上方；按目标清单继续推进。")
                 .toString(),
         )
     }

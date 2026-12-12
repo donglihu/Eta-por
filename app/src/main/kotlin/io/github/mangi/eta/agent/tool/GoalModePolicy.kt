@@ -1,0 +1,33 @@
+package io.github.mangi.eta.agent.tool
+
+/**
+ * 目标模式（runMode=2）的运行时口径。
+ *
+ * 与 [PlanModePolicy] 是两条独立通道，刻意不共用常量：
+ * 计划模式关心「先交清单再动手」（闸门 + 只读白名单），目标模式关心「把长期目标与步骤
+ * 钉在会话上」，不设执行前置条件。把两者压成一个布尔会让目标模式误开计划闸门，
+ * 表现就是「选了目标却连只读之外的任何动作都被 PLAN_REQUIRED_FIRST 拒掉」。
+ */
+internal object GoalModePolicy {
+    /** 目标工具名：主会话维护目标描述与目标步骤的唯一入口。 */
+    const val GOAL_TOOL_NAME = "update_goal"
+
+    /** 本 run 没有开目标模式，但模型调了 update_goal。 */
+    const val CODE_GOAL_MODE_OFF = "GOAL_MODE_OFF"
+
+    /** 子代理 / 体验复盘不得覆盖主会话的目标面板。 */
+    const val CODE_GOAL_TOOL_DISABLED = "GOAL_TOOL_DISABLED"
+
+    /** 目标描述的最大长度：面板标题行只显示一行，超长会被省略号吃掉，限制在可读范围。 */
+    const val MAX_GOAL_TEXT_CHARS = 200
+
+    /** 目标步骤数与计划清单同口径，由 AgentModelClient 的 MAX_PLAN_STEP_CHARS 一起约束。 */
+    const val MAX_GOAL_STEPS = 40
+
+    fun goalModeOffMessage(): String =
+        "本次运行未启用目标模式，$GOAL_TOOL_NAME 未执行；" +
+            "直接按用户要求推进任务，不要输出目标清单，也不要用文字代替清单。"
+
+    fun goalToolDisabledMessage(): String =
+        "目标清单只由主会话维护，本次调用未生效。"
+}

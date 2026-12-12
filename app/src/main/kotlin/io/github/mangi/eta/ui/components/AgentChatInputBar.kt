@@ -100,6 +100,9 @@ import io.github.mangi.eta.data.model.ReasoningEffort
 import androidx.compose.ui.platform.LocalContext
 import io.github.mangi.eta.ui.app.ChatDraftStore
 import io.github.mangi.eta.ui.model.AgentCommand
+import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_GOAL
+import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_NORMAL
+import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_PLAN
 import io.github.mangi.eta.ui.model.AgentPaletteEntry
 import io.github.mangi.eta.ui.model.CommandPaletteUi
 import io.github.mangi.eta.ui.model.commandPaletteEntries
@@ -156,9 +159,9 @@ internal fun AgentChatInputBar(
     reasoningEffort: ReasoningEffort,
     availableReasoningEfforts: List<ReasoningEffort>,
     reasoningCapabilities: ModelReasoningCapabilities?,
-    /** Plan 模式开关：显示在思考图标右侧，开着时本轮只读、只产出计划。 */
-    planMode: Boolean = false,
-    onPlanModeChange: (Boolean) -> Unit = {},
+    /** 运行模式开关：0=普通、1=计划、2=目标。显示在思考图标右侧，计划态本轮只读只产出计划。 */
+    runMode: Int = 0,
+    onRunModeChange: (Int) -> Unit = {},
     pendingImages: List<PendingImageUi>,
     pendingFileReferences: List<PendingFileReferenceUi>,
     pendingSkillRefs: List<SkillReferenceUi> = emptyList(),
@@ -808,12 +811,13 @@ internal fun AgentChatInputBar(
                                 )
                             }
 
-                            // Plan 开关紧跟思考图标：两者都是「这一轮怎么跑」的设置，放一起最好找。
+                            // 运行模式开关紧跟思考图标：两者都是「这一轮怎么跑」的设置，放一起最好找。
                             // 运行中也允许切换：改的是下一轮的策略，不必等当前任务结束。
+                            // 三态循环：普通 -> 计划 -> 目标 -> 普通。
                             PlanModeChip(
-                                active = planMode,
+                                runMode = runMode,
                                 enabled = true,
-                                onClick = { onPlanModeChange(!planMode) },
+                                onClick = { onRunModeChange((runMode + 1) % 3) },
                             )
                         }
                     }
@@ -1195,20 +1199,23 @@ private fun reasoningEffortLabel(effort: ReasoningEffort): String = stringResour
 /** Plan 开关：一枚小胶囊，选中才填浅底；宽度压在 30dp 内，右侧按钮的位置不会被它挤走。 */
 @Composable
 private fun PlanModeChip(
-    active: Boolean,
+    runMode: Int,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 三态循环：0=普通、1=计划、2=目标。普通态不着色，计划用主色，目标用第三色区分。
+    val active = runMode != AGENT_RUN_MODE_NORMAL
+    val accent = if (runMode == AGENT_RUN_MODE_GOAL) MiuixTheme.colorScheme.onTertiaryContainer else MiuixTheme.colorScheme.primary
     val container by animateColorAsState(
-        targetValue = if (active) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+        targetValue = if (active) accent.copy(alpha = 0.12f) else Color.Transparent,
         animationSpec = tween(durationMillis = 160),
         label = "plan_chip_container",
     )
     val content by animateColorAsState(
         targetValue = when {
             !enabled -> MiuixTheme.colorScheme.disabledOnSecondaryVariant
-            active -> MiuixTheme.colorScheme.primary
+            active -> accent
             else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
         },
         animationSpec = tween(durationMillis = 160),
@@ -1221,7 +1228,13 @@ private fun PlanModeChip(
     )
     val metrics = LocalChatInputActionMetrics.current
     Text(
-        text = stringResource(R.string.chat_plan_mode_chip),
+        text = stringResource(
+            when (runMode) {
+                AGENT_RUN_MODE_GOAL -> R.string.chat_goal_mode_chip
+                AGENT_RUN_MODE_PLAN -> R.string.chat_plan_mode_chip
+                else -> R.string.chat_run_mode_chip_off
+            },
+        ),
         style = MiuixTheme.textStyles.footnote1,
         color = content,
         maxLines = 1,

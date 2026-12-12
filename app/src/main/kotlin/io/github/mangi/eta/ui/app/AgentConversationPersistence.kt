@@ -69,6 +69,10 @@ internal class AgentConversationPersistence(initial: AgentConversationStore.Snap
         /** Plan 模式开关与计划清单：跟着会话行一起落库，切会话不丢。 */
         val planMode: Boolean = false,
         val planStepsJson: String = "",
+        /** 会话运行模式（0/1/2）与目标模式字段：与 runMode/goal* 同步落库。 */
+        val runMode: Int = 0,
+        val goalText: String = "",
+        val goalStepsJson: String = "",
     ) {
         constructor(state: AgentChatHomeUiState, title: String, updatedAt: Long) : this(
             title, updatedAt, state.reasoningEffort, state.appliedRuntimeRunIds,
@@ -77,12 +81,16 @@ internal class AgentConversationPersistence(initial: AgentConversationStore.Snap
             state.lastModelUsage,
             state.planMode,
             io.github.mangi.eta.ui.model.PlanStepsCodec.encode(state.planSteps),
+            state.runMode,
+            state.goalText,
+            io.github.mangi.eta.ui.model.PlanStepsCodec.encode(state.goalSteps),
         )
 
         fun sameMetadata(other: Content): Boolean =
             title == other.title && updatedAt == other.updatedAt && reasoningEffort == other.reasoningEffort &&
                 appliedRuntimeRunIds == other.appliedRuntimeRunIds && roleplay == other.roleplay &&
                 roleplayMessages == other.roleplayMessages && modelId == other.modelId && lastModelUsage == other.lastModelUsage &&
-                planMode == other.planMode && planStepsJson == other.planStepsJson
+                planMode == other.planMode && planStepsJson == other.planStepsJson &&
+                runMode == other.runMode && goalText == other.goalText && goalStepsJson == other.goalStepsJson
     }
 }

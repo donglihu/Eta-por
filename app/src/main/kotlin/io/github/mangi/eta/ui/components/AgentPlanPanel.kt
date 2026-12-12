@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -98,7 +99,13 @@ private val StepIndexMinWidth = 20.dp
  * 位置：贴在输入框上方（同一列内、输入栏之上），不是浮在屏幕顶部也不是盖住会话。
  * 用户始终能同时看到「待办」和「输入框」，两者是一条连续的底部区域。
  *
- * 标题固定为「任务待办」，状态不写进标题：
+ * 两种模式共用这一个面板，靠 [goal] 切换语义而不是复制一份组件：
+ * 计划模式传 null（标题「任务待办」，右上角叉号清计划清单）；
+ * 目标模式传目标描述（标题换成目标那一句、下面再挂一行进度），叉号清目标。
+ * 复制一份的好处只有「互不影响」，代价是折叠动画、嵌套滑动拦截、高度上限这些
+ * 反复调过的细节要维护两遍——这正是把两种模式做成同一个面板的原因。
+ *
+ * 标题固定，状态不写进标题：
  * 进度胶囊给总账（0/8 完成），行内的「进行中」胶囊给当前那一步，
  * 两处合起来已经说清状态，标题再挂一个「执行中／已结束」只会和二者打架。
  *
@@ -107,6 +114,10 @@ private val StepIndexMinWidth = 20.dp
  *
  * 版式：卡片纵向顺序是「展开列表 → 1dp 分隔线 → 标题行」，标题行坐最下面。
  * 面板底部对齐输入框，因此标题行位置固定，列表变长只向上生长。
+ *
+ * 目标模式的一个例外：还没有步骤但已有目标时也要出面板——用户选了目标，
+ * 模型可能还在第一轮思考，「目标已经钉住」本身就是要立刻可见的反馈，
+ * 不能因为 steps 为空就把整张卡藏掉。这种状态下只出标题行，不画展开箭头。
  */
 @Composable
 internal fun AgentPlanPanel(
@@ -114,11 +125,17 @@ internal fun AgentPlanPanel(
     isRunning: Boolean,
     modifier: Modifier = Modifier,
     expandedKey: String? = null,
-    /** 右上角叉号：清空本会话的任务清单。默认非空，保证按钮始终在。 */
+    /** 目标模式的目标描述；null＝计划模式（标题用「任务待办」）。 */
+    goal: String? = null,
+    /** 右上角叉号：清空本会话的任务清单（计划模式）或目标（目标模式）。默认非空，保证按钮始终在。 */
     onClear: () -> Unit = {},
 ) {
-    if (steps.isEmpty()) return
+    val goalText = goal?.trim()?.takeIf { it.isNotEmpty() }
+    if (steps.isEmpty() && goalText == null) return
+    // 目标在、步骤还没来：只有标题行可画，箭头没有可展开的东西，收起它。
+    val hasSteps = steps.isNotEmpty()
     var expanded by rememberSaveable(expandedKey) { mutableStateOf(false) }
+    val expandable = hasSteps
     val planScrollState = rememberScrollState()
     // 拦截面板的嵌套滑动：面板可滚时全部自己吃掉；到顶/到底后也不再往下传，
     // 避免会话列表被面板的滑动带着跑。
@@ -165,6 +182,10 @@ internal fun AgentPlanPanel(
     val maxExpandedHeight = minOf(PlanExpandedMaxHeight, screenHeight * PlanExpandedMaxScreenRatio)
     val done = steps.count { it.isDone }
     val state = planPanelState(steps, isRunning)
+    // 目标正文最多两行：标题行是常驻的，目标写成一段就会把输入框顶下去。
+    val goalLines = remember(goalText) {
+        goalText?.let { text -> if (text.length > 40) 2 else 1 } ?: 1
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -183,9 +204,21 @@ internal fun AgentPlanPanel(
         // 面板停在输入框上沿，整张卡是底部对齐的，标题行作为最后一个子项被钉在原地：
         // 列表长高时只往上顶，标题行不动，视线锚点始终贴着输入框。
         // 反过来（标题在前）一展开就会把标题推离输入框，折叠／展开两次视线都要重新找位置。
+        // 目标正文：放在最上面（列表之上）。顺序是「目标 → 步骤 → 标题行」，
+        // 因为目标是这张卡存在的理由，步骤只是它的拆解；反过来读起来像「一堆待办在追一个没人说的目标」。
+        // 目标不随展开/收起隐藏：收起时更要知道这轮到底在冲什么。
+        goalText?.let { text ->
+            Text(
+                text = text,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = goalLines,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         AnimatedVisibility(
-            visible = expanded,
-            // 面板停在底部（输入框正上方），所以展开要往上长：expandFrom = Bottom 让内容
+            visible = expanded && hasSteps,
             // 从下沿往上铺，收起时也从下沿往下缩。默认的 Top 方向在底部停靠的布局里
             // 看起来是「内容往下掉」，和「点击向上展开」的直觉相反。
             //
@@ -278,23 +311,35 @@ internal fun AgentPlanPanel(
             ) {
                 // 标题图标用「空心选中复选框」：方框描边、勾是描边，不填底色。
                 // 不用实心 CheckBox——标题行是常驻装饰，实心色块会和右侧的主色进度胶囊抢视觉。
+                // 目标模式换成「目标/准星」语义的图标，并把着色改成第三色，和计划胶囊的主色区分开。
                 Icon(
-                    imageVector = Icons.Outlined.CheckBox,
+                    imageVector = if (goalText != null) Icons.Outlined.Flag else Icons.Outlined.CheckBox,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
-                    tint = MiuixTheme.colorScheme.primary,
+                    tint = if (goalText != null) {
+                        MiuixTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MiuixTheme.colorScheme.primary
+                    },
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = stringResource(R.string.chat_plan_title_tasks),
+                    text = if (goalText != null) {
+                        stringResource(R.string.chat_goal_title)
+                    } else {
+                        stringResource(R.string.chat_plan_title_tasks)
+                    },
                     style = MiuixTheme.textStyles.headline2,
                     fontWeight = FontWeight.SemiBold,
                     color = MiuixTheme.colorScheme.onSurface,
                     maxLines = 1,
                 )
-                Spacer(modifier = Modifier.width(10.dp))
-                ProgressBadge(done = done, total = steps.size)
-                if (!expanded) {
+                // 目标模式且还没有步骤：没有可统计的总账，进度胶囊会显示 0/0，读起来像 bug。
+                if (hasSteps) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    ProgressBadge(done = done, total = steps.size)
+                }
+                if (!expanded && hasSteps) {
                     // 折叠态挂当前步骤摘要：吃掉剩余宽度，超出用省略号收尾。
                     planFocusStep(steps)?.let { focus ->
                         Spacer(modifier = Modifier.width(8.dp))
@@ -310,18 +355,23 @@ internal fun AgentPlanPanel(
                 }
             }
             Spacer(modifier = Modifier.width(6.dp))
-            PlanHeaderIconButton(
-                // 面板停在底部：折叠时箭头朝上（点了向上展开），展开时箭头朝下（点了收回去）。
-                icon = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                contentDescription = stringResource(
-                    if (expanded) R.string.chat_plan_collapse else R.string.chat_plan_expand,
-                ),
-                onClick = { expanded = !expanded },
-            )
-            Spacer(modifier = Modifier.width(2.dp))
+            // 没有步骤就没有可展开的内容：箭头点了只会让分隔线闪一下，直接不画。
+            if (expandable) {
+                PlanHeaderIconButton(
+                    // 面板停在底部：折叠时箭头朝上（点了向上展开），展开时箭头朝下（点了收回去）。
+                    icon = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                    contentDescription = stringResource(
+                        if (expanded) R.string.chat_plan_collapse else R.string.chat_plan_expand,
+                    ),
+                    onClick = { expanded = !expanded },
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+            }
             PlanHeaderIconButton(
                 icon = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.chat_plan_clear),
+                contentDescription = stringResource(
+                    if (goalText != null) R.string.chat_goal_clear else R.string.chat_plan_clear,
+                ),
                 onClick = onClear,
             )
         }

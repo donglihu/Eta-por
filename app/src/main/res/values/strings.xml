@@ -2356,7 +2356,13 @@
     <string name="task_completion_capsule_stopped">已停止</string>
     <!-- Plan 模式：输入框开关 + 会话框上方的任务清单 -->
     <string name="chat_plan_mode_chip">计划</string>
+    <!-- 三态运行模式开关：普通 / 计划 / 目标 -->
+    <string name="chat_goal_mode_chip">目标</string>
+    <string name="chat_run_mode_chip_off">普通</string>
     <string name="chat_plan_title_tasks">任务待办</string>
+    <!-- 目标模式：同一块面板换成目标语义，标题与清除提示都要跟着换 -->
+    <string name="chat_goal_title">当前目标</string>
+    <string name="chat_goal_clear">清除目标</string>
     <string name="chat_plan_progress_done">%1$d/%2$d 完成</string>
     <string name="chat_plan_step_active">进行中</string>
     <string name="chat_plan_expand">展开计划</string>

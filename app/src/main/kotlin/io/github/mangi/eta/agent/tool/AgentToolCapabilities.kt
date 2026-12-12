@@ -45,6 +45,13 @@ internal data class AgentToolCapabilities(
      * 既有的危险动作审查闸门（审批卡）决定，不再按工具名做目录级硬过滤。
      */
     val planMode: Boolean = false,
+    /**
+     * Goal 模式标记（runMode=2）：与 [planMode] 互斥。
+     *
+     * 只用于目录声明 `update_goal` 与注入目标约束；执行边界仍由审批闸门 + 提示词决定。
+     * 计划闸门不看这个位——目标模式不要求先交清单，任何副作用工具照常可调。
+     */
+    val goalMode: Boolean = false,
 ) {
     fun unavailableCode(name: String): String? {
         if (name in setOf(

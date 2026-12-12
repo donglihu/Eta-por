@@ -12,7 +12,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import java.io.File
 
 /** 结构版本的唯一来源：@Database 与自检页共用，文案里不再写字面量。 */
-internal const val ETA_DB_SCHEMA_VERSION = 38
+internal const val ETA_DB_SCHEMA_VERSION = 39
 
 /**
  * 隔离动作本身失败时的可观测出口。
@@ -120,6 +120,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
                         MIGRATION_35_36,
                         MIGRATION_36_37,
                         MIGRATION_37_38,
+                        MIGRATION_38_39,
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { createTextChunkCleanup(db) }
@@ -836,6 +837,24 @@ internal abstract class EtaDatabase : RoomDatabase() {
             )
             database.execSQL("DROP TABLE IF EXISTS agent_task_runs")
             database.execSQL("DROP TABLE IF EXISTS agent_tasks")
+        }
+
+        /**
+         * 38 → 39：会话运行模式（普通/计划/目标）。
+         *
+         * - `run_mode` 替代二态 `plan_mode`：0=普通、1=计划、2=目标。存量 `plan_mode=1` 的会话回填成 1，
+         *   `plan_mode=0` 保持 0，目标模式由新的 `goal_steps_json` 承载。
+         * - 目标模式字段：`run_mode=2` 时，`goal_text` 存持久目标描述、`goal_steps_json` 存目标步骤清单。
+         * - 走幂等写法：入列前查 PRAGMA、逐行 `UPDATE` 只对回填前置条件成立时执行，两条来源路径都能落库。
+         */
+        internal val MIGRATION_38_39 = Migration(38, 39) { database ->
+            database.addColumnIfMissing("conversations", "run_mode", "INTEGER NOT NULL DEFAULT 0")
+            database.addColumnIfMissing("conversations", "goal_text", "TEXT NOT NULL DEFAULT ''")
+            database.addColumnIfMissing("conversations", "goal_steps_json", "TEXT NOT NULL DEFAULT ''")
+            // 回填：plan_mode 开关升级为 run_mode 值。逐行幂等，重复跑也不重复设错。
+            database.execSQL(
+                "UPDATE conversations SET run_mode = 1 WHERE plan_mode = 1 AND run_mode = 0"
+            )
         }
 
         /** 只在列不存在时 ALTER，供 [MIGRATION_32_33] 合并两条来源路径。 */

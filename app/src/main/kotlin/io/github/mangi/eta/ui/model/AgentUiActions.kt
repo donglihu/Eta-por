@@ -9,8 +9,12 @@ sealed interface AgentHomeAction {
     data class ReasoningEffortChanged(val effort: ReasoningEffort) : AgentHomeAction
     /** 会话框开关：切 Plan 模式（先规划再执行）。 */
     data class PlanModeChanged(val enabled: Boolean) : AgentHomeAction
+    /** 会话运行模式循环：0=普通、1=计划、2=目标；面板上三态点按。 */
+    data class RunModeChanged(val runMode: Int) : AgentHomeAction
     /** 任务清单右上角叉号：清掉本会话的计划，不删消息。 */
     data object ClearPlan : AgentHomeAction
+    /** 目标面板右上角叉号：清掉本会话的目标描述与目标步骤，runMode 不变，不删消息。 */
+    data object ClearGoal : AgentHomeAction
     data class ModelSelected(val modelId: String) : AgentHomeAction
     data class SubmitMessage(val text: String) : AgentHomeAction
 

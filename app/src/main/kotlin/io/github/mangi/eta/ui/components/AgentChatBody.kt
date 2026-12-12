@@ -115,6 +115,7 @@ import io.github.mangi.eta.ui.model.ToolAccessUiState
 import io.github.mangi.eta.ui.model.ToolToggleItem
 import io.github.mangi.eta.ui.model.AgentContextUsageUi
 import io.github.mangi.eta.ui.model.PlanStepUi
+import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_GOAL
 import io.github.mangi.eta.ui.model.AgentMessageUi
 import io.github.mangi.eta.ui.model.MessageReferenceUi
 import io.github.mangi.eta.ui.model.AgentModelPickerUiState
@@ -181,10 +182,19 @@ internal fun AgentChatBody(
     reasoningCapabilities: ModelReasoningCapabilities?,
     /** Plan 模式开关与计划清单（会话框上方面板）。 */
     planMode: Boolean = false,
+    /** 会话运行模式：0=普通、1=计划、2=目标。 */
+    runMode: Int = 0,
     /** 计划清单：不给默认值——漏传会直接编译失败，而不是静默让面板永远不显示。 */
     planSteps: List<io.github.mangi.eta.ui.model.PlanStepUi>,
+    /** 目标模式步骤清单；与 [planSteps] 同构。 */
+    goalSteps: List<io.github.mangi.eta.ui.model.PlanStepUi> = emptyList(),
+    /** 目标模式的目标描述：面板标题换语义、正文常驻；空串＝还没设定目标。 */
+    goalText: String = "",
     onPlanModeChange: (Boolean) -> Unit = {},
+    onRunModeChange: (Int) -> Unit = {},
     onClearPlan: () -> Unit,
+    /** 目标面板叉号：清目标描述与目标步骤；与 [onClearPlan] 分开，两个面板清的是两份数据。 */
+    onClearGoal: () -> Unit = {},
     pendingImages: List<PendingImageUi>,
     pendingFileReferences: List<PendingFileReferenceUi>,
     pendingSkillRefs: List<SkillReferenceUi> = emptyList(),
@@ -377,10 +387,12 @@ internal fun AgentChatBody(
             reasoningEffort = reasoningEffort,
             availableReasoningEfforts = availableReasoningEfforts,
             reasoningCapabilities = reasoningCapabilities,
-            planMode = planMode,
             planSteps = planSteps,
-            onPlanModeChange = onPlanModeChange,
+            goalSteps = goalSteps,
+            goalText = goalText,
+            onRunModeChange = onRunModeChange,
             onClearPlan = onClearPlan,
+            onClearGoal = onClearGoal,
             pendingImages = pendingImages,
             pendingFileReferences = pendingFileReferences,
             pendingSkillRefs = pendingSkillRefs,
@@ -494,10 +506,19 @@ private fun AgentChatScaffold(
     availableReasoningEfforts: List<ReasoningEffort>,
     reasoningCapabilities: ModelReasoningCapabilities?,
     planMode: Boolean = false,
+    /** 会话运行模式：0=普通、1=计划、2=目标。 */
+    runMode: Int = 0,
     /** 计划清单：不给默认值——漏传会直接编译失败，而不是静默让面板永远不显示。 */
     planSteps: List<io.github.mangi.eta.ui.model.PlanStepUi>,
+    /** 目标模式步骤清单。 */
+    /** 目标模式的目标描述：面板标题换语义、正文常驻；空串＝还没设定目标。 */
+    goalText: String = "",
+    goalSteps: List<io.github.mangi.eta.ui.model.PlanStepUi> = emptyList(),
     onPlanModeChange: (Boolean) -> Unit = {},
+    onRunModeChange: (Int) -> Unit = {},
     onClearPlan: () -> Unit,
+    /** 目标面板叉号：清目标描述与目标步骤；与 [onClearPlan] 分开，两个面板清的是两份数据。 */
+    onClearGoal: () -> Unit = {},
     pendingImages: List<PendingImageUi>,
     pendingFileReferences: List<PendingFileReferenceUi>,
     pendingSkillRefs: List<SkillReferenceUi> = emptyList(),
@@ -610,10 +631,12 @@ private fun AgentChatScaffold(
                 reasoningEffort = reasoningEffort,
                 availableReasoningEfforts = availableReasoningEfforts,
                 reasoningCapabilities = reasoningCapabilities,
-                planMode = planMode,
                 planSteps = planSteps,
-                onPlanModeChange = onPlanModeChange,
+                goalSteps = goalSteps,
+                goalText = goalText,
+                onRunModeChange = onRunModeChange,
                 onClearPlan = onClearPlan,
+                onClearGoal = onClearGoal,
                 pendingImages = pendingImages,
                 pendingFileReferences = pendingFileReferences,
             pendingSkillRefs = pendingSkillRefs,
@@ -1423,10 +1446,19 @@ private fun AgentChatBottomBar(
     availableReasoningEfforts: List<ReasoningEffort>,
     reasoningCapabilities: ModelReasoningCapabilities?,
     planMode: Boolean = false,
+    /** 会话运行模式：0=普通、1=计划、2=目标。 */
+    runMode: Int = 0,
     /** 计划清单：不给默认值——漏传会直接编译失败，而不是静默让面板永远不显示。 */
     planSteps: List<io.github.mangi.eta.ui.model.PlanStepUi>,
+    /** 目标模式步骤清单。 */
+    /** 目标模式的目标描述：面板标题换语义、正文常驻；空串＝还没设定目标。 */
+    goalText: String = "",
+    goalSteps: List<io.github.mangi.eta.ui.model.PlanStepUi> = emptyList(),
     onPlanModeChange: (Boolean) -> Unit = {},
+    onRunModeChange: (Int) -> Unit = {},
     onClearPlan: () -> Unit,
+    /** 目标面板叉号：清目标描述与目标步骤；与 [onClearPlan] 分开，两个面板清的是两份数据。 */
+    onClearGoal: () -> Unit = {},
     pendingImages: List<PendingImageUi>,
     pendingFileReferences: List<PendingFileReferenceUi>,
     pendingSkillRefs: List<SkillReferenceUi> = emptyList(),
@@ -1581,10 +1613,13 @@ private fun AgentChatBottomBar(
             // 为什么能放回 bottomBar：面板自带高度上限 + 内部滚动，展开态不会把槽位撑爆；
             // 面板里的手势被 nestedScroll 锁在自己身上，不会再带着消息列表一起滚。
             AgentPlanPanel(
-                steps = planSteps,
+                steps = if (runMode == AGENT_RUN_MODE_GOAL) goalSteps else planSteps,
                 isRunning = isStreaming,
                 expandedKey = draftKey,
-                onClear = onClearPlan,
+                // 目标模式传目标正文：面板据此换标题、把目标钉在最上面，并把叉号指向 clearGoal。
+                // 计划模式传 null，保持「任务待办」的原语义。
+                goal = if (runMode == AGENT_RUN_MODE_GOAL) goalText else null,
+                onClear = if (runMode == AGENT_RUN_MODE_GOAL) onClearGoal else onClearPlan,
                 modifier = Modifier.padding(bottom = 6.dp),
             )
             AgentChatInputBar(
@@ -1599,8 +1634,8 @@ private fun AgentChatBottomBar(
                 reasoningEffort = reasoningEffort,
                 availableReasoningEfforts = availableReasoningEfforts,
                 reasoningCapabilities = reasoningCapabilities,
-                planMode = planMode,
-                onPlanModeChange = onPlanModeChange,
+                runMode = runMode,
+                onRunModeChange = onRunModeChange,
                 pendingImages = pendingImages,
                 pendingFileReferences = pendingFileReferences,
             pendingSkillRefs = pendingSkillRefs,

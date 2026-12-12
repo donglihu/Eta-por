@@ -42,6 +42,12 @@ internal data class ConversationEntity(
     @ColumnInfo(name = "plan_mode", defaultValue = "0") val planMode: Boolean = false,
     /** 计划清单 JSON（步骤文本 + 状态）；空串表示这个会话还没有计划。 */
     @ColumnInfo(name = "plan_steps_json", defaultValue = "''") val planStepsJson: String = "",
+    /** 会话运行模式：0=普通、1=计划、2=目标。取代二态 plan_mode，存量由迁移回填。 */
+    @ColumnInfo(name = "run_mode", defaultValue = "0") val runMode: Int = 0,
+    /** 目标模式的目标描述：run_mode=2 时使用，空串表示尚未设定目标。 */
+    @ColumnInfo(name = "goal_text", defaultValue = "''") val goalText: String = "",
+    /** 目标模式步骤清单 JSON（步骤文本 + 状态）；run_mode=2 时承载目标待办。 */
+    @ColumnInfo(name = "goal_steps_json", defaultValue = "''") val goalStepsJson: String = "",
 )
 
 internal data class ConversationMetadata(
@@ -64,6 +70,9 @@ internal data class ConversationMetadata(
     @ColumnInfo(name = "branch_root_id") val branchRootId: String? = null,
     @ColumnInfo(name = "plan_mode") val planMode: Boolean = false,
     @ColumnInfo(name = "plan_steps_json") val planStepsJson: String = "",
+    @ColumnInfo(name = "run_mode") val runMode: Int = 0,
+    @ColumnInfo(name = "goal_text") val goalText: String = "",
+    @ColumnInfo(name = "goal_steps_json") val goalStepsJson: String = "",
 )
 
 /** 会话侧栏只读取定长预览，不读取上下文、角色卡与修订正文。 */

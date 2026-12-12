@@ -419,6 +419,53 @@ class AgentPromptBuilderTest {
         )
     }
 
+    @Test
+    fun goalModeInsertsGoalInstructionAndLeavesIdentityBehind() {
+        val config = modelConfig("", terminalTools = true, browserTools = false)
+        val withoutGoal = AgentPromptBuilder.buildSystemMessages(
+            config = config,
+            skillContext = SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED,
+            rootAvailable = false,
+        )
+        val withGoal = AgentPromptBuilder.buildSystemMessages(
+            config = config,
+            skillContext = SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED,
+            rootAvailable = false,
+            goalMode = true,
+        )
+
+        // 目标模式是独立通道：只注入 GOAL_MODE_INSTRUCTION，不把计划指令一起塞进来。
+        assertEquals(AgentPromptBuilder.GOAL_MODE_INSTRUCTION, withGoal.getJSONObject(0).getString("content"))
+        assertEquals("system", withGoal.getJSONObject(1).getString("role"))
+        assertTrue(withGoal.getJSONObject(1).getString("content").contains("你是 Eta"))
+        assertEquals(1, withGoal.systemContents().count { it == AgentPromptBuilder.GOAL_MODE_INSTRUCTION })
+        assertEquals(0, withGoal.systemContents().count { it == AgentPromptBuilder.PLAN_MODE_INSTRUCTION })
+        assertEquals(withoutGoal.length() + 1, withGoal.length())
+        assertEquals(
+            withoutGoal.systemContents(),
+            withGoal.systemContents().filterNot { it == AgentPromptBuilder.GOAL_MODE_INSTRUCTION },
+        )
+    }
+
+    @Test
+    fun planModeWinsOverGoalModeWhenBothAreOn() {
+        val config = modelConfig("", terminalTools = true, browserTools = false)
+        val both = AgentPromptBuilder.buildSystemMessages(
+            config = config,
+            skillContext = SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED,
+            rootAvailable = false,
+            planMode = true,
+            goalMode = true,
+        )
+
+        // 计划态本轮只读只产出计划，目标清单要等计划落地后再写；两者同时打开时目标指令让位。
+        assertEquals(AgentPromptBuilder.PLAN_MODE_INSTRUCTION, both.getJSONObject(0).getString("content"))
+        assertEquals(0, both.systemContents().count { it == AgentPromptBuilder.GOAL_MODE_INSTRUCTION })
+    }
+
     private fun modelConfig(
         systemPrompt: String,
         terminalTools: Boolean,

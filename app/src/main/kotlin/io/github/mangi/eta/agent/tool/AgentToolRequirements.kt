@@ -95,6 +95,9 @@ internal object AgentToolRequirements {
             "ask_user",
             // 计划清单：纯本地状态写入口，不需要 Root / 无障碍 / 系统权限。
             "update_plan",
+            // 目标清单：与 update_plan 同性质（只写会话面板状态，不碰设备也不碰文件）。
+            // 必须登记：project() 会把未登记的工具静默跳过，目录里没有就等于机制不可用。
+            io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME,
             // 按需加载的三个入口：只改 run 内开组状态、或把调用转发给真实工具，
             // 自身不碰设备也不碰文件 → NONE（不进资源闸门，不占串行槽）。
             // 不登记的后果：project() 会把它们静默跳过（目录里没有 → 机制不可用），
