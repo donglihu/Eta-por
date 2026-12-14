@@ -201,7 +201,9 @@ class AgentToolCatalogTest {
             browserTools = true,
             capabilities = AgentToolCapabilities(rootAvailable = true, planMode = false),
         ).toolNames()
+        // 普通模式不声明 update_plan，但会声明 update_goal（对齐 Nexo：聊天里可自建目标并升级）。
         assertFalse("非计划模式不得声明 update_plan", "update_plan" in off)
+        assertTrue("普通模式要能自建目标", "update_goal" in off)
 
         val on = AgentToolCatalog.build(
             terminalTools = true,
@@ -209,8 +211,8 @@ class AgentToolCatalogTest {
             capabilities = AgentToolCapabilities(rootAvailable = true, planMode = true),
         )
         assertTrue("计划模式必须声明 update_plan", "update_plan" in on.toolNames())
-        // 其余工具不受开关影响：开关只该增删这一个工具。
-        assertEquals(on.toolNames().toSet() - "update_plan", off.toSet())
+        // 计划开关只该增删 update_plan；普通模式自带的 update_goal 在计划模式要被拿掉。
+        assertEquals(on.toolNames().toSet() - "update_plan", off.toSet() - "update_goal")
         assertTrue(on.function("update_plan").getString("description").contains("只有本轮启用计划模式时才使用它"))
     }
 
@@ -227,7 +229,8 @@ class AgentToolCatalogTest {
             browserTools = true,
             capabilities = AgentToolCapabilities(rootAvailable = true, goalMode = false),
         ).toolNames()
-        assertFalse("非目标模式不得声明 update_goal", "update_goal" in off)
+        // 普通模式也声明 update_goal：Nexo 的 goal_manage(create) 同样允许在聊天里建目标并升级模式。
+        assertTrue("普通模式也应能自建目标", "update_goal" in off)
 
         val on = AgentToolCatalog.build(
             terminalTools = true,
@@ -235,8 +238,9 @@ class AgentToolCatalogTest {
             capabilities = AgentToolCapabilities(rootAvailable = true, goalMode = true),
         )
         assertTrue("目标模式必须声明 update_goal", "update_goal" in on.toolNames())
-        // 开关只该增删这一个工具。
-        assertEquals(on.toolNames().toSet() - "update_goal", off.toSet())
+        // 普通模式与目标模式的工具集合相同：update_goal 两边都声明，差异只在运行时语义
+        // （目标模式强制首轮建目标、普通模式允许自建后自动升级）。
+        assertEquals(on.toolNames().toSet(), off.toSet())
 
         val goalFunction = on.function("update_goal")
         assertEquals(setOf("goal"), goalFunction.getJSONObject("parameters").requiredNames())

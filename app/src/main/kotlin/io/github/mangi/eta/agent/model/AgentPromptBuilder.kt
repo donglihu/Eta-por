@@ -327,8 +327,6 @@ internal object AgentPromptBuilder {
         // 目标模式与计划模式互斥：两者同时为真只可能是调用方把 runMode 写错，
         // 这时保留计划段（更严格的执行边界），不再叠加第二段清单约束，免得模型两套口径打架。
         if (goalMode && !planMode) ordered = insertSystemFirst(ordered, GOAL_MODE_INSTRUCTION)
-        // 普通模式也声明了 update_goal，这里只给判定条件：简单问答不要建目标。
-        if (!planMode && !goalMode) ordered = insertSystemFirst(ordered, AUTO_GOAL_INSTRUCTION)
         if (jailbreak.active) ordered = insertSystemFirst(ordered, jailbreakBody(jailbreak))
         return ordered
     }
@@ -515,18 +513,6 @@ internal object AgentPromptBuilder {
      * 目标模式不设这个前置条件——用户选目标是要 agent 自己把长任务推到终点，
      * 先交清单会把第一轮卡在只读区。这里约束的是「目标要写死、进度要回写、不许偷换终点」。
      */
-    /**
-     * 普通模式下的目标自建口径（对齐 Nexo：CHAT 里也能 goal_manage(create) 并自动升级）。
-     *
-     * 只做一件事——给一个「该不该建目标」的判定条件。工具目录里已经声明 update_goal，
-     * 没有这句约束的话，简单问答也会被套上一张目标卡。
-     */
-    internal val AUTO_GOAL_INSTRUCTION: String =
-        "【长程任务可自建目标】简单问答、单步操作直接回答，不要建目标。" +
-            "只有当任务明确需要多轮推进、且交付物要逐条验收时，才用 update_goal 建立目标" +
-            "（goal 一句话 + criteria 验收条件 + 步骤清单，criteria 为空会被拒绝）；" +
-            "目标建立后本会话自动切换到目标模式，后续按目标推进并回写步骤状态。"
-
     internal val GOAL_MODE_INSTRUCTION: String =
         "【目标模式：先钉住目标，再按目标推进】\n" +
             "1. 本轮第一步调用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +

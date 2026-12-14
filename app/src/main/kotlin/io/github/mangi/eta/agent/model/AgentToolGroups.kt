@@ -39,7 +39,7 @@ internal object AgentToolGroups {
             summary = "常驻：提问、计划清单、上下文与设备概览、应用搜索与启动、记忆、技能正文读取、自动任务、子代理与专家编排。",
             resident = true,
             toolNames = setOf(
-                "ask_user", "update_plan", "get_current_context", "device_status", "network_info",
+                "ask_user", "update_plan", "update_goal", "get_current_context", "device_status", "network_info",
                 "search_apps", "launch_app", "open_uri",
                 "memory_get", "memory_write", "character_memory_get", "character_memory_write",
                 "skills_list", "skills_list_curated", "skills_read", "skills_read_resource", "skills_manage",
