@@ -115,6 +115,7 @@ internal object AgentRuntimeWire {
     private const val KEY_PLAN_MODE = "plan_mode"
     /** 目标模式（runMode=2）的独立通道：与 [KEY_PLAN_MODE] 互斥，不复用布尔位。 */
     private const val KEY_GOAL_MODE = "goal_mode"
+    private const val KEY_GOAL_ESTABLISHED = "goal_established"
     private const val KEY_MODEL_SESSION_ID = "model_session_id"
     private const val KEY_PROVIDER_ID = "provider_id"
     private const val KEY_PROVIDER_NAME = "provider_name"
@@ -207,6 +208,8 @@ internal object AgentRuntimeWire {
          * 各自可读，避免布尔压平后出现「目标模式误开计划闸门」。
          */
         val goalMode: Boolean = false,
+        /** 目标模式：开跑时会话里是否已经有「目标 + 验收条件」（决定目标闸门是否已放行）。 */
+        val goalEstablished: Boolean = false,
     ) {
         // 旧入口沿用会话 handoff；无持久会话的入口以首个 run 为会话起点。
         val effectiveModelSessionId: String
@@ -354,6 +357,7 @@ internal object AgentRuntimeWire {
         putString(KEY_ASSISTANT_SCREEN_CONTEXT, request.assistantScreenContext)
         putBoolean(KEY_PLAN_MODE, request.planMode)
         putBoolean(KEY_GOAL_MODE, request.goalMode)
+        putBoolean(KEY_GOAL_ESTABLISHED, request.goalEstablished)
         putString(KEY_MODEL_SESSION_ID, request.modelSessionId)
         putString(KEY_PROVIDER_ID, request.config.providerId)
         putString(KEY_PROVIDER_NAME, request.config.providerName)
@@ -496,6 +500,7 @@ internal object AgentRuntimeWire {
             },
             planMode = bundle.getBoolean(KEY_PLAN_MODE, false),
             goalMode = bundle.getBoolean(KEY_GOAL_MODE, false),
+            goalEstablished = bundle.getBoolean(KEY_GOAL_ESTABLISHED, false),
             operation = bundle.getString("operation")?.also { require(it in setOf(OP_CHAT, OP_COMPACT, OP_REWRITE_REPLY)) } ?: OP_CHAT,
             rewriteTargetMessageId = bundle.getString("rewrite_target_message_id")?.also {
                 require(it.isNotBlank() && it.length <= 256) { "Invalid rewrite target" }

@@ -1,5 +1,7 @@
 package io.github.mangi.eta.ui.screens.mcp
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,9 +17,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +36,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.mcp.McpServerConfigEntry
+import io.github.mangi.eta.agent.mcp.McpServerConfigJson
+import io.github.mangi.eta.agent.mcp.McpServerConfigParseResult
 import io.github.mangi.eta.agent.mcp.McpServerManager
 import io.github.mangi.eta.agent.mcp.validateMcpEndpoint
 import io.github.mangi.eta.data.model.McpAuthorizationType
@@ -79,11 +86,20 @@ internal fun McpServersScreen(
     var token by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showImport by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf("") }
+    var importError by remember { mutableStateOf<String?>(null) }
 
     MiuixScaffoldPage(
         title = stringResource(R.string.route_mcp_servers),
         onBack = onBack,
         actions = {
+            IconButton(onClick = { showImport = true }) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentPaste,
+                    contentDescription = stringResource(R.string.mcp_import_json),
+                )
+            }
             IconButton(onClick = { showAdd = true }) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -240,6 +256,95 @@ internal fun McpServersScreen(
             )
         }
     }
+    EtaWindowDialog(
+        show = showImport,
+        title = stringResource(R.string.mcp_import_json),
+        summary = stringResource(R.string.mcp_import_json_summary),
+        onDismissRequest = { if (!working) showImport = false },
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                TextField(
+                    value = importText,
+                    onValueChange = { importText = it },
+                    label = stringResource(R.string.mcp_import_json_hint),
+                    singleLine = false,
+                    enabled = !working,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                EtaTextButton(
+                    text = stringResource(R.string.mcp_import_paste_clipboard),
+                    onClick = { importText = readMcpClipboardText(context).orEmpty() },
+                )
+                importError?.let {
+                    Text(
+                        text = it,
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                }
+            }
+            MiuixDialogActions(
+                modifier = Modifier.padding(top = 16.dp),
+                confirmText = if (working) {
+                    stringResource(R.string.mcp_import_working)
+                } else {
+                    stringResource(R.string.mcp_import_json)
+                },
+                confirmEnabled = !working,
+                onCancel = { showImport = false },
+                onConfirm = {
+                    when (val parsed = McpServerConfigJson.parse(importText)) {
+                        is McpServerConfigParseResult.Failure -> importError = parsed.message
+                        is McpServerConfigParseResult.Success -> scope.launch {
+                            working = true
+                            importError = null
+                            val outcome = withContext(Dispatchers.IO) {
+                                importMcpServers(parsed.entries)
+                            }
+                            working = false
+                            if (outcome.imported == 0) {
+                                // 一条都没导入时把首条失败原因留在弹窗里：用户要照着改 JSON，
+                                // 一个 Toast 一闪而过等于什么都没说。
+                                importError = outcome.firstError
+                                    ?: resources.getString(R.string.mcp_connection_failed)
+                            } else {
+                                showImport = false
+                                importText = ""
+                                val base = if (outcome.failed == 0) {
+                                    resources.getString(R.string.mcp_import_result, outcome.imported)
+                                } else {
+                                    resources.getString(
+                                        R.string.mcp_import_result_partial,
+                                        outcome.imported,
+                                        outcome.failed,
+                                    )
+                                }
+                                val skipped = if (parsed.skipped.isEmpty()) {
+                                    ""
+                                } else {
+                                    "\n" + resources.getString(
+                                        R.string.mcp_import_skipped,
+                                        parsed.skipped.size,
+                                        parsed.skipped.take(3).joinToString("；") {
+                                            "${it.name}：${it.reason}"
+                                        },
+                                    )
+                                }
+                                Toast.makeText(context, base + skipped, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -258,6 +363,16 @@ internal fun McpServerDetailScreen(
     var showDelete by remember { mutableStateOf(false) }
     var showToken by remember { mutableStateOf(false) }
     var token by remember { mutableStateOf("") }
+    var showHeaders by remember { mutableStateOf(false) }
+    var headersText by remember { mutableStateOf("") }
+    var headersError by remember { mutableStateOf<String?>(null) }
+    var headerNames by remember(serverId) { mutableStateOf<List<String>>(emptyList()) }
+
+    LaunchedEffect(serverId) {
+        headerNames = withContext(Dispatchers.IO) {
+            McpServerRepository.customHeaders(serverId).keys.sorted()
+        }
+    }
 
     MiuixScaffoldPage(
         title = server?.name ?: stringResource(R.string.route_mcp_server_detail),
@@ -328,6 +443,26 @@ internal fun McpServerDetailScreen(
                         }
                     ),
                     onClick = { showToken = true },
+                )
+
+                EtaPreferenceDivider(hasLeading = false)
+                EtaArrowPreference(
+                    title = stringResource(R.string.mcp_custom_headers),
+                    summary = if (headerNames.isEmpty()) {
+                        stringResource(R.string.mcp_custom_headers_none)
+                    } else {
+                        stringResource(R.string.mcp_custom_headers_count, headerNames.size)
+                    },
+                    onClick = {
+                        scope.launch {
+                            val headers = withContext(Dispatchers.IO) {
+                                McpServerRepository.customHeaders(serverId)
+                            }
+                            headersText = McpServerConfigJson.renderHeaderLines(headers)
+                            headersError = null
+                            showHeaders = true
+                        }
+                    },
                 )
             }
         }
@@ -541,6 +676,55 @@ internal fun McpServerDetailScreen(
     }
 
     EtaWindowDialog(
+        show = showHeaders,
+        title = stringResource(R.string.mcp_custom_headers),
+        summary = stringResource(R.string.mcp_custom_headers_hint),
+        onDismissRequest = { showHeaders = false },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextField(
+                value = headersText,
+                onValueChange = { headersText = it },
+                label = stringResource(R.string.mcp_custom_headers_hint),
+                singleLine = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            headersError?.let {
+                Text(
+                    text = it,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.error,
+                )
+            }
+            MiuixDialogActions(
+                confirmText = stringResource(R.string.action_save),
+                onCancel = { showHeaders = false },
+                onConfirm = {
+                    val parsed = runCatching { McpServerConfigJson.parseHeaderLines(headersText) }
+                    parsed.onSuccess { headers ->
+                        server?.let { current ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    McpServerRepository.update(current, headers = headers)
+                                }
+                                headerNames = headers.keys.sorted()
+                                headersText = ""
+                                headersError = null
+                                showHeaders = false
+                                Toast.makeText(
+                                    context,
+                                    resources.getString(R.string.mcp_custom_headers_saved),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }.onFailure { headersError = it.message }
+                },
+            )
+        }
+    }
+
+    EtaWindowDialog(
         show = showDelete,
         title = stringResource(R.string.mcp_delete_server),
         summary = stringResource(R.string.mcp_delete_confirm, server?.name.orEmpty()),
@@ -611,4 +795,60 @@ private fun McpDiscoveryTruncation.summaryRes(): Int = when (this) {
     McpDiscoveryTruncation.PAGE_LIMIT -> R.string.mcp_tools_truncated_page_limit
     McpDiscoveryTruncation.SIZE_LIMIT -> R.string.mcp_tools_truncated_size_limit
     McpDiscoveryTruncation.CURSOR_LOOP -> R.string.mcp_tools_truncated_cursor_loop
+}
+
+private data class McpImportOutcome(
+    val imported: Int,
+    val failed: Int,
+    val firstError: String?,
+)
+
+/**
+ * 批量导入：每条先 discover 再落库，一条失败不影响其它条。
+ *
+ * 不把整批包成一个事务：MCP 服务器是互相独立的外部依赖，一个是坏的 TLS 证书
+ * 不该让另外九个本来能用的服务器一起回滚。
+ */
+private suspend fun importMcpServers(entries: List<McpServerConfigEntry>): McpImportOutcome {
+    var imported = 0
+    var failed = 0
+    var firstError: String? = null
+    entries.forEach { entry ->
+        runCatching {
+            val draft = McpServerSetting(
+                id = "",
+                name = entry.name,
+                url = entry.url,
+                protocolMode = McpProtocolMode.AUTO,
+                authorizationType = entry.authorizationType,
+                enabled = entry.enabled,
+            )
+            val discovered = McpServerManager.discover(
+                server = draft,
+                bearerToken = entry.bearerToken,
+                headers = entry.headers,
+            )
+            McpServerRepository.add(
+                server = discovered,
+                bearerToken = entry.bearerToken.orEmpty(),
+                headers = entry.headers,
+            )
+        }.onSuccess {
+            imported += 1
+        }.onFailure { failure ->
+            failed += 1
+            if (firstError == null) {
+                firstError = "${entry.name}：${failure.message ?: "连接失败"}"
+            }
+        }
+    }
+    return McpImportOutcome(imported = imported, failed = failed, firstError = firstError)
+}
+
+/** 读剪贴板纯文本；没有内容或系统不返回文本时给空字符串，让输入框保持原样。 */
+private fun readMcpClipboardText(context: Context): String? {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = clipboard.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    return clip.getItemAt(0).coerceToText(context).toString().takeIf(String::isNotBlank)
 }

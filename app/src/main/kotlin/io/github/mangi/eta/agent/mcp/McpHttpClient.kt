@@ -21,6 +21,8 @@ import org.json.JSONObject
 internal class McpHttpClient(
     private val server: McpServerSetting,
     private val bearerToken: String?,
+    /** 用户配置的自定义请求头（Authorization: Basic、API-Key 之类），在 Bearer 之前写入。 */
+    private val customHeaders: Map<String, String> = emptyMap(),
 ) : AutoCloseable {
     data class Discovery(
         val protocolVersion: String,
@@ -431,7 +433,16 @@ internal class McpHttpClient(
         )
     }
 
+    /**
+     * 先铺用户自定义请求头，再让 Bearer Token 覆盖同名 Authorization：
+     * 用户在 Token 输入框里配的凭据是更具体的意图，冲突时以它为准。
+     */
     private fun Request.Builder.applyAuthorization(): Request.Builder = apply {
+        customHeaders.forEach { (name, value) ->
+            if (name.isNotBlank() && value.isNotBlank()) {
+                runCatching { header(name, value) }
+            }
+        }
         bearerToken?.trim()?.takeIf { it.isNotBlank() }?.let { token ->
             header("Authorization", "Bearer $token")
         }

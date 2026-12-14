@@ -246,7 +246,13 @@ internal class McpRunSnapshot(
             token: String?,
         ): McpServerSetting? = runInterruptible(Dispatchers.IO) {
             try {
-                McpServerManager.discover(server, token)
+                McpServerManager.discover(
+                    server = server,
+                    bearerToken = token,
+                    // 自定义请求头（Basic、API-Key 之类）不走 Bearer 槽，必须在这里补上，
+                    // 否则导入的服务器在发现阶段就被 401 拦下。
+                    headers = McpServerRepository.customHeaders(server.id),
+                )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -409,6 +415,7 @@ internal class McpToolExecutor(
                 clients[tool.server.id] ?: McpHttpClient(
                     server = tool.server,
                     bearerToken = tool.bearerToken,
+                    customHeaders = McpServerRepository.customHeaders(tool.server.id),
                 ).also { clients[tool.server.id] = it }
             }
             adaptResult(tool, client.callTool(tool.definition, arguments))

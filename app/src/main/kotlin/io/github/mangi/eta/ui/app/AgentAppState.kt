@@ -1154,9 +1154,19 @@ internal class AgentAppState(
      * 不写 updateTimestamp——改的是面板内容，不是新消息，别让会话在列表里往上跳。
      */
     fun updateGoal(goalText: String, criteriaLines: List<String>) {
-        val text = goalText.trim().take(io.github.mangi.eta.agent.tool.GoalModePolicy.MAX_GOAL_TEXT_CHARS)
+        // 对齐 Nexo 的 OwnerGoalEdit 口径：目标 1–1200 字；验收条件 1–30 条、每条 ≤500 字；
+        // 两边都按 trim + 去空 + 去重归一。任一不满足即视为无效编辑，不落库
+        // （弹窗侧已把保存按钮锁在「两者齐全」上，这里是数据层兜底）。
+        val policy = io.github.mangi.eta.agent.tool.GoalModePolicy
+        val text = goalText.trim().take(policy.MAX_GOAL_TEXT_CHARS)
+        val lines = criteriaLines
+            .map { line -> line.trim().take(policy.MAX_GOAL_CRITERION_CHARS) }
+            .filter(String::isNotEmpty)
+            .distinct()
+            .take(policy.MAX_GOAL_CRITERIA)
+        if (text.isEmpty() || lines.size < policy.MIN_GOAL_CRITERIA) return
         // 合并而不是覆盖：弹窗只交文本，已经核对通过的条目由文本匹配保留状态。
-        val normalized = io.github.mangi.eta.ui.model.mergeGoalCriteria(criteriaLines, homeState.goalCriteria)
+        val normalized = io.github.mangi.eta.ui.model.mergeGoalCriteria(lines, homeState.goalCriteria)
         if (homeState.goalText == text && homeState.goalCriteria == normalized) return
         updateCurrentConversation(
             homeState.copy(goalText = text, goalCriteria = normalized),
@@ -3136,6 +3146,9 @@ internal class AgentAppState(
                         config = config.copy(supportsSearchSuggestions = true),
                         planMode = planModeForRun,
                         goalMode = goalModeForRun,
+                        // 目标闸门要的「本轮开跑前目标是否已经成立」：目标与验收条件都有才算成立。
+                        // 只有目标、没有验收条件仍是半成品，闸门继续挡，逼模型补齐（对齐 Nexo）。
+                        goalEstablished = state.goalText.isNotBlank() && state.goalCriteria.isNotEmpty(),
                         images = modelImages,
                         history = history,
                         handoff = AgentRuntimeWire.EntryHandoff(
@@ -4316,6 +4329,13 @@ internal class AgentAppState(
                 } catch (throwable: Throwable) {
                     AndroidAgentLogger.error(
                         "Agent conversation persistence failed: type=${throwable.safeLogType()}"
+                    )
+                    // 这条失败会直接变成用户看到的「无法保存对话」，病因却只存在于 logcat 的几分钟
+                    // 缓冲里；按天日志文件才是事后能查的那份记录。
+                    io.github.mangi.eta.core.EtaTrace.log(
+                        "persist.fail",
+                        "write-ahead type=${throwable.safeLogType()}",
+                        io.github.mangi.eta.core.AppLogLevel.ERROR,
                     )
                     false
                 }

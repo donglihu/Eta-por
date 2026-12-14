@@ -49,7 +49,11 @@ class GoalModePolicyTest {
 
     @Test
     fun `goal caps stay within the plan step budget`() {
-        assertTrue(GoalModePolicy.MAX_GOAL_TEXT_CHARS in 1..1000)
+        // 对齐 Nexo 的 goal_manage(create) 口径：objective 1–1200 字、criteria 1–30 条、每条 ≤500 字。
+        assertTrue(GoalModePolicy.MAX_GOAL_TEXT_CHARS in 1..1200)
+        assertEquals(1, GoalModePolicy.MIN_GOAL_CRITERIA)
+        assertEquals(30, GoalModePolicy.MAX_GOAL_CRITERIA)
+        assertEquals(500, GoalModePolicy.MAX_GOAL_CRITERION_CHARS)
         assertEquals(40, GoalModePolicy.MAX_GOAL_STEPS)
     }
 }

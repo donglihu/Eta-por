@@ -18,17 +18,24 @@ internal object GoalModePolicy {
     /** 建/更新目标时没有给验收条件（对齐 Nexo 的 GOAL_ACCEPTANCE_CRITERIA_REQUIRED）。 */
     const val CODE_GOAL_CRITERIA_REQUIRED = "GOAL_ACCEPTANCE_CRITERIA_REQUIRED"
 
+    /** 目标模式下本轮还没有有效目标就动手：闸门拒绝码（对齐 Nexo 的「先建目标再执行」）。 */
+    const val CODE_GOAL_REQUIRED_FIRST = "GOAL_REQUIRED_FIRST"
+
     /** 子代理 / 体验复盘不得覆盖主会话的目标面板。 */
     const val CODE_GOAL_TOOL_DISABLED = "GOAL_TOOL_DISABLED"
 
-    /** 目标描述的最大长度：面板标题行只显示一行，超长会被省略号吃掉，限制在可读范围。 */
-    const val MAX_GOAL_TEXT_CHARS = 200
+    /** 目标描述的最大长度：对齐 Nexo 的 objective 上限（1–1200 字）。 */
+    const val MAX_GOAL_TEXT_CHARS = 1200
 
     /** 目标步骤数与计划清单同口径，由 AgentModelClient 的 MAX_PLAN_STEP_CHARS 一起约束。 */
     const val MAX_GOAL_STEPS = 40
 
-    /** 验收条件的条数上限：面板一行一条，超过 20 条就不是「判据」而是需求文档了。 */
-    const val MAX_GOAL_CRITERIA = 20
+    /** 验收条件的条数上下限：对齐 Nexo 的 completion_criteria（1–30 条，至少一条）。 */
+    const val MAX_GOAL_CRITERIA = 30
+    const val MIN_GOAL_CRITERIA = 1
+
+    /** 单条验收条件的长度上限：对齐 Nexo（每条不超过 500 字）。 */
+    const val MAX_GOAL_CRITERION_CHARS = 500
 
     fun goalModeOffMessage(): String =
         "本次运行未启用目标模式，$GOAL_TOOL_NAME 未执行；" +
@@ -38,6 +45,12 @@ internal object GoalModePolicy {
         "缺少 criteria（验收条件），$GOAL_TOOL_NAME 未执行。" +
             "先把「怎么算完成」拆成一条一句的验收条件，再连目标与步骤一起重新提交；" +
             "没有可核对的判据不允许建立目标。"
+
+    fun goalRequiredFirstMessage(toolName: String): String =
+        "本轮还没有目标与验收条件，$toolName 未执行。先调用 $GOAL_TOOL_NAME 建立目标：" +
+            "用 goal 一句话写清最终交付结果（归纳用户意图，不要照抄聊天记录），" +
+            "用 criteria 把「怎么算完成」一条一句列全（1–${MAX_GOAL_CRITERIA} 条，每条不超过 " +
+            "${MAX_GOAL_CRITERION_CHARS} 字），再给出推进步骤；目标与验收条件都收下之后其它工具才会放行。"
 
     fun goalToolDisabledMessage(): String =
         "目标清单只由主会话维护，本次调用未生效。"

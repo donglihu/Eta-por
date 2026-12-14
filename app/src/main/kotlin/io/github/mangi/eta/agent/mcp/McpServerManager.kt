@@ -8,7 +8,8 @@ internal object McpServerManager {
     fun discover(
         server: McpServerSetting,
         bearerToken: String?,
-    ): McpServerSetting = McpHttpClient(server, bearerToken).use { client ->
+        headers: Map<String, String> = emptyMap(),
+    ): McpServerSetting = McpHttpClient(server, bearerToken, headers).use { client ->
         val discovery = client.discoverTools()
         discovery.truncation?.let { reason ->
             AndroidAgentLogger.warn(
@@ -36,7 +37,11 @@ internal object McpServerManager {
         val server = requireNotNull(McpServerRepository.serverById(serverId)) {
             "MCP 服务器不存在"
         }
-        val refreshed = discover(server, McpServerRepository.bearerToken(serverId))
+        val refreshed = discover(
+            server = server,
+            bearerToken = McpServerRepository.bearerToken(serverId),
+            headers = McpServerRepository.customHeaders(serverId),
+        )
         // 走定向 UPDATE：update() 的 token 分支会清掉协议版本与 TTL，正好把这次发现的成果抹掉。
         McpServerRepository.updateDiscovery(refreshed)
         return refreshed

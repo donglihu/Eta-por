@@ -52,6 +52,13 @@ internal data class AgentToolCapabilities(
      * 计划闸门不看这个位——目标模式不要求先交清单，任何副作用工具照常可调。
      */
     val goalMode: Boolean = false,
+    /**
+     * 开跑时会话里是否已经有「目标 + 验收条件」。
+     *
+     * 只给目标闸门用：没有目标就先逼模型 `update_goal`（对齐 Nexo 的 create），
+     * 有目标则整轮放行，不再要求重复声明终点。
+     */
+    val goalEstablished: Boolean = false,
 ) {
     fun unavailableCode(name: String): String? {
         if (name in setOf(

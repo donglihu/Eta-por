@@ -2362,12 +2362,18 @@
     <string name="chat_plan_title_tasks">任务待办</string>
     <!-- 目标模式：同一块面板换成目标语义，标题与清除提示都要跟着换 -->
     <string name="chat_goal_title">当前目标</string>
+    <!-- 目标模式：目标为空时卡片里的一行可点入口（点开就是编辑弹窗） -->
+    <string name="chat_goal_empty_set">点这里写下目标与验收条件</string>
     <string name="chat_goal_clear">清除目标</string>
     <!-- 目标模式：目标与验收条件可手动编辑（标题行铅笔 → 弹窗） -->
     <string name="chat_goal_edit">编辑目标</string>
     <string name="chat_goal_edit_title">目标与验收条件</string>
     <string name="chat_goal_edit_hint">一句话写清这轮要交付什么</string>
     <string name="chat_goal_criteria_edit_label">验收条件（一行一条）</string>
+    <!-- 目标模式：编辑弹窗里目标已填但一条验收条件都没有时的提示（保存按钮同时禁用） -->
+    <string name="chat_goal_criteria_required_hint">至少写一条验收条件（一条一句「怎么算完成」），否则目标无法验收</string>
+    <!-- 目标模式：已有目标但验收条件为空时，卡片里的一行可点入口 -->
+    <string name="chat_goal_criteria_add">补充验收条件</string>
     <string name="chat_goal_criteria_edit_hint">一条一句「怎么算完成」，例如：编译通过且单测全绿</string>
     <string name="chat_goal_edit_save">保存</string>
     <string name="chat_goal_criteria_title">验收条件</string>
@@ -2773,4 +2779,18 @@
     <string name="overlay_virtual_takeover">接管</string>
     <string name="overlay_virtual_continue">继续</string>
     <string name="overlay_virtual_fullscreen">全屏</string>
+  <!-- MCP JSON 导入与自定义请求头 -->
+  <string name="mcp_import_json">从 JSON 导入</string>
+  <string name="mcp_import_json_summary">粘贴 mcpServers 配置，批量导入服务器、请求头与停用状态</string>
+  <string name="mcp_import_json_hint">在此粘贴 JSON 配置</string>
+  <string name="mcp_import_paste_clipboard">从剪贴板粘贴</string>
+  <string name="mcp_import_working">正在导入…</string>
+  <string name="mcp_import_result">已导入 %1$d 个服务器</string>
+  <string name="mcp_import_result_partial">已导入 %1$d 个，失败 %2$d 个</string>
+  <string name="mcp_import_skipped">已跳过 %1$d 条：%2$s</string>
+  <string name="mcp_custom_headers">自定义请求头</string>
+  <string name="mcp_custom_headers_none">未配置</string>
+  <string name="mcp_custom_headers_count">已配置 %1$d 个</string>
+  <string name="mcp_custom_headers_hint">每行一个，格式 Name: Value</string>
+  <string name="mcp_custom_headers_saved">请求头已保存</string>
 </resources>

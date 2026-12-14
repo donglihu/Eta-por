@@ -514,14 +514,17 @@ internal object AgentPromptBuilder {
      * 先交清单会把第一轮卡在只读区。这里约束的是「目标要写死、进度要回写、不许偷换终点」。
      */
     internal val GOAL_MODE_INSTRUCTION: String =
-        "【目标模式：先钉住目标，再按目标推进】\n" +
+        "【目标模式：先钉住目标与验收条件，再按目标推进】\n" +
             "1. 本轮第一步调用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
-            " 写下目标：一句话说清最终交付结果，用 criteria 单列每条验收条件（一条一句「怎么算完成」），再给出推进目标的步骤清单；" +
-            "criteria 为空会被直接拒绝（GOAL_ACCEPTANCE_CRITERIA_REQUIRED），补全后重交。\n" +
-            "2. 之后每开始或完成一步都用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
-            " 回写全量清单与状态，让用户随时看到进度；状态只有 pending / in_progress / done 三种。\n" +
-            "3. 目标只按用户的要求确定：不要自行缩小范围、替换终点或把「做了一部分」当成完成。\n" +
-            "4. 遇到目标本身不可行或与用户新指令冲突，先停下说明并更新目标，不要悄悄改口径。\n" +
-            "5. 用户补充新指令＝新的一轮：先核对目标是否仍成立，再更新清单后继续推进。\n" +
-            "6. 不得把「目标已列出」说成「已经完成」；完成与否以验收标准逐条对照后再说。"
+            " 建立目标：没有目标就归纳用户的意图，用 goal 写成一句话的交付结果（保留关键约束，不要照抄聊天记录、不要复述过程），" +
+            "用 criteria 把「怎么算完成」一条一句单列（1–30 条，每条不超过 500 字），再给出推进步骤。\n" +
+            "2. 目标与验收条件都收下之前，除 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
+            " 以外的工具一律被运行侧拒绝（GOAL_REQUIRED_FIRST）；criteria 为空会被直接拒绝（GOAL_ACCEPTANCE_CRITERIA_REQUIRED）。" +
+            "这两条是硬约束，不要试图绕过，补全后重新提交。\n" +
+            "3. 已有目标且目标成立时不要再重复声明终点，直接推进；目标需要修订时用同一个工具整体重交（含 criteria，原样带回已完成标记）。\n" +
+            "4. 每开始或完成一步都用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
+            " 回写全量步骤与状态，让用户随时看到进度；状态只有 pending / in_progress / done 三种。\n" +
+            "5. 目标只按用户的要求确定：不要自行缩小范围、替换终点，也不要把「做了一部分」当成完成。\n" +
+            "6. 遇到目标本身不可行或与用户新指令冲突，先停下说明并更新目标，不要悄悄改口径；用户补充新指令＝新的一轮，先核对目标是否仍成立。\n" +
+            "7. 不得把「目标已列出」说成「已经完成」；完成与否以验收条件逐条对照实际结果后再说。"
 }

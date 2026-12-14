@@ -44,6 +44,12 @@ internal fun AgentGoalEditorDialog(
 ) {
     var goal by remember { mutableStateOf(initialGoal) }
     var criteriaText by remember { mutableStateOf(initialCriteria.joinToString("\n") { it.text }) }
+    // 对齐 Nexo 的编辑校验：目标与验收条件必须同时有效（目标非空、验收条件 ≥1 条），
+    // 否则「完成」没有可核对的判据，保存按钮保持不可用。
+    val criteriaLines = remember(criteriaText) {
+        criteriaText.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toList()
+    }
+    val canSave = goal.isNotBlank() && criteriaLines.isNotEmpty()
     EtaWindowDialog(
         show = true,
         title = stringResource(R.string.chat_goal_edit_title),
@@ -67,11 +73,18 @@ internal fun AgentGoalEditorDialog(
                 minHeight = 96.dp,
                 onValueChange = { criteriaText = it },
             )
+            if (goal.isNotBlank() && criteriaLines.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.chat_goal_criteria_required_hint),
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
             MiuixDialogActions(
                 confirmText = stringResource(R.string.chat_goal_edit_save),
-                confirmEnabled = goal.isNotBlank() || criteriaText.isNotBlank(),
+                confirmEnabled = canSave,
                 onCancel = onDismiss,
-                onConfirm = { onSave(goal.trim(), criteriaText.lineSequence().toList()) },
+                onConfirm = { onSave(goal.trim(), criteriaLines) },
             )
         }
     }

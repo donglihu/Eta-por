@@ -36,39 +36,62 @@ internal object McpServerRepository {
 
     suspend fun serverById(id: String): McpServerSetting? = dao().serverById(id)?.toDomain()
 
-    suspend fun add(server: McpServerSetting, bearerToken: String): McpServerSetting {
+    /**
+     * @param headers 自定义请求头（如 `Authorization: Basic ...`），与 Bearer Token 分开加密存放；
+     *   两者可以并存，发请求时 Bearer 优先覆盖同名 `Authorization`。
+     */
+    suspend fun add(
+        server: McpServerSetting,
+        bearerToken: String,
+        headers: Map<String, String> = emptyMap(),
+    ): McpServerSetting {
         val added = server.copy(
             id = server.id.ifBlank { UUID.randomUUID().toString() },
             sortOrder = (servers().maxOfOrNull { it.sortOrder } ?: -1) + 1,
         )
         val secretStore = secrets()
         updateSecret(secretStore, added, bearerToken)
+        secretStore.setHeaders(added.id, headers)
         try {
             dao().insert(added.toEntity())
         } catch (failure: Throwable) {
-            runCatching { secretStore.clear(added.id) }
+            runCatching { secretStore.clearAll(added.id) }
             throw failure
         }
         return added
     }
 
-    suspend fun update(server: McpServerSetting, bearerToken: String? = null) {
+    /**
+     * 更新服务器。
+     *
+     * @param bearerToken 传 null 表示「不动现有 Token」；传空串表示清空。
+     * @param headers 传 null 表示「不动现有请求头」；传 map（含空 map）表示整体覆盖。
+     */
+    suspend fun update(
+        server: McpServerSetting,
+        bearerToken: String? = null,
+        headers: Map<String, String>? = null,
+    ) {
         val previous = requireNotNull(serverById(server.id)) { "MCP 服务器不存在" }
         val secretStore = secrets()
         val previousToken = secretStore.bearerToken(server.id)
+        val previousHeaders = secretStore.headers(server.id)
         val changesSecret = bearerToken != null || server.authorizationType == McpAuthorizationType.NONE
+        val changesHeaders = headers != null && headers != previousHeaders
         val updated = if (bearerToken != null) {
             server.copy(lastProtocolVersion = null, toolsExpireAt = null)
         } else {
             server
         }
         if (changesSecret) updateSecret(secretStore, updated, bearerToken.orEmpty())
+        if (changesHeaders) secretStore.setHeaders(server.id, requireNotNull(headers))
         try {
             require(dao().update(updated.toEntity()) == 1) { "MCP 服务器不存在" }
         } catch (failure: Throwable) {
             if (changesSecret) runCatching {
                 updateSecret(secretStore, previous, previousToken.orEmpty())
             }
+            if (changesHeaders) runCatching { secretStore.setHeaders(server.id, previousHeaders) }
             throw failure
         }
     }
@@ -132,16 +155,21 @@ internal object McpServerRepository {
         val previous = requireNotNull(serverById(serverId)) { "MCP 服务器不存在" }
         val secretStore = secrets()
         val previousToken = secretStore.bearerToken(serverId)
-        secretStore.clear(serverId)
+        val previousHeaders = secretStore.headers(serverId)
+        secretStore.clearAll(serverId)
         try {
             require(dao().delete(serverId) == 1) { "MCP 服务器不存在" }
         } catch (failure: Throwable) {
             runCatching { updateSecret(secretStore, previous, previousToken.orEmpty()) }
+            runCatching { secretStore.setHeaders(serverId, previousHeaders) }
             throw failure
         }
     }
 
     fun bearerToken(serverId: String): String? = secrets().bearerToken(serverId)
+
+    /** 自定义请求头（已解密的明文 map，仅用于发请求与展示）。 */
+    fun customHeaders(serverId: String): Map<String, String> = secrets().headers(serverId)
 
     private fun updateSecret(
         secretStore: McpSecretStore,

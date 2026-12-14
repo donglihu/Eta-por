@@ -139,14 +139,16 @@ internal fun AgentPlanPanel(
 ) {
     val goalText = goal?.trim().orEmpty()
     val hasGoal = goalText.isNotEmpty()
-    // 没有目标、没有验收条件、也没有步骤：这张卡没有内容可画，直接不出。
-    // 目标模式不再画空态占位——发送第一条消息时会在发送路径上把目标种下来，
-    // 面板届时有真内容，用户也不会先看到一张「请你写目标」的提示卡。
-    if (!hasGoal && steps.isEmpty() && !(goalMode && criteria.isNotEmpty())) return
+    // 计划模式：没有步骤就没有内容可画，直接不出（不画空态提示卡）。
+    // 目标模式是唯一例外：面板本身就是「写下目标」的入口，空着也必须出现，
+    // 否则选了目标模式却一张卡都看不到，连标题行的铅笔都点不到（2026-12-14 用户反馈）。
+    if (!hasGoal && steps.isEmpty() && !goalMode) return
     // 目标在、步骤还没来：只有标题行可画，箭头没有可展开的东西，收起它。
     val hasSteps = steps.isNotEmpty()
     var expanded by rememberSaveable(expandedKey) { mutableStateOf(false) }
-    val expandable = hasSteps
+    // 可展开内容不再只算步骤：目标模式下「目标正文 + 验收条件」本身就够一屏，
+    // 没有步骤时也要能展开看，否则折叠后这些内容永远看不见（2026-12-14 用户反馈「无法完全折叠」）。
+    val expandable = hasSteps || hasGoal || (goalMode && criteria.isNotEmpty())
     val planScrollState = rememberScrollState()
     // 拦截面板的嵌套滑动：面板可滚时全部自己吃掉；到顶/到底后也不再往下传，
     // 避免会话列表被面板的滑动带着跑。
@@ -209,29 +211,32 @@ internal fun AgentPlanPanel(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // 顺序：列表在上、标题行在下。
+        // 顺序：内容在上、标题行在下；展开区里的内容随展开/收起进出。
         // 面板停在输入框上沿，整张卡是底部对齐的，标题行作为最后一个子项被钉在原地：
         // 列表长高时只往上顶，标题行不动，视线锚点始终贴着输入框。
         // 反过来（标题在前）一展开就会把标题推离输入框，折叠／展开两次视线都要重新找位置。
-        // 目标正文：放在最上面（列表之上）。顺序是「目标 → 步骤 → 标题行」，
-        // 因为目标是这张卡存在的理由，步骤只是它的拆解；反过来读起来像「一堆待办在追一个没人说的目标」。
-        // 目标不随展开/收起隐藏：收起时更要知道这轮到底在冲什么。
-        if (hasGoal) {
+        // 目标还没写时，这行入口必须常驻（折叠态也得看得见），不能塞进展开区。
+        if (goalMode && !hasGoal) {
+            // 目标还没写：卡片只剩一个标题和图标，用户看不出这里能点（2026-12-14 用户反馈「目标为空」）。
+            // 给一行弱色入口，点整行就打开编辑弹窗，和标题行铅笔同一动作。
             Text(
-                text = goalText,
+                text = stringResource(R.string.chat_goal_empty_set),
                 style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurface,
-                maxLines = goalLines,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onEditGoal() }
+                    .padding(vertical = 2.dp),
             )
         }
-        // 验收条件排在目标之下、步骤之上：先看「要交付什么」，再看「怎么算通过」，最后才是推进步骤。
-        if (goalMode && criteria.isNotEmpty()) {
-            GoalCriteriaSection(criteria = criteria)
-        }
         AnimatedVisibility(
-            visible = expanded && hasSteps,
+            visible = expanded && expandable,
             // 从下沿往上铺，收起时也从下沿往下缩。默认的 Top 方向在底部停靠的布局里
             // 看起来是「内容往下掉」，和「点击向上展开」的直觉相反。
             //
@@ -257,6 +262,44 @@ internal fun AgentPlanPanel(
                     .verticalScroll(planScrollState),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // 顺序：目标 → 验收条件 → 步骤。全部收在展开区里，
+                // 折叠态只留标题行一行摘要，卡片高度不随内容膨胀（2026-12-14 用户反馈）。
+                // 目标正文：展开区最上面（列表之上）。顺序是「目标 → 验收条件 → 步骤」，
+                // 因为目标是这张卡存在的理由，步骤只是它的拆解；反过来读起来像「一堆待办在追一个没人说的目标」。
+                // 目标正文放在展开区最上面：折叠态的信息由标题行那一行摘要承担。
+                if (hasGoal) {
+                    Text(
+                        text = goalText,
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = goalLines,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (goalMode && hasGoal && criteria.isEmpty()) {
+                    // 目标有了、验收条件一条都没有（旧数据或模型只给了目标）：给可点入口补齐。
+                    // Nexo 里不存在这种状态——目标建立时 completion_criteria 就必须非空。
+                    Text(
+                        text = stringResource(R.string.chat_goal_criteria_add),
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) { onEditGoal() }
+                            .padding(vertical = 2.dp),
+                    )
+                }
+                // 验收条件排在目标之下、步骤之上：先看「要交付什么」，再看「怎么算通过」，最后才是推进步骤。
+                if (goalMode && criteria.isNotEmpty()) {
+                    GoalCriteriaSection(criteria = criteria)
+                }
                 // 序号按步骤在计划里的原始位置给（index + 1），已完成的行保留原号、
                 // 不重新编号：用户对照上面的消息记录时序号才对得上，不会因为做完一步就跳号。
                 steps.forEachIndexed { index, step ->
@@ -352,12 +395,15 @@ internal fun AgentPlanPanel(
                     Spacer(modifier = Modifier.width(10.dp))
                     ProgressBadge(done = done, total = steps.size)
                 }
-                if (!expanded && hasSteps) {
-                    // 折叠态挂当前步骤摘要：吃掉剩余宽度，超出用省略号收尾。
-                    planFocusStep(steps)?.let { focus ->
+                if (!expanded) {
+                    // 折叠态只留一行摘要：目标模式显示目标本身（这轮到底在冲什么），
+                    // 计划模式显示当前步骤。去掉「有步骤才显示」的限制——目标模式下
+                    // 就算还没拆步，折叠后也要让人看见目标（2026-12-14 用户反馈）。
+                    val summary = if (goalMode && hasGoal) goalText else planFocusStep(steps)?.text
+                    summary?.let { text ->
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = focus.text,
+                            text = text,
                             modifier = Modifier.weight(1f, fill = false),
                             style = MiuixTheme.textStyles.body2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,

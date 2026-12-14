@@ -632,6 +632,7 @@ internal class AgentRuntimeRunExecutor(
                     AgentToolCapabilities.capture(appContext).copy(
                         planMode = request.planMode,
                         goalMode = request.goalMode,
+                        goalEstablished = request.goalEstablished,
                     ),
                 )
             },

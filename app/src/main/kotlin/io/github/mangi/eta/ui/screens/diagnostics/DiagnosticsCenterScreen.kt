@@ -16,6 +16,7 @@ import androidx.core.content.FileProvider
 import io.github.mangi.eta.core.CrashRecorder
 import io.github.mangi.eta.core.DiagnosticsBundle
 import io.github.mangi.eta.core.SharedStorage
+import io.github.mangi.eta.data.db.DatabaseMaintenance
 import io.github.mangi.eta.ui.components.EtaPreference
 import io.github.mangi.eta.ui.components.EtaPreferenceDivider
 import io.github.mangi.eta.ui.components.EtaPreferenceGroup
@@ -54,6 +55,7 @@ internal fun DiagnosticsCenterScreen(onBack: () -> Unit) {
     var confirmClear by remember { mutableStateOf(false) }
     var lastSaved by remember { mutableStateOf<String?>(null) }
     var round by remember { mutableStateOf(0) }
+    var dbChecking by remember { mutableStateOf(false) }
 
     // 目录不可写（没给所有文件访问权限等）时退回系统文件选择器。
     val saver = rememberLauncherForActivityResult(
@@ -183,6 +185,49 @@ internal fun DiagnosticsCenterScreen(onBack: () -> Unit) {
                 EtaPreference(
                     title = "已存诊断包",
                     summary = "手动 $bundleCount 份 · 自动 $autoCount 份（每周一次，只留最近 4 份）",
+                )
+            }
+        }
+
+        item(key = "diagnostics-database") {
+            EtaPreferenceGroupTitle("数据库")
+            EtaPreferenceGroup {
+                EtaPreference(
+                    title = if (dbChecking) "正在体检…" else "数据库体检与修复",
+                    summary = "检查索引一致性，发现损坏时重建索引（只重建索引，不改会话与设置）",
+                    enabled = !dbChecking,
+                    endActions = {
+                        EtaTextButton(
+                            text = if (dbChecking) "体检中" else "开始",
+                            enabled = !dbChecking,
+                            onClick = {
+                                scope.launch {
+                                    dbChecking = true
+                                    val report = runCatching {
+                                        DatabaseMaintenance.checkAndRepair(context)
+                                    }
+                                    dbChecking = false
+                                    val message = report.fold(
+                                        onSuccess = { result ->
+                                            when (result.verdict) {
+                                                DatabaseMaintenance.Verdict.HEALTHY -> "数据库索引正常"
+                                                DatabaseMaintenance.Verdict.REPAIRED ->
+                                                    "已重建索引，复检通过（修复前 ${result.problems.size} 条异常）"
+
+                                                DatabaseMaintenance.Verdict.STILL_BROKEN ->
+                                                    "仍有 ${result.problems.size} 处异常：" +
+                                                        result.problems.firstOrNull().orEmpty()
+                                            }
+                                        },
+                                        onFailure = { failure ->
+                                            "体检失败：${failure.message ?: failure.javaClass.simpleName}"
+                                        },
+                                    )
+                                    Toast.makeText(host, message, Toast.LENGTH_LONG).show()
+                                }
+                            },
+                        )
+                    },
                 )
             }
         }

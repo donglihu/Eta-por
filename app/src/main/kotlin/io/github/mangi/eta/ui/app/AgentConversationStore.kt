@@ -18,6 +18,8 @@ import io.github.mangi.eta.data.db.ConversationStateEntity
 import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.AppLogLevel
+import io.github.mangi.eta.core.EtaTrace
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.core.safeStackTrace
 import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_NORMAL
@@ -75,6 +77,9 @@ internal object AgentConversationStore {
     )
 
     private val saveMutex = Mutex()
+
+    /** 索引重建语句：只重写索引 B 树，不重建表，也不改写任何业务数据。 */
+    private const val SQL_REINDEX = "REINDEX"
 
     fun load(context: Context): Snapshot =
         runBlocking(Dispatchers.IO) {
@@ -145,6 +150,54 @@ internal object AgentConversationStore {
     ) {
         val appContext = context.applicationContext
         saveMutex.withLock {
+            // 索引 B 树损坏（`database disk image is malformed` / `wrong # of entries in index`）
+            // 会让随便一条 UPDATE/INSERT 抛 SQLiteException，表现为「无法保存对话」这种
+            // 和真实病因毫不相干的提示。REINDEX 只重建索引不动表数据，是这类故障的
+            // 最小修复面，所以先自愈一次再决定是否把异常抛给上层。
+            var indexRepaired = false
+            while (true) {
+                try {
+                    saveChangesOnce(
+                        appContext = appContext,
+                        selectedConversationId = selectedConversationId,
+                        current = current,
+                        previous = previous,
+                        partiallyLoadedConversationIds = partiallyLoadedConversationIds,
+                        categoryIds = categoryIds,
+                    )
+                    return
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    if (indexRepaired || !failure.isDatabaseIndexCorruption()) throw failure
+                    indexRepaired = true
+                    EtaTrace.log(
+                        "persist.heal",
+                        "索引一致性异常，重建索引后重试一次：type=${failure.safeLogType()}",
+                        AppLogLevel.WARN,
+                    )
+                    runCatching {
+                        EtaDatabase.get(appContext).openHelper.writableDatabase.execSQL(SQL_REINDEX)
+                    }.onFailure { healFailure ->
+                        EtaTrace.log(
+                            "persist.heal",
+                            "索引重建失败：type=${healFailure.safeLogType()}",
+                            AppLogLevel.WARN,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun saveChangesOnce(
+        appContext: Context,
+        selectedConversationId: String?,
+        current: Map<String, AgentConversationPersistence.Content>,
+        previous: Map<String, AgentConversationPersistence.Content>,
+        partiallyLoadedConversationIds: Set<String>,
+        categoryIds: Map<String, String>?,
+    ) {
             withContext(Dispatchers.IO) {
                 var phase = "read_metadata"
                 try {
@@ -251,10 +304,28 @@ internal object AgentConversationStore {
                     AndroidAgentLogger.error(
                         "Agent conversation persistence failed: phase=$phase type=${failure.safeLogType()}\n${failure.safeStackTrace()}",
                     )
+                    // logcat 是环形缓冲区，用户回头报「无法保存对话」时现场早已被冲掉；
+                    // 同一句话必须落到按天日志文件里，否则这条失败等于不可追溯。
+                    EtaTrace.log(
+                        "persist.fail",
+                        "phase=$phase type=${failure.safeLogType()}",
+                        AppLogLevel.ERROR,
+                    )
                     throw failure
                 }
             }
+    }
+
+    private fun Throwable.isDatabaseIndexCorruption(): Boolean {
+        var current: Throwable? = this
+        while (current != null) {
+            val name = current.javaClass.name
+            val message = current.message.orEmpty().lowercase()
+            val sqliteLike = name.startsWith("android.database") || name.startsWith("androidx.sqlite")
+            if (sqliteLike && (message.contains("malformed") || message.contains("corrupt"))) return true
+            current = current.cause
         }
+        return false
     }
 
     /**
