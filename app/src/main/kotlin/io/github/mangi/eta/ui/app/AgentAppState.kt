@@ -3638,12 +3638,24 @@ internal class AgentAppState(
                 } else {
                     PlanStepsCodec.decode(event.criteriaJson)
                 }
+                // 普通模式下模型自己建了目标（Nexo 的自动升级）：把会话切到目标模式，
+                // 用户不必先手动点按钮；已经手动选过计划/目标的会话不在这里被改动。
+                val nextRunMode = if (event.escalateToGoal && existing.runMode == AGENT_RUN_MODE_NORMAL) {
+                    AGENT_RUN_MODE_GOAL
+                } else {
+                    existing.runMode
+                }
                 if (existing.goalText != goalText || existing.goalSteps != steps ||
-                    existing.goalCriteria != criteria
+                    existing.goalCriteria != criteria || existing.runMode != nextRunMode
                 ) {
                     updateConversation(
                         id,
-                        existing.copy(goalText = goalText, goalSteps = steps, goalCriteria = criteria),
+                        existing.copy(
+                            goalText = goalText,
+                            goalSteps = steps,
+                            goalCriteria = criteria,
+                            runMode = nextRunMode,
+                        ),
                         updateTimestamp = false,
                     )
                 }

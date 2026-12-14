@@ -15,6 +15,9 @@ internal object GoalModePolicy {
     /** 本 run 没有开目标模式，但模型调了 update_goal。 */
     const val CODE_GOAL_MODE_OFF = "GOAL_MODE_OFF"
 
+    /** 建/更新目标时没有给验收条件（对齐 Nexo 的 GOAL_ACCEPTANCE_CRITERIA_REQUIRED）。 */
+    const val CODE_GOAL_CRITERIA_REQUIRED = "GOAL_ACCEPTANCE_CRITERIA_REQUIRED"
+
     /** 子代理 / 体验复盘不得覆盖主会话的目标面板。 */
     const val CODE_GOAL_TOOL_DISABLED = "GOAL_TOOL_DISABLED"
 
@@ -30,6 +33,11 @@ internal object GoalModePolicy {
     fun goalModeOffMessage(): String =
         "本次运行未启用目标模式，$GOAL_TOOL_NAME 未执行；" +
             "直接按用户要求推进任务，不要输出目标清单，也不要用文字代替清单。"
+
+    fun goalCriteriaRequiredMessage(): String =
+        "缺少 criteria（验收条件），$GOAL_TOOL_NAME 未执行。" +
+            "先把「怎么算完成」拆成一条一句的验收条件，再连目标与步骤一起重新提交；" +
+            "没有可核对的判据不允许建立目标。"
 
     fun goalToolDisabledMessage(): String =
         "目标清单只由主会话维护，本次调用未生效。"

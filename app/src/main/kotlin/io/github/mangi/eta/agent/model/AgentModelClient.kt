@@ -610,13 +610,10 @@ internal object AgentModelClient {
                             JSONObject().put("ok", false).put("code", GoalModePolicy.CODE_GOAL_TOOL_DISABLED)
                                 .put("message", GoalModePolicy.goalToolDisabledMessage()).toString(),
                         )
-                    } else if (!initialCapabilities.goalMode) {
-                        ToolResult(
-                            JSONObject().put("ok", false).put("code", GoalModePolicy.CODE_GOAL_MODE_OFF)
-                                .put("message", GoalModePolicy.goalModeOffMessage()).toString(),
-                        )
                     } else {
-                        publishGoal(call, onEvent)
+                        // 普通模式下模型也可能自己建目标（对齐 Nexo 的 goal_manage(create)）：
+                        // 这里放行，并在事件里标 escalate，由界面把会话切到目标模式。
+                        publishGoal(call, onEvent, escalateToGoal = !initialCapabilities.goalMode)
                     }
                 } else if (!planGate.allowsTool(call.name)) {
                     // Plan 模式首步：先给清单，别先动手。拒绝理由写清楚，模型下一轮就会改走 update_plan。
@@ -778,7 +775,12 @@ internal object AgentModelClient {
      * 1. `goal` 是必填的一句话终点，缺了就整条拒绝——没有目标的「目标清单」等于普通待办；
      * 2. `steps` 可以缺席（只改目标不改步骤），缺席时下发空清单由界面按「尚未拆步」展示。
      */
-    private fun publishGoal(call: ToolCall, onEvent: (AgentEvent) -> Unit): ToolResult {
+    private fun publishGoal(
+        call: ToolCall,
+        onEvent: (AgentEvent) -> Unit,
+        /** 本 run 原本不是目标模式：事件落地后由界面升级会话模式。 */
+        escalateToGoal: Boolean = false,
+    ): ToolResult {
         val root = runCatching { JSONObject(call.argumentsJson) }.getOrNull()
         if (root == null) {
             return ToolResult(
@@ -828,11 +830,20 @@ internal object AgentModelClient {
                     .put("status", item.optString("status")),
             )
         }
+        // 对齐 Nexo 的 goal_manage(create)：建/更新目标必须同时给出验收条件，
+        // 否则「完成」没有可核对的判据，模型很容易把「做了一部分」当成做完。
+        if (criteria.length() == 0) {
+            return ToolResult(
+                JSONObject().put("ok", false).put("code", GoalModePolicy.CODE_GOAL_CRITERIA_REQUIRED)
+                    .put("message", GoalModePolicy.goalCriteriaRequiredMessage()).toString(),
+            )
+        }
         onEvent(
             AgentEvent.GoalUpdated(
                 goal = goal,
                 stepsJson = payload,
                 criteriaJson = if (criteriaProvided) criteria.toString() else "",
+                escalateToGoal = escalateToGoal,
             ),
         )
         return ToolResult(

@@ -889,6 +889,7 @@ internal object AgentRuntimeWire {
                 putString("goal", event.goal)
                 putString("steps_json", event.stepsJson)
                 putString("criteria_json", event.criteriaJson)
+                putBoolean("escalate_to_goal", event.escalateToGoal)
             }
 
             is AgentEvent.ToolFinished -> {
@@ -1079,6 +1080,7 @@ internal object AgentRuntimeWire {
             goal = bundle.getString("goal").orEmpty(),
             stepsJson = bundle.getString("steps_json").orEmpty(),
             criteriaJson = bundle.getString("criteria_json").orEmpty(),
+            escalateToGoal = bundle.getBoolean("escalate_to_goal", false),
         )
 
         "tool_finished" -> AgentEvent.ToolFinished(

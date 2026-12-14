@@ -38,6 +38,16 @@ class GoalModePolicyTest {
     }
 
     @Test
+    fun `missing acceptance criteria has its own code and actionable message`() {
+        // 对齐 Nexo 的 GOAL_ACCEPTANCE_CRITERIA_REQUIRED：建目标必须同时给验收条件。
+        assertEquals("GOAL_ACCEPTANCE_CRITERIA_REQUIRED", GoalModePolicy.CODE_GOAL_CRITERIA_REQUIRED)
+        val message = GoalModePolicy.goalCriteriaRequiredMessage()
+        assertTrue(message.contains("criteria"))
+        assertTrue(message.contains("未执行"))
+        assertTrue(message.contains(GoalModePolicy.GOAL_TOOL_NAME))
+    }
+
+    @Test
     fun `goal caps stay within the plan step budget`() {
         assertTrue(GoalModePolicy.MAX_GOAL_TEXT_CHARS in 1..1000)
         assertEquals(40, GoalModePolicy.MAX_GOAL_STEPS)

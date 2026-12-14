@@ -139,8 +139,10 @@ internal fun AgentPlanPanel(
 ) {
     val goalText = goal?.trim().orEmpty()
     val hasGoal = goalText.isNotEmpty()
-    // 计划模式没步骤就不出面板；目标模式空着也要出——否则用户没有写下目标的入口。
-    if (!goalMode && steps.isEmpty()) return
+    // 没有目标、没有验收条件、也没有步骤：这张卡没有内容可画，直接不出。
+    // 目标模式不再画空态占位——发送第一条消息时会在发送路径上把目标种下来，
+    // 面板届时有真内容，用户也不会先看到一张「请你写目标」的提示卡。
+    if (!hasGoal && steps.isEmpty() && !(goalMode && criteria.isNotEmpty())) return
     // 目标在、步骤还没来：只有标题行可画，箭头没有可展开的东西，收起它。
     val hasSteps = steps.isNotEmpty()
     var expanded by rememberSaveable(expandedKey) { mutableStateOf(false) }
@@ -221,14 +223,6 @@ internal fun AgentPlanPanel(
                 color = MiuixTheme.colorScheme.onSurface,
                 maxLines = goalLines,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else if (goalMode) {
-            // 空目标是合法状态：给出「怎么开始」，而不是让面板空白到像坏了。
-            Text(
-                text = stringResource(R.string.chat_goal_empty_hint),
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

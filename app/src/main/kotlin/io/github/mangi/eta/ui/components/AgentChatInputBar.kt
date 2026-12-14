@@ -49,7 +49,6 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
@@ -1197,15 +1196,7 @@ private fun reasoningEffortLabel(effort: ReasoningEffort): String = stringResour
     }
 )
 
-    /**
-     * 运行模式按钮：普通 / 计划 / 目标三态共用这一枚，点一下切下一态。
-     *
-     * 普通态不写字，只留一枚灰色图标：它是「关」，用户不需要在输入栏里读到「普通」两个字，
-     * 灰色本身就是关闭的反馈；点亮之后才显示当前模式名（计划＝主色，目标＝第三色），
-     * 这样一枚按钮既能表达开关，也能表达「开在哪个档」。
-     *
-     * 宽度压在 30dp 内（只有图标时更窄），右侧发送按钮的位置不会被它挤走。
-     */
+/** Plan 开关：一枚小胶囊，选中才填浅底；宽度压在 30dp 内，右侧按钮的位置不会被它挤走。 */
 @Composable
 private fun PlanModeChip(
     runMode: Int,
@@ -1236,7 +1227,17 @@ private fun PlanModeChip(
         label = "plan_chip_border",
     )
     val metrics = LocalChatInputActionMetrics.current
-    Row(
+    Text(
+        text = stringResource(
+            when (runMode) {
+                AGENT_RUN_MODE_GOAL -> R.string.chat_goal_mode_chip
+                AGENT_RUN_MODE_PLAN -> R.string.chat_plan_mode_chip
+                else -> R.string.chat_run_mode_chip_off
+            },
+        ),
+        style = MiuixTheme.textStyles.footnote1,
+        color = content,
+        maxLines = 1,
         modifier = modifier
             .then(
                 if (metrics.chipHasBorder) {
@@ -1251,27 +1252,7 @@ private fun PlanModeChip(
                 horizontal = metrics.chipHorizontalPadding,
                 vertical = metrics.chipVerticalPadding,
             ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.CheckBox,
-            // 普通态没有文字，无障碍读屏靠这个描述；计划/目标态由文字本身承担语义。
-            contentDescription = if (active) null else stringResource(R.string.chat_run_mode_chip_off),
-            modifier = Modifier.size(16.dp),
-            tint = content,
-        )
-        if (active) {
-            Text(
-                text = stringResource(
-                    if (runMode == AGENT_RUN_MODE_GOAL) R.string.chat_goal_mode_chip else R.string.chat_plan_mode_chip,
-                ),
-                style = MiuixTheme.textStyles.footnote1,
-                color = content,
-                maxLines = 1,
-            )
-        }
-    }
+    )
 }
 
 /**
