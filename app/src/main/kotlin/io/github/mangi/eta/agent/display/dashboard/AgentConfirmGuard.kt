@@ -67,8 +67,16 @@ internal data class PendingApproval(
     fun expired(now: Long = System.currentTimeMillis()): Boolean = now - createdAt > LIFETIME_MS
 
     companion object {
-        /** 超过这个时间，用户再点就当作没看见：不批、不拒，只作废。 */
-        const val LIFETIME_MS = 10 * 60 * 1000L
+        /**
+         * 卡片寿命：必须与工具线程的等待窗口同一个值。
+         *
+         * 早先硬编码 10 分钟，而 [AgentConfirmGuard] 的等待窗口是 30 分钟，中间 20 分钟是
+         * 「卡已经算过期、线程还在等」的死区：卡被 UI 的 `!it.expired()` 过滤掉看不见，
+         * 用户从通知进来点它又被 [AgentConfirmGuard.takeIfCurrent] 判过期直接丢弃，
+         * 于是「回复完毫无反应、只能手动停止」（2026-12-14 实测两例）。
+         * 现在两边共用一个常量：看得见的卡一定还在等，还在等的一定看得见。
+         */
+        const val LIFETIME_MS = AgentConfirmGuard.VERDICT_WAIT_MS
 
         const val SOURCE_GUARD = "guard"
         const val SOURCE_ASK = "ask"
@@ -351,6 +359,8 @@ internal object AgentConfirmGuard {
         runId: String = "",
         toolName: String = "",
         toolArgs: String = "",
+        /** 挂卡时间：默认现在。单测用它构造「已经挂很久的过期卡」。 */
+        createdAt: Long = System.currentTimeMillis(),
     ): ConfirmDraft? = register(
         context = context,
         draft = draft,
@@ -359,6 +369,7 @@ internal object AgentConfirmGuard {
         runId = runId,
         toolName = toolName,
         toolArgs = toolArgs.take(MAX_TOOL_ARGS),
+        createdAt = createdAt,
     )
 
     /** GUI 与非 GUI 共用的登记路径：宽限期、去重、落卡、通知、暂停。 */
@@ -370,6 +381,8 @@ internal object AgentConfirmGuard {
         runId: String = "",
         toolName: String = "",
         toolArgs: String = "",
+        /** 挂卡时间：默认现在。单测用它构造「已经挂很久的过期卡」。 */
+        createdAt: Long = System.currentTimeMillis(),
     ): ConfirmDraft? {
         val subject = subjectOf(draft, target)
         // 归属优先取 run 自己的会话；查不到才退回 UI 当前会话（单会话场景下等价）。
@@ -416,6 +429,7 @@ internal object AgentConfirmGuard {
                 toolName = toolName,
                 toolArgs = toolArgs,
                 runId = runId,
+                createdAt = createdAt,
             )
         }
         // 裁决 slot 必须先于卡片可见创建：工具线程 awaitVerdict 与 UI 点选都可能立即发生，
@@ -485,8 +499,25 @@ internal object AgentConfirmGuard {
                 break
             }
         }
+        // 等待方放弃了：把卡一并收掉。
+        // 早先只 remove 掉 slot，卡还留在 pendings 里（UI 继续提示「还有一张在等你」），
+        // 用户点它只会命中 takeIfCurrent 然后什么也不发生——又一条「点了没反应」的来源。
+        val delivered = slot.reply != null
         verdictResults.remove(token)
+        if (!delivered) releasePending(token, reason = if (isCancelled()) "cancelled" else "timeout")
         return VerdictOutcome(reply = slot.reply, rejected = slot.rejected)
+    }
+
+    /**
+     * 主动收卡：等待方已经放弃（超时 / run 被取消），这张卡不再有任何人在等。
+     *
+     * 只摘列表 + 撤通知，不写裁决——没有等待者时写裁决也没有意义。
+     */
+    private fun releasePending(token: String, reason: String) {
+        if (mutablePendings.value.none { it.token == token }) return
+        mutatePendings { current -> current.filter { it.token != token } }
+        EtaTrace.log("confirm.release", "token=$token reason=$reason")
+        clearNotification(io.github.mangi.eta.agent.runtime.AgentAppContext.resolve(), token)
     }
 
     /** 便捷读法：只要回复文本（不关心拒绝标记）。等不到裁决或超时返回 null。 */
@@ -538,8 +569,13 @@ internal object AgentConfirmGuard {
             .put("title", draft?.title.orEmpty())
             .toString()
 
-    /** 工具线程等待用户裁决的最长时长：超过则放弃阻塞，以免 run 被永久挂死。 */
-    private const val VERDICT_WAIT_MS = 30 * 60 * 1000L
+    /**
+     * 工具线程等待用户裁决的最长时长：超过则放弃阻塞，以免 run 被永久挂死。
+     *
+     * 卡片寿命 [PendingApproval.LIFETIME_MS] 直接引用这个值，两边不允许再各写一个数：
+     * 寿命比等待短 → 卡看得见但答复已被判过期（黑洞）；寿命比等待长 → 留下一张没人等的死卡。
+     */
+    internal const val VERDICT_WAIT_MS = 30 * 60 * 1000L
 
     /**
      * 用户批准。返回 false 表示这次裁决无效（token 过期/已被别的入口处理）。
@@ -563,14 +599,20 @@ internal object AgentConfirmGuard {
         // 而是把「用户选了什么」作为一条新用户消息交给会话，由它开下一轮。
         // 这样既不会卡在暂停态，也不怕那一轮已经结束。
 
+        // 迟到答复（卡片已过寿命）也可能被点：此时多半已经没有线程在等了。
+        // 裁决照样交出去（下面 completeVerdict 失败就 return reply，让 UI 当新消息补发），
+        // 但不再顺手写「以后不问」的授权窗口——一张过期卡换 24 小时免问，不是用户此刻的意思。
+        val late = current.expired()
+        if (late) EtaTrace.log("confirm.late", "token=$token option=$optionId")
+
         val reply = when (optionId) {
             PromptOptionId.APPROVE -> {
-                grantFor(current, remember = false)
+                if (!late) grantFor(current, remember = false)
                 approvalText(current)
             }
 
             PromptOptionId.REMEMBER -> {
-                grantFor(current, remember = true)
+                if (!late) grantFor(current, remember = true)
                 approvalText(current)
             }
 
@@ -736,6 +778,7 @@ internal object AgentConfirmGuard {
         options: List<PromptOption>,
         allowMultiple: Boolean = false,
         runId: String = "",
+        createdAt: Long = System.currentTimeMillis(),
     ): String? {
         // 前置条件由调用方保证（[ask] 负责校验并回 PROMPT_PENDING / INVALID_ASK）：
         // 校验放在两处会各自长出一套错误码，最终界面和模型读到两种说法。
@@ -757,6 +800,7 @@ internal object AgentConfirmGuard {
             conversationKey = owner,
             source = PendingApproval.SOURCE_ASK,
             runId = runId,
+            createdAt = createdAt,
         )
         // 同会话换卡时旧卡会从列表消失：给它的工具线程写一条 superseded 结果并唤醒，
         // 否则那条线程只能等 30 分钟超时（与 register() 同一处理，2026-11-26 审核）。
@@ -932,8 +976,14 @@ internal object AgentConfirmGuard {
         // 不管成不成功，先把它从列表里摘掉（同一个锁，避免并发覆盖）
         mutatePendings { current -> current.filter { it.token != token } }
         if (current.expired()) {
-            EtaTrace.log("confirm.stale", "token=$token expired")
-            return null
+            // 过期只说明「这张卡挂太久了」，不等于「用户的答案不算数」。
+            // 早先这里直接 return null：既不唤醒还在等的线程，也不把文案交回 UI，
+            // 用户点了卡等于把答复丢进黑洞，界面一直停在「正在执行」（2026-12-14 实测两例）。
+            // 现在照常交给调用方：线程还在等 → completeVerdict 唤醒它；线程已走 → 返回文案让 UI 兜底新发。
+            EtaTrace.log(
+                "confirm.late",
+                "token=$token age_ms=" + (System.currentTimeMillis() - current.createdAt),
+            )
         }
         return current
     }
