@@ -73,6 +73,8 @@ internal class AgentConversationPersistence(initial: AgentConversationStore.Snap
         val runMode: Int = 0,
         val goalText: String = "",
         val goalStepsJson: String = "",
+        /** 目标验收条件 JSON：与 goalStepsJson 同构，面板里逐条打勾。 */
+        val goalCriteriaJson: String = "",
     ) {
         constructor(state: AgentChatHomeUiState, title: String, updatedAt: Long) : this(
             title, updatedAt, state.reasoningEffort, state.appliedRuntimeRunIds,
@@ -84,6 +86,7 @@ internal class AgentConversationPersistence(initial: AgentConversationStore.Snap
             state.runMode,
             state.goalText,
             io.github.mangi.eta.ui.model.PlanStepsCodec.encode(state.goalSteps),
+            io.github.mangi.eta.ui.model.PlanStepsCodec.encode(state.goalCriteria),
         )
 
         fun sameMetadata(other: Content): Boolean =
@@ -91,6 +94,6 @@ internal class AgentConversationPersistence(initial: AgentConversationStore.Snap
                 appliedRuntimeRunIds == other.appliedRuntimeRunIds && roleplay == other.roleplay &&
                 roleplayMessages == other.roleplayMessages && modelId == other.modelId && lastModelUsage == other.lastModelUsage &&
                 planMode == other.planMode && planStepsJson == other.planStepsJson &&
-                runMode == other.runMode && goalText == other.goalText && goalStepsJson == other.goalStepsJson
+                runMode == other.runMode && goalText == other.goalText && goalStepsJson == other.goalStepsJson && goalCriteriaJson == other.goalCriteriaJson
     }
 }

@@ -116,3 +116,23 @@ internal object PlanStepsCodec {
         return array.toString()
     }
 }
+
+/**
+ * 把「一行一条」的验收条件文本合并回带状态的条目。
+ *
+ * 文本与旧条目完全相同的保留旧状态：用户只想改目标标题时，已经核对通过的判据不该被打回未验收。
+ * 新行一律从 pending 起步——编辑文本本身不等于验收通过。
+ * 手填（面板弹窗）与模型回写走同一份上限口径（[io.github.mangi.eta.agent.tool.GoalModePolicy.MAX_GOAL_CRITERIA]）。
+ */
+internal fun mergeGoalCriteria(
+    lines: List<String>,
+    previous: List<PlanStepUi>,
+): List<PlanStepUi> {
+    val byText = previous.associateBy { it.text }
+    return lines
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(io.github.mangi.eta.agent.tool.GoalModePolicy.MAX_GOAL_CRITERIA)
+        .map { text -> byText[text] ?: PlanStepUi(text = text) }
+}

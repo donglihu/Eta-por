@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -127,11 +128,19 @@ internal fun AgentPlanPanel(
     expandedKey: String? = null,
     /** 目标模式的目标描述；null＝计划模式（标题用「任务待办」）。 */
     goal: String? = null,
+    /** 目标模式：还没设定目标也要出面板——面板本身就是「写下目标」的入口。 */
+    goalMode: Boolean = false,
+    /** 目标模式验收条件：与步骤同构，done 逐条打勾。 */
+    criteria: List<PlanStepUi> = emptyList(),
     /** 右上角叉号：清空本会话的任务清单（计划模式）或目标（目标模式）。默认非空，保证按钮始终在。 */
     onClear: () -> Unit = {},
+    /** 标题行铅笔：打开目标编辑弹窗，改目标描述与验收条件。 */
+    onEditGoal: () -> Unit = {},
 ) {
-    val goalText = goal?.trim()?.takeIf { it.isNotEmpty() }
-    if (steps.isEmpty() && goalText == null) return
+    val goalText = goal?.trim().orEmpty()
+    val hasGoal = goalText.isNotEmpty()
+    // 计划模式没步骤就不出面板；目标模式空着也要出——否则用户没有写下目标的入口。
+    if (!goalMode && steps.isEmpty()) return
     // 目标在、步骤还没来：只有标题行可画，箭头没有可展开的东西，收起它。
     val hasSteps = steps.isNotEmpty()
     var expanded by rememberSaveable(expandedKey) { mutableStateOf(false) }
@@ -183,9 +192,7 @@ internal fun AgentPlanPanel(
     val done = steps.count { it.isDone }
     val state = planPanelState(steps, isRunning)
     // 目标正文最多两行：标题行是常驻的，目标写成一段就会把输入框顶下去。
-    val goalLines = remember(goalText) {
-        goalText?.let { text -> if (text.length > 40) 2 else 1 } ?: 1
-    }
+    val goalLines = remember(goalText) { if (goalText.length > 40) 2 else 1 }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -207,15 +214,27 @@ internal fun AgentPlanPanel(
         // 目标正文：放在最上面（列表之上）。顺序是「目标 → 步骤 → 标题行」，
         // 因为目标是这张卡存在的理由，步骤只是它的拆解；反过来读起来像「一堆待办在追一个没人说的目标」。
         // 目标不随展开/收起隐藏：收起时更要知道这轮到底在冲什么。
-        goalText?.let { text ->
+        if (hasGoal) {
             Text(
-                text = text,
+                text = goalText,
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurface,
                 maxLines = goalLines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
             )
+        } else if (goalMode) {
+            // 空目标是合法状态：给出「怎么开始」，而不是让面板空白到像坏了。
+            Text(
+                text = stringResource(R.string.chat_goal_empty_hint),
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        // 验收条件排在目标之下、步骤之上：先看「要交付什么」，再看「怎么算通过」，最后才是推进步骤。
+        if (goalMode && criteria.isNotEmpty()) {
+            GoalCriteriaSection(criteria = criteria)
         }
         AnimatedVisibility(
             visible = expanded && hasSteps,
@@ -313,10 +332,10 @@ internal fun AgentPlanPanel(
                 // 不用实心 CheckBox——标题行是常驻装饰，实心色块会和右侧的主色进度胶囊抢视觉。
                 // 目标模式换成「目标/准星」语义的图标，并把着色改成第三色，和计划胶囊的主色区分开。
                 Icon(
-                    imageVector = if (goalText != null) Icons.Outlined.Flag else Icons.Outlined.CheckBox,
+                    imageVector = if (goalMode) Icons.Outlined.Flag else Icons.Outlined.CheckBox,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
-                    tint = if (goalText != null) {
+                    tint = if (goalMode) {
                         MiuixTheme.colorScheme.onTertiaryContainer
                     } else {
                         MiuixTheme.colorScheme.primary
@@ -324,7 +343,7 @@ internal fun AgentPlanPanel(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (goalText != null) {
+                    text = if (goalMode) {
                         stringResource(R.string.chat_goal_title)
                     } else {
                         stringResource(R.string.chat_plan_title_tasks)
@@ -367,10 +386,18 @@ internal fun AgentPlanPanel(
                 )
                 Spacer(modifier = Modifier.width(2.dp))
             }
+            if (goalMode) {
+                PlanHeaderIconButton(
+                    icon = Icons.Outlined.Edit,
+                    contentDescription = stringResource(R.string.chat_goal_edit),
+                    onClick = onEditGoal,
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+            }
             PlanHeaderIconButton(
                 icon = Icons.Rounded.Close,
                 contentDescription = stringResource(
-                    if (goalText != null) R.string.chat_goal_clear else R.string.chat_plan_clear,
+                    if (goalMode) R.string.chat_goal_clear else R.string.chat_plan_clear,
                 ),
                 onClick = onClear,
             )
@@ -511,5 +538,85 @@ private fun PlanStepRow(
                 )
             }
         }
+    }
+}
+
+/**
+ * 验收条件区块：小标题 + 逐条勾选。
+ *
+ * 不复用步骤列表的行：步骤有「进行中」这一档，验收条件只有「通过 / 没通过」两态；
+ * 借 PlanPanelState 渲染会让未验收的条目被画成「执行中」，语义直接错位。
+ * 高度封顶并内部滚动，条数多时不把输入框顶出屏幕。
+ */
+@Composable
+private fun GoalCriteriaSection(criteria: List<PlanStepUi>) {
+    val passed = criteria.count { it.isDone }
+    val criteriaScrollState = rememberScrollState()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.chat_goal_criteria_title),
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.chat_goal_criteria_progress, passed, criteria.size),
+                style = MiuixTheme.textStyles.footnote2,
+                color = if (passed == criteria.size) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+        Column(
+            modifier = Modifier
+                .heightIn(max = 150.dp)
+                .verticalScroll(criteriaScrollState),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            criteria.forEachIndexed { index, item -> GoalCriteriaRow(index = index + 1, item = item) }
+        }
+    }
+}
+
+/** 一条验收条件：通过＝实心点 + 降色，未通过＝空心环 + 正文色。 */
+@Composable
+private fun GoalCriteriaRow(index: Int, item: PlanStepUi) {
+    val passed = item.isDone
+    val markerColor = if (passed) {
+        MiuixTheme.colorScheme.primary
+    } else {
+        MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
+    }
+    val textColor = if (passed) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onSurface
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Text(
+            text = "$index.",
+            modifier = Modifier.widthIn(min = StepIndexMinWidth),
+            style = MiuixTheme.textStyles.body2,
+            color = textColor,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .padding(top = 5.dp)
+                .size(10.dp)
+                .clip(CircleShape)
+                .then(
+                    if (passed) {
+                        Modifier.background(markerColor)
+                    } else {
+                        Modifier.squircleBorder(width = 1.5.dp, color = markerColor, cornerRadius = 5.dp)
+                    },
+                ),
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = item.text,
+            modifier = Modifier.weight(1f),
+            style = MiuixTheme.textStyles.body2,
+            color = textColor,
+        )
     }
 }

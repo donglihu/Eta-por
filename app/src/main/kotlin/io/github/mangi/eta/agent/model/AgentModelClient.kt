@@ -810,11 +810,36 @@ internal object AgentModelClient {
             )
         }
         val payload = normalized.toString()
-        onEvent(AgentEvent.GoalUpdated(goal = goal, stepsJson = payload))
+        // 验收条件与步骤同构：文本 + 可选状态。用户手填时状态留空＝尚未验收，
+        // 模型回写时必须原样带回已完成的条目标记，否则一次更新会把验收进度清零。
+        // 区分「没带 criteria」与「显式清空」：没带＝保留面板上已有的验收条件（模型漏参数
+        // 不该毁掉用户手填的判据），显式空数组才清空。
+        val criteriaProvided = root.has("criteria")
+        val criteriaArray = root.optJSONArray("criteria")
+        val criteria = JSONArray()
+        for (index in 0 until (criteriaArray?.length() ?: 0)) {
+            val item = criteriaArray?.optJSONObject(index) ?: continue
+            if (criteria.length() >= GoalModePolicy.MAX_GOAL_CRITERIA) break
+            val text = item.optString("text").ifBlank { item.optString("criterion") }.trim()
+            if (text.isEmpty()) continue
+            criteria.put(
+                JSONObject()
+                    .put("text", text.take(MAX_PLAN_STEP_CHARS))
+                    .put("status", item.optString("status")),
+            )
+        }
+        onEvent(
+            AgentEvent.GoalUpdated(
+                goal = goal,
+                stepsJson = payload,
+                criteriaJson = if (criteriaProvided) criteria.toString() else "",
+            ),
+        )
         return ToolResult(
             JSONObject().put("ok", true).put("goal", goal).put("count", normalized.length())
                 .put("steps", normalized)
-                .put("message", "目标已更新并显示在会话框上方；按目标清单继续推进。")
+                .put("criteria", criteria)
+                .put("message", "目标已更新并显示在会话框上方；按目标与验收条件继续推进。")
                 .toString(),
         )
     }

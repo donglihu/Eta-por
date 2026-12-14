@@ -94,6 +94,8 @@ internal data class AgentChatUiState(
     val goalText: String = "",
     /** 目标模式的目标步骤清单 JSON；与 [planSteps] 同构，runMode=2 时承载目标待办。 */
     val goalSteps: List<PlanStepUi> = emptyList(),
+    /** 目标模式的验收条件：runMode=2 时逐条对照「怎么算完成」，可手动编辑。 */
+    val goalCriteria: List<PlanStepUi> = emptyList(),
     val pendingImages: List<PendingImageUi> = emptyList(),
     val pendingFileReferences: List<PendingFileReferenceUi> = emptyList(),
     /** 技能引用：长按技能栏加入，发送时把 SKILL.md 正文块拼在用户消息前；发送后清空。 */

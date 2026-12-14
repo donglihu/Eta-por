@@ -173,6 +173,7 @@ internal object AgentConversationStore {
                                     runMode = state.runMode,
                                     goalText = state.goalText,
                                     goalStepsJson = state.goalStepsJson,
+                                    goalCriteriaJson = state.goalCriteriaJson,
                                     roleplayJson = state.roleplay?.let { json.encodeToString(it) }.orEmpty(),
                                     revisionsJson = if (state.roleplay == null) "" else json.encodeToString(state.roleplayMessages),
                                     lastModelUsageJson = state.lastModelUsage?.let { json.encodeToString(it) }.orEmpty(),
@@ -430,6 +431,7 @@ internal object AgentConversationStore {
             runMode = conversation.normalizedRunMode,
             goalText = conversation.goalText,
             goalSteps = io.github.mangi.eta.ui.model.PlanStepsCodec.decode(conversation.goalStepsJson),
+            goalCriteria = io.github.mangi.eta.ui.model.PlanStepsCodec.decode(conversation.goalCriteriaJson),
         ).let { original ->
             ExternalConversationHistory.repair(conversation.id, original).also { repaired ->
                 if (repaired.history != original.history || repaired.journal != original.journal) unaligned += conversation.id
@@ -507,6 +509,7 @@ internal object AgentConversationStore {
         runMode = conversation.normalizedRunMode,
         goalText = conversation.goalText,
         goalSteps = io.github.mangi.eta.ui.model.PlanStepsCodec.decode(conversation.goalStepsJson),
+            goalCriteria = io.github.mangi.eta.ui.model.PlanStepsCodec.decode(conversation.goalCriteriaJson),
     )
 
 

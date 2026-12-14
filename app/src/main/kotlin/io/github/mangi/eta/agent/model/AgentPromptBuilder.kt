@@ -516,7 +516,7 @@ internal object AgentPromptBuilder {
     internal val GOAL_MODE_INSTRUCTION: String =
         "【目标模式：先钉住目标，再按目标推进】\n" +
             "1. 本轮第一步调用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
-            " 写下目标：一句话说清最终交付结果与验收标准，并给出推进目标的步骤清单。\n" +
+            " 写下目标：一句话说清最终交付结果，用 criteria 单列每条验收条件（一条一句「怎么算完成」），再给出推进目标的步骤清单。\n" +
             "2. 之后每开始或完成一步都用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
             " 回写全量清单与状态，让用户随时看到进度；状态只有 pending / in_progress / done 三种。\n" +
             "3. 目标只按用户的要求确定：不要自行缩小范围、替换终点或把「做了一部分」当成完成。\n" +

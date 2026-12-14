@@ -24,6 +24,9 @@ internal object GoalModePolicy {
     /** 目标步骤数与计划清单同口径，由 AgentModelClient 的 MAX_PLAN_STEP_CHARS 一起约束。 */
     const val MAX_GOAL_STEPS = 40
 
+    /** 验收条件的条数上限：面板一行一条，超过 20 条就不是「判据」而是需求文档了。 */
+    const val MAX_GOAL_CRITERIA = 20
+
     fun goalModeOffMessage(): String =
         "本次运行未启用目标模式，$GOAL_TOOL_NAME 未执行；" +
             "直接按用户要求推进任务，不要输出目标清单，也不要用文字代替清单。"

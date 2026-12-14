@@ -270,6 +270,8 @@ internal sealed interface AgentEvent {
     data class GoalUpdated(
         val goal: String,
         val stepsJson: String,
+        /** 验收条件 JSON：与步骤同构（text + status），旧运行时不带这个字段。 */
+        val criteriaJson: String = "",
     ) : AgentEvent {
         override fun toLogLine(): String = "goal_updated goal_chars=${goal.length} chars=${stepsJson.length}"
     }

@@ -15,6 +15,8 @@ sealed interface AgentHomeAction {
     data object ClearPlan : AgentHomeAction
     /** 目标面板右上角叉号：清掉本会话的目标描述与目标步骤，runMode 不变，不删消息。 */
     data object ClearGoal : AgentHomeAction
+    /** 目标编辑弹窗保存：目标描述与验收条件一起写回当前会话（runMode 不变）。 */
+    data class GoalEdited(val goalText: String, val criteriaLines: List<String>) : AgentHomeAction
     data class ModelSelected(val modelId: String) : AgentHomeAction
     data class SubmitMessage(val text: String) : AgentHomeAction
 

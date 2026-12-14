@@ -2363,6 +2363,16 @@
     <!-- 目标模式：同一块面板换成目标语义，标题与清除提示都要跟着换 -->
     <string name="chat_goal_title">当前目标</string>
     <string name="chat_goal_clear">清除目标</string>
+    <!-- 目标模式：目标与验收条件可手动编辑（标题行铅笔 → 弹窗） -->
+    <string name="chat_goal_edit">编辑目标</string>
+    <string name="chat_goal_edit_title">目标与验收条件</string>
+    <string name="chat_goal_edit_hint">一句话写清这轮要交付什么</string>
+    <string name="chat_goal_criteria_edit_label">验收条件（一行一条）</string>
+    <string name="chat_goal_criteria_edit_hint">一条一句「怎么算完成」，例如：编译通过且单测全绿</string>
+    <string name="chat_goal_edit_save">保存</string>
+    <string name="chat_goal_empty_hint">还没设定目标；点右侧铅笔写下这轮要达成什么</string>
+    <string name="chat_goal_criteria_title">验收条件</string>
+    <string name="chat_goal_criteria_progress">已通过 %1$d/%2$d</string>
     <string name="chat_plan_progress_done">%1$d/%2$d 完成</string>
     <string name="chat_plan_step_active">进行中</string>
     <string name="chat_plan_expand">展开计划</string>

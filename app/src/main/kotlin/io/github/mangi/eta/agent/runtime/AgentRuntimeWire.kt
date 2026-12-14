@@ -888,6 +888,7 @@ internal object AgentRuntimeWire {
                 // 目标正文可能含换行与引号，长度已在产出侧限过；这里不截断，只原样搬运。
                 putString("goal", event.goal)
                 putString("steps_json", event.stepsJson)
+                putString("criteria_json", event.criteriaJson)
             }
 
             is AgentEvent.ToolFinished -> {
@@ -1077,6 +1078,7 @@ internal object AgentRuntimeWire {
         "goal_updated" -> AgentEvent.GoalUpdated(
             goal = bundle.getString("goal").orEmpty(),
             stepsJson = bundle.getString("steps_json").orEmpty(),
+            criteriaJson = bundle.getString("criteria_json").orEmpty(),
         )
 
         "tool_finished" -> AgentEvent.ToolFinished(

@@ -48,6 +48,8 @@ internal data class ConversationEntity(
     @ColumnInfo(name = "goal_text", defaultValue = "''") val goalText: String = "",
     /** 目标模式步骤清单 JSON（步骤文本 + 状态）；run_mode=2 时承载目标待办。 */
     @ColumnInfo(name = "goal_steps_json", defaultValue = "''") val goalStepsJson: String = "",
+    /** 目标模式的验收条件 JSON（文本 + 状态）；run_mode=2 时逐条对照完成度。 */
+    @ColumnInfo(name = "goal_criteria_json", defaultValue = "''") val goalCriteriaJson: String = "",
 )
 
 internal data class ConversationMetadata(
@@ -73,6 +75,7 @@ internal data class ConversationMetadata(
     @ColumnInfo(name = "run_mode") val runMode: Int = 0,
     @ColumnInfo(name = "goal_text") val goalText: String = "",
     @ColumnInfo(name = "goal_steps_json") val goalStepsJson: String = "",
+    @ColumnInfo(name = "goal_criteria_json") val goalCriteriaJson: String = "",
 )
 
 /** 会话侧栏只读取定长预览，不读取上下文、角色卡与修订正文。 */

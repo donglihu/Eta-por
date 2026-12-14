@@ -1114,7 +1114,14 @@ internal class AgentAppState(
         // planMode 不再单独存：它由 runMode 派生，这里只改 runMode 一份事实，
         // 运行时读到的 planMode 自然跟着变（之前两份各存一份，这就是切了不生效的根因）。
         if (homeState.runMode == AGENT_RUN_MODE_NORMAL) {
-            updateCurrentConversation(homeState.copy(runMode = mode, planSteps = emptyList(), goalSteps = emptyList()))
+            updateCurrentConversation(
+                homeState.copy(
+                    runMode = mode,
+                    planSteps = emptyList(),
+                    goalSteps = emptyList(),
+                    goalCriteria = emptyList(),
+                ),
+            )
         } else {
             updateCurrentConversation(homeState.copy(runMode = mode))
         }
@@ -1140,11 +1147,29 @@ internal class AgentAppState(
         if (selectedConversationId != null) persistConversations()
     }
 
+    /**
+     * 用户在目标面板里手改目标：目标描述与验收条件一起写回当前会话。
+     *
+     * 手改是用户意图，优先级高于模型上一轮 update_goal 的快照：这里直接覆盖，
+     * 不写 updateTimestamp——改的是面板内容，不是新消息，别让会话在列表里往上跳。
+     */
+    fun updateGoal(goalText: String, criteriaLines: List<String>) {
+        val text = goalText.trim().take(io.github.mangi.eta.agent.tool.GoalModePolicy.MAX_GOAL_TEXT_CHARS)
+        // 合并而不是覆盖：弹窗只交文本，已经核对通过的条目由文本匹配保留状态。
+        val normalized = io.github.mangi.eta.ui.model.mergeGoalCriteria(criteriaLines, homeState.goalCriteria)
+        if (homeState.goalText == text && homeState.goalCriteria == normalized) return
+        updateCurrentConversation(
+            homeState.copy(goalText = text, goalCriteria = normalized),
+            updateTimestamp = false,
+        )
+        if (selectedConversationId != null) persistConversations()
+    }
+
     /** 目标面板右上角叉号：清掉目标描述与目标步骤，保留 runMode——面板切回「尚未设定」。 */
     fun clearGoal() {
-        if (homeState.goalText.isEmpty() && homeState.goalSteps.isEmpty()) return
+        if (homeState.goalText.isEmpty() && homeState.goalSteps.isEmpty() && homeState.goalCriteria.isEmpty()) return
         updateCurrentConversation(
-            homeState.copy(goalText = "", goalSteps = emptyList()),
+            homeState.copy(goalText = "", goalSteps = emptyList(), goalCriteria = emptyList()),
             updateTimestamp = false,
         )
         if (selectedConversationId != null) persistConversations()
@@ -3606,10 +3631,19 @@ internal class AgentAppState(
                 if (goalText.isEmpty()) return@let
                 val steps = PlanStepsCodec.decode(event.stepsJson)
                 val existing = conversationsById[id] ?: return@let
-                if (existing.goalText != goalText || existing.goalSteps != steps) {
+                // 空 criteriaJson＝本轮没带验收条件（模型漏参数或旧运行时），保留面板现值；
+                // 只有显式空数组才是「用户/模型要清空」。
+                val criteria = if (event.criteriaJson.isBlank()) {
+                    existing.goalCriteria
+                } else {
+                    PlanStepsCodec.decode(event.criteriaJson)
+                }
+                if (existing.goalText != goalText || existing.goalSteps != steps ||
+                    existing.goalCriteria != criteria
+                ) {
                     updateConversation(
                         id,
-                        existing.copy(goalText = goalText, goalSteps = steps),
+                        existing.copy(goalText = goalText, goalSteps = steps, goalCriteria = criteria),
                         updateTimestamp = false,
                     )
                 }

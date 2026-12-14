@@ -12,7 +12,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import java.io.File
 
 /** 结构版本的唯一来源：@Database 与自检页共用，文案里不再写字面量。 */
-internal const val ETA_DB_SCHEMA_VERSION = 39
+internal const val ETA_DB_SCHEMA_VERSION = 40
 
 /**
  * 隔离动作本身失败时的可观测出口。
@@ -121,6 +121,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
                         MIGRATION_36_37,
                         MIGRATION_37_38,
                         MIGRATION_38_39,
+                        MIGRATION_39_40,
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { createTextChunkCleanup(db) }
@@ -855,6 +856,18 @@ internal abstract class EtaDatabase : RoomDatabase() {
             database.execSQL(
                 "UPDATE conversations SET run_mode = 1 WHERE plan_mode = 1 AND run_mode = 0"
             )
+        }
+
+        /**
+         * 39 → 40：目标模式补一列「验收条件」。
+         *
+         * 目标描述只回答「要交付什么」，验收条件回答「怎么算完成」；
+         * 两者分开是因为验收条件是多条可逐项打勾的判据（与计划步骤同构），
+         * 压进 goal_text 会让面板标题行变成一整段。
+         * 存量会话没有这一列，默认空串＝「尚未填写验收条件」，不影响旧目标继续展示。
+         */
+        internal val MIGRATION_39_40 = Migration(39, 40) { database ->
+            database.addColumnIfMissing("conversations", "goal_criteria_json", "TEXT NOT NULL DEFAULT ''")
         }
 
         /** 只在列不存在时 ALTER，供 [MIGRATION_32_33] 合并两条来源路径。 */
