@@ -1,7 +1,7 @@
 package io.github.mangi.eta.ui.screens.terminal
 
-import io.github.mangi.eta.ui.state.TerminalBlockUi
-import io.github.mangi.eta.ui.state.appendTerminalBlockOutput
+import io.github.mangi.eta.ui.app.TerminalBlockUi
+import io.github.mangi.eta.ui.app.appendTerminalBlockOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

@@ -1,4 +1,4 @@
-package io.github.mangi.eta.agent.tool.chat
+package io.github.mangi.eta.agent.tool
 
 import android.graphics.Bitmap
 import android.graphics.Color
