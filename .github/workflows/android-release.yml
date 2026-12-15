@@ -29,7 +29,9 @@ jobs:
   unit-test:
     name: 单元测试
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 冷 runner 首次要拉依赖 + 全量编译 + 跑全量用例（含 Robolectric），45 分钟不够；
+    # 2026-12-15 实测在 45 分钟上限被取消，故放宽到 90 分钟。
+    timeout-minutes: 90
 
     steps:
       - name: 检出代码
