@@ -125,6 +125,8 @@ import io.github.mangi.eta.ui.model.PendingFileReferenceUi
 import io.github.mangi.eta.ui.model.SkillReferenceUi
 import io.github.mangi.eta.ui.model.PendingImageUi
 import io.github.mangi.eta.ui.model.QueuedMessageUi
+import io.github.mangi.eta.ui.model.SystemNoticeCode
+import io.github.mangi.eta.ui.model.SystemNoticeMessageUi
 import io.github.mangi.eta.ui.model.ResumableRunUiState
 import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
@@ -1415,31 +1417,44 @@ private fun AgentChatMessageUi.isWorkProcessMessage(): Boolean =
     this is ThinkingMessageUi || this is ToolActivityMessageUi || this is ToolSummaryMessageUi
 
 /**
- * 一轮对话（两条用户消息之间）里最后一条 Agent 正文视为最终结果，其余为中间步骤。
- * 流式传输期间当前轮次尚未结束，最后一轮不标记，等传输结束后复制按钮才出现；
- * 之前已结束轮次的最终结果不受影响。
+ * 一轮对话（两条用户消息之间）里最后一条终态结果（Agent 正文，或停止/报错等系统结果提示）
+ * 视为最终结果，其余为中间步骤。流式传输期间当前轮次尚未结束，最后一轮不标记，
+ * 等传输结束后操作栏才出现；之前已结束轮次的最终结果不受影响。
  */
 internal fun resolveFinalResultMessageIds(
     messages: List<AgentChatMessageUi>,
     isStreaming: Boolean = false,
 ): Set<String> {
     val ids = LinkedHashSet<String>()
-    var lastAgentMessageId: String? = null
+    var lastResultMessageId: String? = null
     messages.forEach { message ->
         when (message) {
             is UserMessageUi -> {
-                lastAgentMessageId?.let(ids::add)
-                lastAgentMessageId = null
+                lastResultMessageId?.let(ids::add)
+                lastResultMessageId = null
             }
-            is AgentMessageUi -> lastAgentMessageId = message.id
+            is AgentMessageUi -> lastResultMessageId = message.id
+            is SystemNoticeMessageUi -> if (message.isTurnTerminalNotice()) {
+                lastResultMessageId = message.id
+            }
             else -> Unit
         }
     }
     if (!isStreaming) {
-        lastAgentMessageId?.let(ids::add)
+        lastResultMessageId?.let(ids::add)
     }
     return ids
 }
+
+/**
+ * 系统提示里只有「本轮就此结束」的那几种算终态结果（停止、报错、中断、空回复），
+ * 它们上面要挂复制/重试入口。上下文压缩记录、改写结果提示与本地命令提示都不算，
+ * 否则会把操作栏从真正的那条回复上偷走。
+ */
+private fun SystemNoticeMessageUi.isTurnTerminalNotice(): Boolean =
+    code != SystemNoticeCode.ContextCompaction &&
+        code != SystemNoticeCode.CommandNote &&
+        !id.startsWith("rewrite-result-")
 
 @Composable
 private fun AgentChatBottomBar(

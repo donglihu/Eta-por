@@ -25,6 +25,10 @@ internal class AgentRunController {
     @Volatile
     private var paused = false
 
+    /** 是否处于暂停（由 [pause] 置位、[resume] 或 [cancel] 清除）。 */
+    val isPaused: Boolean
+        get() = paused
+
     fun cancel() {
         lock.withLock {
             cancelled = true

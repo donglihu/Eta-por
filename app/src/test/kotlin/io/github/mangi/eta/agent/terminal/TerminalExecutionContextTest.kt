@@ -77,4 +77,18 @@ class TerminalExecutionContextTest {
         assertFalse(description.contains(workspace))
         assertFalse(description.contains(rootfs.path))
     }
+
+    @Test fun androidWorkspaceFollowsIdentity() {
+        val workspace = File(temporary.root, "terminal-user/workspace").path
+        val context = TerminalExecutionContext(
+            linuxEnvironment = TerminalEnvironment.ALPINE,
+            linuxRootfsPath = File(temporary.root, "terminal/alpine/rootfs").path,
+            userWorkspacePath = workspace,
+        )
+
+        // Root 身份与 chroot 的 Linux /workspace 落在同一物理目录；App 身份只能用私有工作区。
+        assertEquals("/data/local/tmp/eta", context.androidWorkspaceFor("root"))
+        assertEquals(workspace, context.androidWorkspaceFor("user"))
+        assertEquals(workspace, context.androidWorkspacePath)
+    }
 }

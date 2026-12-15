@@ -202,11 +202,18 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         // 必须放在并发早退之后：早退时窗口还在，补充/续接上下文不能提前清掉。
         lastCompletedRunContext = null
         removeOverlayWindows()
-        if (VirtualDisplayController.snapshots.value.active) {
+        if (VirtualDisplayController.snapshots.value.active && !guiOwnedOutsideRuntime()) {
             runCatching { VirtualDisplayController.release(this) }
         }
         stopSelf()
     }
+
+    /**
+     * 手机操作权在本服务之外的运行手中（Eta MCP 服务的外部会话）时，虚拟屏归它使用，不能随本服务回收。
+     * 本服务自身仍不参与操作权排队：暂停/继续语义保持原样，只借用协调器的所有者信息。
+     */
+    private fun guiOwnedOutsideRuntime(): Boolean =
+        GuiControlCoordinator.shared.state.value.ownerRunId?.let { owner -> sessions[owner] == null } == true
 
     /** 仍在运行的会话数（含正在收尾的）。 */
     private fun runningSessionCount(): Int = sessions.values.count { session -> !session.isTerminal }
@@ -543,6 +550,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     }
 
     override fun onDestroy() {
+        // 须在取消本服务的运行之前判断，取消后注册表里查不到自己的运行
+        val keepVirtualDisplay = guiOwnedOutsideRuntime()
         // 返回桌面/组件销毁不主动取消运行中会话：执行线程在进程内存里继续跑完并发布终态，
         // 若进程被系统回收，checkpoint 现场由 recoverRuntimeRuns 对账恢复为 interrupted。
         // 只有用户显式停止才走 cancelRun（MSG_CANCEL 路径）。
@@ -573,10 +582,12 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         islandBridge.close()
         removeOverlayWindows()
         runCatching {
-            if (VirtualDisplayController.snapshots.value.active) {
+            if (VirtualDisplayController.snapshots.value.active && !keepVirtualDisplay) {
                 VirtualDisplayController.release(this)
             }
         }
+        // 暂停只由本服务发起，而操作权协调器是进程级的：遗留的暂停会让外部 MCP 会话的屏幕操作一直等待
+        runCatching { GuiControlCoordinator.shared.resumeForUser() }
         destroyed = true
         if (activeInstance === this) activeInstance = null
         AgentOverlayClearance.detach(clearanceHost)
@@ -967,6 +978,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             handoffPayload?.title.orEmpty(),
         )
         RunControl.bindRun(request.runId, handoffPayload?.conversationId.orEmpty())
+        // 通知卡标题位：定时任务用任务名，普通对话用本轮提问摘要；内部操作没有用户任务可展示。
+        AgentExecutionService.updateTaskTitle(executionTaskTitle(request))
         syncRunningSessions()
         islandBridge.start(request)
         lastCompletedRunContext = null
@@ -2498,19 +2511,35 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     }
 
     /**
+     * 通知卡标题位用的任务摘要：定时任务取任务名，普通对话取本轮提问。
+     *
+     * 压缩、重写回复等内部操作没有用户可见的任务，返回空串让标题退回通用文案，
+     * 否则通知会把内部指令当成用户任务挂在锁屏上。
+     */
+    private fun executionTaskTitle(request: AgentRuntimeWire.RunRequest): String {
+        scheduledRunContext(request)?.let { return executionTaskSummary(it.taskName) }
+        if (request.operation != AgentRuntimeWire.OP_CHAT) return ""
+        return executionTaskSummary(request.prompt)
+    }
+
+    /**
      * 本次 run 是否是「关掉了运行通知」的定时任务。
      *
      * 只有 handoff 来源是 scheduled_task、且运行上下文里 showRunningNotification=false 才算；
      * 解析不出来时按「不静默」处理：宁可多一条通知，也不要让用户看不到正在跑的任务。
      */
-    private fun isSilentScheduledRun(request: AgentRuntimeWire.RunRequest): Boolean {
-        val handoff = request.handoff ?: return false
-        if (handoff.source != AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE) return false
-        val scheduled = AgentExternalArchivePayload.from(handoff.payload)
+    private fun isSilentScheduledRun(request: AgentRuntimeWire.RunRequest): Boolean =
+        scheduledRunContext(request)?.showRunningNotification == false
+
+    /** 从 handoff 解析定时任务运行上下文；不是定时任务或载荷不可解析时返回 null。 */
+    private fun scheduledRunContext(
+        request: AgentRuntimeWire.RunRequest,
+    ): io.github.mangi.eta.agent.scheduler.ScheduledTaskRunContext? {
+        val handoff = request.handoff ?: return null
+        if (handoff.source != AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE) return null
+        return AgentExternalArchivePayload.from(handoff.payload)
             ?.adapterPayload
             ?.let(io.github.mangi.eta.agent.scheduler.ScheduledTaskRunContext::fromAdapterPayload)
-            ?: return false
-        return !scheduled.showRunningNotification
     }
 
     private fun isMessageSenderAllowed(msg: Message): Boolean {

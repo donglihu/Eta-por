@@ -4,6 +4,7 @@ import io.github.mangi.eta.ui.voice.ACTION_SPEECH_SETTINGS
 import android.app.UiModeManager
 import android.content.Intent
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -16,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import io.github.mangi.eta.agent.mcp.server.EtaMcpServerHost
 import io.github.mangi.eta.agent.voice.EtaAssistantOverlayService
 import io.github.mangi.eta.agent.display.VirtualScreenSession
 import io.github.mangi.eta.agent.runtime.AgentRuntimeService
@@ -32,6 +34,7 @@ import io.github.mangi.eta.ui.app.AgentAppTheme
 import io.github.mangi.eta.ui.app.PredictiveBackController
 import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.MiuixPopupHost
 import io.github.mangi.eta.ui.app.installStartupSplash
+import io.github.mangi.eta.ui.screens.mcp.McpHostTouchGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -141,10 +144,17 @@ class MainActivity : ComponentActivity() {
      * 进程第一次启动时跑一次，应用常驻后台后就再没有第二次机会。这里做带节流的前台补偿：
      * 到点没备份/没巡检的，用户一打开 Eta 就补上，已经做过的会被周期判断直接跳过。
      */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+        McpHostTouchGuard.blocks(ev) || super.dispatchTouchEvent(ev)
+
     override fun onResume() {
         super.onResume()
         isInForeground = true
         AgentRuntimeService.onEtaUiVisibilityChanged()
+        // 已启用的 Eta MCP 服务在进程重建后于前台恢复；前台服务不能从后台启动
+        lifecycleScope.launch(Dispatchers.IO) {
+            EtaMcpServerHost.applySettings(applicationContext)
+        }
         val now = System.currentTimeMillis()
         if (now - lastAutoBackupCheckAt < AUTO_BACKUP_CHECK_INTERVAL_MS) return
         lastAutoBackupCheckAt = now

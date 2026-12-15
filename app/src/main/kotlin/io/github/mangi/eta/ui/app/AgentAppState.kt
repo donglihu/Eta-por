@@ -2952,17 +2952,21 @@ internal class AgentAppState(
         if (homeState.isStreaming || homeState.messageEdit != null) return
         val conversationId = selectedConversationId ?: return
         if (homeState.roleplay != null) {
-            val target = homeState.messages.filterIsInstance<AgentMessageUi>().firstOrNull { it.id == messageId } ?: return
-            val prefix = RoleplayConversationReducer.rewriteHistory(homeState, messageId) ?: return
-            val runId = "run-${UUID.randomUUID()}"
-            launchConversationRun(
-                conversationId, runId, target.content, emptyList(), prefix, null, homeState.messages,
-                homeState.copy(roleplayMessages = homeState.roleplayMessages.copy(
-                    pendingRewrites = homeState.roleplayMessages.pendingRewrites + (runId to messageId),
-                )), homeState.reasoningEffort, operation = AgentRuntimeWire.OP_REWRITE_REPLY,
-                rewriteTargetMessageId = messageId,
-            )
-            return
+            // 角色扮演里只有正文条目能走「改写」；停止/报错等系统提示没有正文，
+            // 落到普通重发分支，按上一条用户消息的原样重跑一轮（失败通知才能触发重发）。
+            val target = homeState.messages.filterIsInstance<AgentMessageUi>().firstOrNull { it.id == messageId }
+            if (target != null) {
+                val prefix = RoleplayConversationReducer.rewriteHistory(homeState, messageId) ?: return
+                val runId = "run-${UUID.randomUUID()}"
+                launchConversationRun(
+                    conversationId, runId, target.content, emptyList(), prefix, null, homeState.messages,
+                    homeState.copy(roleplayMessages = homeState.roleplayMessages.copy(
+                        pendingRewrites = homeState.roleplayMessages.pendingRewrites + (runId to messageId),
+                    )), homeState.reasoningEffort, operation = AgentRuntimeWire.OP_REWRITE_REPLY,
+                    rewriteTargetMessageId = messageId,
+                )
+                return
+            }
         }
         val boundary = AgentConversationRevisionReducer.boundary(homeState, messageId) ?: return
         val images = boundary.userMessage.images.mapIndexed { index, dataUrl ->
@@ -2977,8 +2981,19 @@ internal class AgentAppState(
         val userHistoryMessage = AgentModelClient.buildUserHistoryMessage(
             text = AgentFileReferencePromptCodec.compactForHistory(boundary.userMessage.content),
             images = images.toHistoryImages(),
-        )
+        ).copy(messageId = boundary.userMessage.id)
         if (boundary.contextWasCompacted) showCompactedRevisionNotice()
+        val keptMessages = homeState.messages.take(boundary.userMessageIndex + 1)
+        // 角色扮演的链接与修订表只保留裁剪后仍存在的消息，避免重发后残留指向已删除条目的关联。
+        val trimmedRoleplay = if (homeState.roleplay == null) {
+            homeState.roleplayMessages
+        } else {
+            val keptIds = keptMessages.mapTo(HashSet()) { it.id }
+            homeState.roleplayMessages.copy(
+                links = homeState.roleplayMessages.links.filterKeys { it in keptIds },
+                revisions = homeState.roleplayMessages.revisions.filterKeys { it in keptIds },
+            )
+        }
         launchConversationRun(
             conversationId = conversationId,
             runId = runId,
@@ -2986,8 +3001,12 @@ internal class AgentAppState(
             images = images,
             history = boundary.historyPrefix,
             userHistoryMessage = userHistoryMessage,
-            messages = homeState.messages.take(boundary.userMessageIndex + 1),
-            state = homeState.copy(journal = boundary.journalPrefix),
+            messages = keptMessages,
+            state = homeState.copy(
+                history = boundary.historyPrefix,
+                journal = boundary.journalPrefix,
+                roleplayMessages = trimmedRoleplay,
+            ),
             reasoningEffort = homeState.reasoningEffort,
         )
     }

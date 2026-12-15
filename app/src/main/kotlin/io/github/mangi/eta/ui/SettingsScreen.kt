@@ -95,6 +95,7 @@ import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.config.PowerAssistantTarget
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.datastore.SettingsDataStore
+import io.github.mangi.eta.data.model.StartupConversationMode
 import io.github.mangi.eta.data.repository.ProviderRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import io.github.mangi.eta.ui.app.EnhancementSettingsHistory
@@ -203,6 +204,13 @@ private fun SettingsPageContent(
         .collectAsState(initial = null)
     val selectedModelId by RuntimeConfigRepository.selectedModelIdFlow()
         .collectAsState(initial = null)
+    // 启动时进入：值来自 DataStore，初值先取进程内缓存，避免首帧闪回默认项。
+    val initialStartupConversationMode = remember {
+        RuntimeConfigRepository.cachedStartupConversationMode()
+            ?: StartupConversationMode.NEW_CONVERSATION
+    }
+    val startupConversationMode by RuntimeConfigRepository.startupConversationModeFlow()
+        .collectAsState(initial = initialStartupConversationMode)
     val selectedProvider = remember(providers, selectedProviderId) {
         providers.find { it.id == selectedProviderId }
     }
@@ -435,6 +443,32 @@ private fun SettingsPageContent(
                             },
                         )
                     }
+
+                    EtaPreferenceDivider()
+                    val startupConversationLabels = listOf(
+                        stringResource(R.string.settings_startup_conversation_new),
+                        stringResource(R.string.settings_startup_conversation_resume),
+                    )
+                    EtaDropdownPreference(
+                        title = stringResource(R.string.settings_startup_conversation),
+                        items = startupConversationLabels.map { label -> DropdownItem(text = label) },
+                        selectedIndex = StartupConversationMode.entries
+                            .indexOf(startupConversationMode)
+                            .coerceAtLeast(0),
+                        startAction = {
+                            EtaPreferenceIcon(
+                                icon = Icons.Rounded.PowerSettingsNew,
+                                tint = EtaPreferenceColors.Orange,
+                            )
+                        },
+                        onSelectedIndexChange = { index ->
+                            val mode = StartupConversationMode.entries.getOrNull(index)
+                                ?: return@EtaDropdownPreference
+                            coroutineScope.launch {
+                                RuntimeConfigRepository.setStartupConversationMode(mode)
+                            }
+                        },
+                    )
 
                 }
             }
@@ -1417,8 +1451,9 @@ private val SETTINGS_SEARCH_INDEX = listOf(
             R.string.settings_llm_providers,
             R.string.ui_model_provider_e8c7f5,
             R.string.ui_deep_thinking_enabled_by_default_c032d6,
+            R.string.settings_startup_conversation,
         ),
-        keywords = "模型与对话 llm 提供商 供应商 模型 服务商 api 密钥 key 接口 地址 baseurl 思考 深度思考 推理 reasoning 默认启用思考 温度 上下文长度",
+        keywords = "模型与对话 llm 提供商 供应商 模型 服务商 api 密钥 key 接口 地址 baseurl 思考 深度思考 推理 reasoning 默认启用思考 温度 上下文长度 启动 启动时进入 冷启动 新建对话 上次对话 恢复上次会话 初始会话",
     ),
     SettingsSearchEntry(
         sectionKey = "section_capabilities",

@@ -87,6 +87,10 @@ internal class AgentTraceFormatter {
     fun displayCommand(toolCall: AgentModelClient.ToolCall): String? =
         if (toolCall.name == AgentSubagentToolCatalog.TOOL_NAME) {
             SubagentActivitySnapshot.initialFromArguments(toolCall.argumentsJson)?.encodeForWire()
+        } else if (toolCall.name in AgentFileToolCatalog.names) {
+            io.github.mangi.eta.agent.terminal.FileActivityPayload
+                .initialFromArguments(toolCall.name, toolCall.argumentsJson)
+                ?.encodeForWire()
         } else if (toolCall.name in AgentTerminalToolCatalog.names || toolCall.name == "run_command") {
             runCatching {
                 JSONObject(toolCall.argumentsJson)

@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.terminal
 
+import io.github.mangi.eta.agent.model.AgentModelClient
 import io.github.mangi.eta.core.AgentLogger
 import io.github.mangi.eta.agent.tool.requiredText
 import java.io.File
@@ -42,6 +43,7 @@ internal class RootShellTerminalController(
             } else {
                 linuxRootfsPath
             },
+            sharedMounts = linuxSharedMountsProvider(),
         )
     }
 
@@ -150,7 +152,7 @@ internal class RootShellTerminalController(
             return errorJson("TERMINAL_CLOSED", "terminal controller 已关闭")
         }
 
-        val mkdirDefault = if (safeCwd == androidWorkspace()) "mkdir -p ${shellQuote(safeCwd)} && " else ""
+        val mkdirDefault = if (shouldAutoCreateDir(safeCwd, normalizedEnvironment, normalizedIdentity)) "mkdir -p ${shellQuote(safeCwd)} && " else ""
         val probeMarker = TerminalExecutionProbe.marker()
         val setup = "${mkdirDefault}cd ${shellQuote(safeCwd)} && export TERM=dumb NO_COLOR=1 && {\n${TerminalExecutionProbe.script(probeMarker)}\n}"
         val setupResult = runSessionCommand(session, setup, timeoutMs = 5_000)
@@ -540,7 +542,7 @@ internal class RootShellTerminalController(
         environmentPreflight(normalizedIdentity, environment)?.let { return it }
         val safeCwd = normalizeCwd(cwd, environment, normalizedIdentity)
         val timeout = timeoutSeconds.coerceIn(1, MAX_TIMEOUT_SECONDS)
-        val setup = if (safeCwd == androidWorkspace()) "mkdir -p ${shellQuote(safeCwd)} && " else ""
+        val setup = if (shouldAutoCreateDir(safeCwd, environment, normalizedIdentity)) "mkdir -p ${shellQuote(safeCwd)} && " else ""
         val probeMarker = TerminalExecutionProbe.marker()
         val fullCommand = "${setup}cd ${shellQuote(safeCwd)} && export TERM=dumb NO_COLOR=1 && {\n${TerminalExecutionProbe.script(probeMarker)}\n$trimmed\n}"
         val result = runText(
@@ -590,14 +592,19 @@ internal class RootShellTerminalController(
             .toString()
     }
 
-    fun fileTool(name: String, args: JSONObject): String {
+    fun fileTool(name: String, args: JSONObject): String =
+        fileToolResult(name, args).content
+
+    fun fileToolResult(name: String, args: JSONObject): AgentModelClient.ToolResult {
         return try {
             val environment = normalizeEnvironment(args.optString("environment", "android"))
             val rootfsPath = rootfsPathFor(environment)
             val identity = args.optString("identity").ifBlank {
                 defaultIdentity(environment)
             }.let(::normalizeIdentity)
-            environmentPreflight(identity, environment, rootfsPath)?.let { return it }
+            environmentPreflight(identity, environment, rootfsPath)?.let {
+                return AgentModelClient.ToolResult(it)
+            }
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
             fun checkActive() {
                 if (processSupervisor.isClosing) throw FileToolException("CANCELLED", "文件操作已取消")
@@ -634,18 +641,22 @@ internal class RootShellTerminalController(
                     )
                 }
             }
-            FileToolDispatcher.execute(backend, name, args)
+            val detailed = FileToolDispatcher.executeDetailed(backend, name, args)
+            AgentModelClient.ToolResult(
+                content = detailed.content,
+                command = detailed.activityPayload?.encodeForWire(),
+            )
         } catch (failure: FileToolException) {
-            errorJson(failure.code, failure.message ?: "文件操作失败")
+            AgentModelClient.ToolResult(errorJson(failure.code, failure.message ?: "文件操作失败"))
         } catch (_: IllegalArgumentException) {
-            errorJson("INVALID_ARGUMENT", "文件环境、路径或参数无效")
+            AgentModelClient.ToolResult(errorJson("INVALID_ARGUMENT", "文件环境、路径或参数无效"))
         } catch (failure: org.json.JSONException) {
-            errorJson("INVALID_ARGUMENT", failure.message ?: "文件参数缺失或类型错误")
+            AgentModelClient.ToolResult(errorJson("INVALID_ARGUMENT", failure.message ?: "文件参数缺失或类型错误"))
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            errorJson("CANCELLED", "文件操作已取消")
+            AgentModelClient.ToolResult(errorJson("CANCELLED", "文件操作已取消"))
         } catch (_: java.io.IOException) {
-            errorJson("FILE_IO_ERROR", "文件环境不可访问")
+            AgentModelClient.ToolResult(errorJson("FILE_IO_ERROR", "文件环境不可访问"))
         }
     }
 
@@ -685,11 +696,21 @@ internal class RootShellTerminalController(
     private fun defaultIdentity(environment: TerminalEnvironment): String =
         executionContext.identityFor(environment, rootAvailable())
 
-    private fun androidWorkspace(): String =
-        executionContext.androidWorkspacePath
+    /**
+     * 默认目录与工作区内的子目录自动补建：项目或共享工作区里的新目录不需要先手动创建。
+     * Linux 侧只认 `/workspace` 前缀，Android 侧只认当前身份的默认工作区，避免替用户在其他位置建目录。
+     */
+    private fun shouldAutoCreateDir(safeCwd: String, environment: TerminalEnvironment, identity: String): Boolean {
+        if (environment.isLinux) {
+            return safeCwd == executionContext.linuxWorkspacePath ||
+                safeCwd.startsWith("${executionContext.linuxWorkspacePath}/")
+        }
+        val workspace = executionContext.androidWorkspaceFor(identity)
+        return safeCwd == workspace || safeCwd.startsWith("$workspace/")
+    }
 
     private fun normalizeCwd(cwd: String?, environment: TerminalEnvironment, identity: String): String {
-        val defaultCwd = if (environment.isLinux) executionContext.linuxWorkspacePath else androidWorkspace()
+        val defaultCwd = if (environment.isLinux) executionContext.linuxWorkspacePath else executionContext.androidWorkspaceFor(identity)
         val requested = cwd.orEmpty().ifEmpty { defaultCwd }
         require('\u0000' !in requested && requested.length <= 4096) { "工作目录无效或过长" }
         val environmentPath = when {

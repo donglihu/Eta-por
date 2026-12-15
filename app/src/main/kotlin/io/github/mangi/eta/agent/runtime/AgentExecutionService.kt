@@ -1,24 +1,29 @@
 package io.github.mangi.eta.agent.runtime
 
+import android.app.KeyguardManager
 import android.app.Notification
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.drawable.Icon
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.overlay.AgentOverlayStatus
-import io.github.mangi.eta.agent.overlay.localizedText
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.ui.MainActivity
@@ -64,6 +69,22 @@ internal class AgentExecutionService : Service() {
     /** 大图标只画一次：状态每次变化都重建通知，重绘位图是纯浪费。 */
     private var cachedLargeIcon: Icon? = null
 
+    /**
+     * 系统「锁屏显示敏感内容」默认允许，VISIBILITY_PRIVATE 只在用户主动关闭时才生效；
+     * 任务原文可能很私密，因此息屏或锁定期间主动改发脱敏内容。
+     * 息屏时键盘锁可能延迟上锁，故 SCREEN_OFF 即视为锁定，直到 USER_PRESENT 或亮屏且未上锁。
+     */
+    private var lockScreenRedacted = false
+    private val lockStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> updateLockScreenRedaction(true)
+                Intent.ACTION_USER_PRESENT -> updateLockScreenRedaction(false)
+                Intent.ACTION_SCREEN_ON -> updateLockScreenRedaction(isKeyguardLocked())
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -72,7 +93,28 @@ internal class AgentExecutionService : Service() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.execution_channel), NotificationManager.IMPORTANCE_LOW),
         )
+        lockScreenRedacted = !getSystemService(PowerManager::class.java).isInteractive || isKeyguardLocked()
+        // 只关心本机息屏/解锁事件：非导出注册，避免被其它应用伪造广播触发展开任务原文。
+        ContextCompat.registerReceiver(
+            this,
+            lockStateReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         ensureForeground()
+    }
+
+    private fun isKeyguardLocked(): Boolean = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    /** 锁屏脱敏态变化时立即重发通知：解锁后要马上换回含任务原文的卡片。 */
+    private fun updateLockScreenRedaction(redacted: Boolean) {
+        if (lockScreenRedacted == redacted) return
+        lockScreenRedacted = redacted
+        if (foregroundActive) refreshNotification()
     }
 
     private fun ensureForeground() {
@@ -132,6 +174,7 @@ internal class AgentExecutionService : Service() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        runCatching { unregisterReceiver(lockStateReceiver) }
         runCatching { pauseDispatch.shutdownNow() }
         // 销毁时同样收回本服务拥有的任务。回收在独立有界工作线程上完成，不阻塞 Main。
         stopQueue.close(leases.drainOwner(owner))
@@ -300,79 +343,87 @@ internal class AgentExecutionService : Service() {
         // 只剩后台命令时把「在跑什么」写清楚并让点按直达终端：否则用户只看到一条泛化计数，
         // 既不知道是哪条命令，也不方便停下来（Root 失效时这条通知还会清不掉）。
         val backgroundOnly = status == null && backgroundCommandLabels.isNotEmpty()
-        val contentText = when {
-            status != null -> status.localizedText(resources)
-            backgroundOnly -> {
-                val count = backgroundCommandLabels.size
-                resources.getQuantityString(R.plurals.execution_background_summary, count, count) +
-                    " · " + backgroundCommandLabels.take(2).joinToString("、")
-            }
-            else -> resources.getQuantityString(R.plurals.execution_summary, taskCount, taskCount)
-        }
+        val content = executionContent(status, taskCount)
         val tap = if (backgroundOnly) terminalPendingIntent() ?: open else open
-        val builder = Notification.Builder(this, CHANNEL)
+
+        // 提升态走标准模板，不设置 Style：标题写任务、正文写当前动作、胶囊写状态。
+        // 只有标题的卡片在 AOSP 模板 ROM 上会让图标压住按钮，因此正文永不为空。
+        val publicBuilder = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFF4285F4.toInt())
-            .setContentTitle(getString(R.string.execution_title))
-            .setContentText(contentText)
+            .setContentTitle(content.publicTitle)
+            .setContentText(content.publicText)
+            .setOngoing(true)
+        val builder = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF4285F4.toInt())
+            .setContentTitle(if (lockScreenRedacted) content.publicTitle else content.title)
+            .setContentText(if (lockScreenRedacted) content.publicText else content.text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         tap?.let { builder.setContentIntent(it) }
 
         // Android 通知最多渲染 3 个 action，超出的直接不显示。
         // 有 run 时三个位置分给 暂停/继续、插入、停止；「打开」交给 contentIntent。
         if (backgroundOnly) {
             tap?.let { view ->
-                builder.addAction(
-                    Notification.Action.Builder(
-                        null,
-                        getString(R.string.execution_action_open_terminal),
-                        view,
-                    ).build(),
-                )
+                builder.addAction(0, getString(R.string.execution_action_open_terminal), view)
             }
         }
         val runId = primaryRunId
         if (runId != null) {
             pausePendingIntent(runId)?.let { pause ->
-                builder.addAction(
-                    Notification.Action.Builder(null, if (runPaused) "继续" else "暂停", pause).build(),
-                )
+                builder.addAction(0, if (runPaused) "继续" else "暂停", pause)
             }
             insertPendingIntent(runId, primaryConversationKey)?.let { insert ->
-                builder.addAction(Notification.Action.Builder(null, "插入", insert).build())
+                builder.addAction(0, "插入", insert)
             }
         }
         stop?.let { stopIntent ->
-            builder.addAction(
-                Notification.Action.Builder(null, getString(R.string.execution_stop), stopIntent).build()
-            )
+            builder.addAction(0, getString(R.string.execution_stop), stopIntent)
         }
         // Agent run 期间把运行总卡片提升为 Live Update：状态栏胶囊、锁屏与流体云都读这张卡。
         // 要不要提升由 [SystemLiveUpdatePolicy] 按「这次是普通消息还是虚拟屏消息」判定：
-        // 只有普通消息才顶到灵动岛；有虚拟屏在跑时进度已由自绘胶囊的微缩镜表达，
-        // 两类并存时也一律不提升——否则顶部会同时挂一条系统胶囊和一条 Eta 胶囊。
+        // 只有普通消息才顶到灵动岛；有虚拟屏在跑时进度已由自绘胶囊的微缩镜表达。
         val promoteToLiveUpdate = SystemLiveUpdatePolicy.allowsPromotion(
             virtualDisplayActive = io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
                 .snapshots.value.active,
             activeRunCount = activeRunCount,
         )
-        if (promoteToLiveUpdate && status != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-            // 严格照上游 mariusarva/Eta 的构造顺序（BigTextStyle → 短文本 → 大图标 → 提升标记）：
-            // 大图标是 Live Update 卡片选择「图标+标题+正文+action 行」模板的依据，
-            // 缺了它卡片退化成紧凑单行，ROM 不渲染 action 行，点开灵动岛就只剩文字没有按钮。
-            builder.setStyle(Notification.BigTextStyle().bigText(contentText))
+        val chipText = content.chipText
+        if (promoteToLiveUpdate && chipText != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             if (FluidNotificationPolicy.allowsFluid()) {
-                builder.setShortCriticalText(status.shortText())
+                // 标准模板 + 短状态文本即可申请提升，空 BigTextStyle 不再需要（它会把卡片
+                // 变成纯文本模板，在 AOSP 系 ROM 上与图标/按钮布局冲突）。
+                builder.setShortCriticalText(chipText).setRequestPromotedOngoing(true)
+                // 大图标是部分 ROM 选择「图标+标题+正文+action 行」模板的依据，
+                // 缺了它卡片退化成紧凑单行，ROM 不渲染 action 行。
                 launcherLargeIcon()?.let(builder::setLargeIcon)
-                builder.extras.putBoolean("android.requestPromotedOngoing", true)
             }
-        } else if (status != null) {
-            // 不提升时也要保证第二行有内容：只有标题时系统按紧凑单行卡片排版，
-            // 按钮行会压到图标与标题上（HyperOS 通知中心可复现）。
-            builder.setStyle(Notification.BigTextStyle().bigText(contentText))
         }
-        return builder.build()
+        // publicVersion 只放脱敏内容：锁屏上不出现任务原文，也不带暂停/停止按钮。
+        return builder.setPublicVersion(publicBuilder.build()).build()
+    }
+
+    /**
+     * 通知展示内容：标题写任务、正文写当前动作。
+     *
+     * 只剩后台命令时正文改写成命令摘要（通用复数文案不适合「在跑什么」），
+     * 锁屏用的 publicText 保持通用文案，不泄露命令内容。
+     */
+    private fun executionContent(
+        status: AgentOverlayStatus?,
+        taskCount: Int,
+    ): ExecutionNotificationContent {
+        val base = ExecutionNotificationContent.of(resources, status, taskCount, currentTaskTitle)
+        if (status != null || backgroundCommandLabels.isEmpty()) return base
+        val count = backgroundCommandLabels.size
+        val summary = resources.getQuantityString(R.plurals.execution_background_summary, count, count)
+        return base.copy(
+            text = summary + " · " + backgroundCommandLabels.take(2).joinToString("、"),
+            publicText = summary,
+        )
     }
 
     /**
@@ -395,15 +446,6 @@ internal class AgentExecutionService : Service() {
         return Icon.createWithBitmap(bitmap).also { cachedLargeIcon = it }
     }
 
-    /** 状态栏胶囊约 7 个字符可完整显示；更长时只取动作，工具名留在展开态。 */
-    private fun AgentOverlayStatus.shortText(): String = when (this) {
-        is AgentOverlayStatus.RunningTool, is AgentOverlayStatus.HostedToolRunning -> getString(R.string.execution_chip_running)
-        AgentOverlayStatus.Paused -> getString(R.string.overlay_paused)
-        AgentOverlayStatus.Stopping -> getString(R.string.overlay_stopping)
-        AgentOverlayStatus.GeneratingAnswer -> getString(R.string.execution_chip_answering)
-        else -> getString(R.string.overlay_reasoning)
-    }
-
     companion object {
         private const val CHANNEL = "eta_execution"
         private const val NOTIFICATION_ID = 1107
@@ -420,6 +462,9 @@ internal class AgentExecutionService : Service() {
         private var publishedStatusText: String? = null
         private var activeRunCount = 0
 
+        /** 当前主运行的任务摘要（标题位）：定时任务用任务名，普通对话用本轮提问摘要。 */
+        private var currentTaskTitle: String = ""
+
         /** 当前主运行的 runId 与暂停态：通知上的暂停/插入按钮都按它投递。 */
         private var primaryRunId: String? = null
         /** 主运行所属对话：本地 supplement 通道按对话投递，「插入」按钮要用它。 */
@@ -435,6 +480,20 @@ internal class AgentExecutionService : Service() {
             mainHandler.post {
                 if (labels == backgroundCommandLabels) return@post
                 backgroundCommandLabels = labels
+                instance?.takeIf { it.foregroundActive }?.refreshNotification()
+            }
+        }
+
+        /**
+         * 主运行的任务摘要（通知标题位）。
+         *
+         * 与状态分开更新：状态每秒都在变，任务名在 run 生命周期里恒定；
+         * 传空串表示这条 run 没有可展示的用户任务（压缩、重写等内部操作），标题退回通用文案。
+         */
+        fun updateTaskTitle(taskTitle: String) {
+            mainHandler.post {
+                if (taskTitle == currentTaskTitle) return@post
+                currentTaskTitle = taskTitle
                 instance?.takeIf { it.foregroundActive }?.refreshNotification()
             }
         }
@@ -460,8 +519,13 @@ internal class AgentExecutionService : Service() {
                 this.primaryRunId = primaryRunId
                 this.primaryConversationKey = primaryConversationKey
                 this.runPaused = isPaused
-                val text = status?.localizedText(context.resources)
-                val signature = "$text|$status|$activeRunCount|$primaryRunId|$primaryConversationKey|$isPaused"
+                val content = ExecutionNotificationContent.of(
+                    resources = context.resources,
+                    status = status,
+                    taskCount = if (activeRunCount > 0) activeRunCount else leases.count(),
+                    taskTitle = currentTaskTitle,
+                )
+                val signature = "$content|$status|$primaryRunId|$primaryConversationKey|$isPaused|$currentTaskTitle"
                 if (signature == publishedStatusText) return@post
                 publishedStatusText = signature
                 instance?.takeIf { it.foregroundActive }?.refreshNotification()

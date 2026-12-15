@@ -124,6 +124,12 @@ sealed interface AppRoute : NavKey {
     data object DiagnosticsPatrol : AppRoute
 
     @Serializable
+    data object McpServerHost : AppRoute
+
+    @Serializable
+    data object McpServerCalls : AppRoute
+
+    @Serializable
     data object MemoryDocument : AppRoute
 
     @Serializable

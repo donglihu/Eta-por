@@ -76,14 +76,29 @@ internal object AgentConversationStore {
         val previews: Map<String, String> = emptyMap(),
     )
 
+    /** 启动或重载会话快照时的初始选区策略。 */
+    sealed interface InitialSelection {
+        /** 恢复库中持久化的上次选中会话；无选区记录（如退出前新建了空对话）时保持空白新对话。 */
+        data object Persisted : InitialSelection
+
+        /** 直接进入空白新对话，跳过历史会话正文与上下文反序列化。 */
+        data object Blank : InitialSelection
+
+        /** 恢复指定会话（用于系统后台回收重建），不存在时回到空白新对话。 */
+        data class Specific(val conversationId: String) : InitialSelection
+    }
+
     private val saveMutex = Mutex()
 
     /** 索引重建语句：只重写索引 B 树，不重建表，也不改写任何业务数据。 */
     private const val SQL_REINDEX = "REINDEX"
 
-    fun load(context: Context): Snapshot =
+    fun load(
+        context: Context,
+        initialSelection: InitialSelection = InitialSelection.Persisted,
+    ): Snapshot =
         runBlocking(Dispatchers.IO) {
-            loadSnapshot(context.applicationContext)
+            loadSnapshot(context.applicationContext, initialSelection)
         }
 
     suspend fun save(
@@ -293,8 +308,10 @@ internal object AgentConversationStore {
                             }
                         }
                         phase = "write_selection"
+                        // selectedConversationId == null 代表用户主动停在未落盘的新建空对话：
+                        // 清空 conversation_state 而非回写最近历史会话，既能记住空对话，
+                        // 也不会让「上次对话」模式在下次冷启动时跳回历史。
                         val selected = selectedConversationId?.takeIf { it in current }
-                            ?: current.maxByOrNull { it.value.updatedAt }?.key
                         if (selected == null) dao.deleteState()
                         else dao.insertState(ConversationStateEntity(selectedConversationId = selected))
                     }
@@ -335,7 +352,10 @@ internal object AgentConversationStore {
      * 常驻堆 192MB 并持续爬升），进程跑 40 分钟后任意一次大分配就 OOM。
      * 占位会话在用户切过去时由 [loadConversation] 按需补齐。
      */
-    private suspend fun loadSnapshot(context: Context): Snapshot {
+    private suspend fun loadSnapshot(
+        context: Context,
+        initialSelection: InitialSelection,
+    ): Snapshot {
         val dao = EtaDatabase.get(context).conversationDao()
         val conversations = dao.conversations()
         if (conversations.isEmpty()) {
@@ -347,12 +367,18 @@ internal object AgentConversationStore {
             )
         }
 
-        val selected = dao.state()?.selectedConversationId
-            ?.takeIf { id -> conversations.any { it.id == id } }
-            ?: conversations.first().id
+        val knownIds = conversations.mapTo(mutableSetOf()) { it.id }
+        val selected = when (initialSelection) {
+            // 进新对话时不读任何历史正文；缺选区记录也停在新对话，不再兜底到最近会话，
+            // 否则「退出前新建的空对话」会被历史会话盖掉。
+            InitialSelection.Blank -> null
+            InitialSelection.Persisted -> dao.state()?.selectedConversationId?.takeIf { it in knownIds }
+            is InitialSelection.Specific -> initialSelection.conversationId.takeIf { it in knownIds }
+        }
         // 空洞会话（流式占位留下的 sort_index 不连续）必须整段读：保存时才会整段重写修好。
+        // 与初始选区无关，仍然照读——它们是量少且必须修复的会话。
         val misalignedIds = runCatching { dao.misalignedConversationIds() }.getOrDefault(emptyList()).toSet()
-        val fullyLoadedIds = misalignedIds + selected
+        val fullyLoadedIds = if (selected == null) misalignedIds else misalignedIds + selected
 
         val states = linkedMapOf<String, AgentChatHomeUiState>()
         val titles = mutableMapOf<String, String>()

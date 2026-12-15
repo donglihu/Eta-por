@@ -71,6 +71,7 @@ import io.github.mangi.eta.ui.screens.settings.ConversationTitleSettingsScreen
 import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.model.AgentHomeAction
 import io.github.mangi.eta.ui.model.AgentMemoryAction
+import io.github.mangi.eta.ui.model.AgentMessageUi
 import io.github.mangi.eta.ui.model.AgentSkillsAction
 import io.github.mangi.eta.ui.model.AgentSystemEnhanceAction
 import io.github.mangi.eta.ui.model.AgentToolsAction
@@ -95,8 +96,10 @@ import io.github.mangi.eta.ui.screens.enhance.SystemEnhanceScreen
 import io.github.mangi.eta.ui.screens.expert.ExpertCenterScreen
 import io.github.mangi.eta.ui.screens.expert.ExpertDetailScreen
 import io.github.mangi.eta.ui.screens.home.AgentHomeScreen
+import io.github.mangi.eta.ui.screens.mcp.McpServerCallsScreen
 import io.github.mangi.eta.ui.screens.mcp.McpServerDetailScreen
 import io.github.mangi.eta.ui.screens.github.GitHubAccountScreen
+import io.github.mangi.eta.ui.screens.mcp.McpServerHostScreen
 import io.github.mangi.eta.ui.screens.mcp.McpServersScreen
 import io.github.mangi.eta.ui.screens.memory.AgentMemoryScreen
 import io.github.mangi.eta.ui.screens.scheduled.ScheduledTaskDetailScreen
@@ -211,7 +214,7 @@ fun AgentAppRoot(
         }
     }
     var navigationResetKey by rememberSaveable { mutableIntStateOf(0) }
-    val appViewModel = viewModel<AgentAppViewModel>()
+    val appViewModel = viewModel<AgentAppViewModel>(factory = AgentAppViewModel.Factory)
     val agentState = appViewModel.state
     val skills = appViewModel.skills
     val memory = appViewModel.memory
@@ -693,7 +696,11 @@ fun AgentAppRoot(
                                 }
                                 is AgentHomeAction.RegenerateMessage -> {
                                     val impact = agentState.messageRevisionImpact(action.id)
-                                    if (agentState.homeState.roleplay != null || impact?.laterTurnCount == 0) {
+                                    // 角色扮演里只有正文条目走就地改写；停止/报错等系统提示要按普通重发走，
+                                    // 否则会被改写分支吞掉，点了重试没有任何反应。
+                                    val isRoleplayRewrite = agentState.homeState.roleplay != null &&
+                                        agentState.homeState.messages.any { it.id == action.id && it is AgentMessageUi }
+                                    if (isRoleplayRewrite || impact?.laterTurnCount == 0) {
                                         agentState.regenerateMessage(action.id)
                                     } else if (impact != null) {
                                         messageRegenerateTarget = MessageMutationTarget(action.id, impact.laterTurnCount)
@@ -1319,6 +1326,15 @@ fun AgentAppRoot(
                     onNavigate = { route -> pushRoute(route) },
                     onBack = ::popRoute,
                 )
+            }
+            entry<AppRoute.McpServerHost>(swipeDismiss = swipeDismiss) {
+                McpServerHostScreen(
+                    onNavigate = { route -> pushRoute(route) },
+                    onBack = ::popRoute,
+                )
+            }
+            entry<AppRoute.McpServerCalls>(swipeDismiss = swipeDismiss) {
+                McpServerCallsScreen(onBack = ::popRoute)
             }
             entry<AppRoute.McpServerDetail>(swipeDismiss = swipeDismiss) { route ->
                 McpServerDetailScreen(

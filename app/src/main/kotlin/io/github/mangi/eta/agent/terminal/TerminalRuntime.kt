@@ -63,6 +63,11 @@ internal object TerminalRuntime {
         else -> "user"
     }
 
+    /**
+     * 终端默认 Android 目录，与 [TerminalExecutionContext.androidWorkspaceFor] 同一规则：
+     * Root 身份落在共享工作区 [ROOT_WORKSPACE_PATH]（即 Linux `/workspace` 的宿主目录），
+     * App 身份落在私有工作区。PRoot 后端只允许 user 身份，其 `/workspace` 绑定的正是私有工作区。
+     */
     fun workspace(identity: String): String =
         if (identity == "root") ROOT_WORKSPACE_PATH else userWorkspacePath
 

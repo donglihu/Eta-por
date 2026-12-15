@@ -810,7 +810,10 @@ internal class SubagentExecutor(
                     finishRunningThinkingSteps()
                     val stepId = "tool-${event.round}-${event.toolCallId}"
                     val title = event.argsPreview.ifBlank { event.name }
-                    val detail = event.command?.trim().orEmpty().takeUtf16Safe(MAX_STEP_DETAIL_CHARS)
+                    val readableCommand = io.github.mangi.eta.agent.terminal.FileActivityPayload
+                        .decode(event.command)?.oneLineSummary()
+                        ?: event.command?.trim().orEmpty()
+                    val detail = readableCommand.takeUtf16Safe(MAX_STEP_DETAIL_CHARS)
                     if (steps.none { it.id == stepId }) {
                         totalToolSteps += 1
                         steps += SubagentStepSnapshot(
@@ -836,8 +839,12 @@ internal class SubagentExecutor(
                     }
                     if (existingIndex >= 0) {
                         val current = steps[existingIndex]
+                        val headDetail = io.github.mangi.eta.agent.terminal.FileActivityPayload
+                            .decode(event.command)?.oneLineSummary()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: current.detail.takeIf { it.isNotBlank() }
                         val combinedDetail = listOfNotNull(
-                            current.detail.takeIf { it.isNotBlank() },
+                            headDetail,
                             event.resultSummary.trim().takeIf { it.isNotBlank() },
                         ).joinToString("\n").takeUtf16Safe(MAX_STEP_DETAIL_CHARS)
                         steps[existingIndex] = current.copy(

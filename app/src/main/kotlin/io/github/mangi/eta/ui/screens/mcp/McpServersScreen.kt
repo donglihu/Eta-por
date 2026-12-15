@@ -35,11 +35,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.mcp.McpServerConfigEntry
 import io.github.mangi.eta.agent.mcp.McpServerConfigJson
 import io.github.mangi.eta.agent.mcp.McpServerConfigParseResult
 import io.github.mangi.eta.agent.mcp.McpServerManager
+import io.github.mangi.eta.agent.mcp.server.EtaMcpServerHost
 import io.github.mangi.eta.agent.mcp.validateMcpEndpoint
 import io.github.mangi.eta.data.model.McpAuthorizationType
 import io.github.mangi.eta.data.model.McpDiscoveryTruncation
@@ -108,6 +110,21 @@ internal fun McpServersScreen(
             }
         },
     ) {
+        item(key = "host") {
+            // Eta 自己作为 MCP 服务端对外开放手机能力；与「连到外部 MCP 服务」是两件事，放在最前面入口
+            EtaPreferenceGroup {
+                val hostStatus by EtaMcpServerHost.status.collectAsStateWithLifecycle()
+                EtaArrowPreference(
+                    title = stringResource(R.string.mcp_host_title),
+                    summary = if (hostStatus.running) {
+                        stringResource(R.string.mcp_host_status_on)
+                    } else {
+                        stringResource(R.string.mcp_host_entry_summary_stopped)
+                    },
+                    onClick = { onNavigate(AppRoute.McpServerHost) },
+                )
+            }
+        }
         item(key = "servers") {
             EtaPreferenceGroupTitle(stringResource(R.string.mcp_configured_servers, servers.size))
             EtaPreferenceGroup {

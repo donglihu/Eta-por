@@ -35,6 +35,7 @@ import io.github.mangi.eta.agent.overlay.AgentHapticFeedback
 import io.github.mangi.eta.agent.overlay.AgentOverlayClearance
 import io.github.mangi.eta.agent.overlay.GestureIndicator
 import io.github.mangi.eta.agent.runtime.AgentAppContext
+import io.github.mangi.eta.agent.runtime.GuiControlCoordinator
 import io.github.mangi.eta.agent.skill.SkillCompatibilityChecker
 import io.github.mangi.eta.agent.skill.SkillAuthoringService
 import io.github.mangi.eta.agent.skill.SkillIndexService
@@ -132,6 +133,8 @@ internal class AgentLocalTools(
     private val isRunCancelled: () -> Boolean = { false },
     /* 上游 36b1c77f：read_image 按渠道预算编码（Anthropic 3.5 MB / 其它 8 MB），默认取 STANDARD。 */
     private val imageBudgetProvider: () -> ModelImageBudget = { ModelImageBudget.DEFAULT },
+    /** 共享手机操作权（Eta MCP 服务的外部会话才会传入；Eta 自身运行保持原暂停/继续语义，传 null）。 */
+    private val guiControl: GuiControlCoordinator.RunControl? = null,
 ) : AgentModelClient.ToolExecutor, AutoCloseable {
 
     private val closed = AtomicBoolean(false)
@@ -183,6 +186,8 @@ internal class AgentLocalTools(
         TerminalExecutionContext(
             linuxEnvironment = environment,
             linuxRootfsPath = LinuxEnvironmentPaths.rootfsDir(context, checkNotNull(environment.linuxDistribution)).absolutePath,
+            // 路径换算要按当前共享文件夹配置解析，否则 /workspace/mounts/<name> 与源目录无法互相对应。
+            sharedMounts = SharedFolderMounts.current(),
         )
     }
     private val terminalController = RootShellTerminalController(
@@ -218,6 +223,7 @@ internal class AgentLocalTools(
         rootCommandExecutor.close()
         githubSkillSource?.close()
         inspectedGitHubSnapshots.clear()
+        guiControl?.close()
     }
 
     /** 灵屏已下线：不再按会话路由改写工具能力；保留签名供运行期与装置校验复用。 */
@@ -237,7 +243,27 @@ internal class AgentLocalTools(
         "tap", "tap_area", "tap_smart", "tap_element", "long_press", "long_press_element",
     )
 
+    /**
+     * GUI 类工具在共享操作权内排队执行；非 GUI 工具不触碰操作权，保持并发的原有节奏。
+     * 只有 MCP 外部会话会传 [guiControl]，Eta 自身运行的行为与本文件其它改动前一致。
+     */
     override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+        // 归还手机操作权是纯记账动作（不碰设备、不碰文件）：在审批闸门之前短路，
+        // 否则审查档位为「严格」时会给它挂一张无人可裁决的审批卡，把空闲回收线程一起挂住。
+        if (toolCall.name == "release_gui") {
+            publishedObservation.set(PublishedObservation())
+            guiControl?.release()
+            return textResult(JSONObject().put("ok", true).put("tool", "release_gui").toString())
+        }
+        val control = guiControl
+        return if (control != null && AgentToolRequirements.requiresGuiControl(toolCall.name)) {
+            control.withAction { executeInternal(toolCall) }
+        } else {
+            executeInternal(toolCall)
+        }
+    }
+
+    private fun executeInternal(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         // 计时起点必须在 runCatching 之外：下面的 .let 是它的兄弟作用域，
         // 定义在 lambda 里就到不了那里（之前就是这么挂的）。
         val execStartedAt = SystemClock.elapsedRealtime()
@@ -430,7 +456,7 @@ internal class AgentLocalTools(
                     if (toolCall.name == "terminal" && args.optString("action").equals("check_root", ignoreCase = true)) checkRoot()
                     else terminalController.executeTool(toolCall.name, args)
                 })
-                in AgentFileToolCatalog.names -> textResult(terminalTool { terminalController.fileTool(toolCall.name, args) })
+                in AgentFileToolCatalog.names -> terminalToolResult { terminalController.fileToolResult(toolCall.name, args) }
                 "memory_get" -> textResult(memoryGet(args))
                 "memory_write" -> textResult(memoryWrite(args))
                 io.github.mangi.eta.agent.model.AgentExpertToolCatalog.TOOL_NAME -> textResult(expertManage(args))
@@ -497,6 +523,13 @@ internal class AgentLocalTools(
     private fun terminalTool(block: () -> String): String {
         if (!terminalToolsEnabled()) {
             return errorResult("TERMINAL_TOOLS_DISABLED", "请先启用终端/文件工具")
+        }
+        return block()
+    }
+
+    private fun terminalToolResult(block: () -> AgentModelClient.ToolResult): AgentModelClient.ToolResult {
+        if (!terminalToolsEnabled()) {
+            return textResult(errorResult("TERMINAL_TOOLS_DISABLED", "请先启用终端/文件工具"))
         }
         return block()
     }

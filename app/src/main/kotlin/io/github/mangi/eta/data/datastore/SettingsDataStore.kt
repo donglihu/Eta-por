@@ -20,6 +20,7 @@ import io.github.mangi.eta.data.model.ConversationTitleSettings
 import io.github.mangi.eta.data.model.AppearanceThemeMode
 import io.github.mangi.eta.data.model.AppearanceTopBarBlurStyle
 import io.github.mangi.eta.data.model.SpeechSettings
+import io.github.mangi.eta.data.model.StartupConversationMode
 import io.github.mangi.eta.data.model.SubagentSettings
 import io.github.mangi.eta.data.model.WebToolsSettings
 import kotlinx.serialization.json.Json
@@ -103,6 +104,7 @@ internal object SettingsDataStore {
     private val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
     private val OFFICIAL_MODEL_CATALOG_REVISION = intPreferencesKey("official_model_catalog_revision")
     private val MEMORY_ENABLED = booleanPreferencesKey("memory_enabled")
+    private val STARTUP_CONVERSATION_MODE = stringPreferencesKey("startup_conversation_mode")
     private val AUTO_MEMORY_ENABLED = booleanPreferencesKey("auto_memory_enabled")
     private val MEMORY_AUTO_COMPACT_ENABLED = booleanPreferencesKey("memory_auto_compact_enabled")
     private val MEMORY_CORE_BUDGET_CHARS = intPreferencesKey("memory_core_budget_chars")
@@ -202,6 +204,15 @@ internal object SettingsDataStore {
     private var toolReviewModeCache: String = "standard"
 
     /**
+     * 冷启动初始会话模式的进程内缓存。
+     *
+     * 用可空而不是缺省值：ViewModel 在构造期同步决定进哪个会话，缓存还没灌满时
+     * 必须能区分「还没读到」并回落到挂起读盘，否则 RESUME_LAST 用户偶发被送进新对话。
+     */
+    @Volatile
+    private var startupConversationModeCache: StartupConversationMode? = null
+
+    /**
      * 灵屏开关的进程内缓存。
      *
      * 事件热路径（每个 ToolStarted、每个 overlay 事件）都要判这一个布尔值，早先每判一次就
@@ -231,6 +242,9 @@ internal object SettingsDataStore {
      * （与 `Settings.toolReviewMode` 的缺省值一致，不会因为「还没读到」而放宽成 auto）。
      */
     fun cachedToolReviewMode(): String = toolReviewModeCache
+
+    /** 冷启动会话模式的同步读取入口；null 表示缓存尚未灌满。 */
+    fun cachedStartupConversationMode(): StartupConversationMode? = startupConversationModeCache
 
     /**
      * 灵屏开关的同步读取入口：事件流在热路径上判它，不能每次挂起读盘。
@@ -288,6 +302,7 @@ internal object SettingsDataStore {
                         .normalized(settings.toolReviewMode)
                     // 灵屏开关也进缓存：事件热路径每来一个 ToolStarted 都要判，不能读盘。
                     virtualScreenEnabledCache = settings.virtualScreenEnabled
+                    startupConversationModeCache = settings.startupConversationMode
                     // 预算滑杆值随设置一起同步到注入侧缓存，运行期读取零 IO。
                     io.github.mangi.eta.agent.memory.MemoryBudgetPolicy.apply(
                         settings.memoryCoreBudgetChars,
@@ -345,6 +360,8 @@ internal object SettingsDataStore {
             prefs.putOrRemove(SELECTED_PROVIDER_ID, updated.selectedProviderId)
             prefs.putOrRemove(SELECTED_MODEL_ID, updated.selectedModelId)
             prefs[MEMORY_ENABLED] = updated.memoryEnabled
+            startupConversationModeCache = updated.startupConversationMode
+            prefs[STARTUP_CONVERSATION_MODE] = updated.startupConversationMode.persistedValue
             prefs[AUTO_MEMORY_ENABLED] = updated.autoMemoryEnabled
             prefs[MEMORY_AUTO_COMPACT_ENABLED] = updated.memoryAutoCompactEnabled
             prefs[MEMORY_CORE_BUDGET_CHARS] = io.github.mangi.eta.agent.memory.MemoryBudgetPolicy
@@ -467,6 +484,9 @@ internal object SettingsDataStore {
     fun memoryEnabledFlow(): Flow<Boolean> =
         settingsFlow().map { it.memoryEnabled }
 
+    fun startupConversationModeFlow(): Flow<StartupConversationMode> =
+        settingsFlow().map { it.startupConversationMode }
+
     fun linuxDistributionFlow(): Flow<String?> {
         ensureInitialized()
         return dataStore.data
@@ -556,6 +576,10 @@ internal object SettingsDataStore {
         updateSettings { it.copy(memoryEnabled = enabled) }
     }
 
+    suspend fun setStartupConversationMode(mode: StartupConversationMode) {
+        updateSettings { it.copy(startupConversationMode = mode) }
+    }
+
     suspend fun setLinuxDistribution(value: String?) {
         ensureInitialized()
         dataStore.edit { preferences -> preferences.putOrRemove(LINUX_DISTRIBUTION, value) }
@@ -592,6 +616,9 @@ internal object SettingsDataStore {
         selectedProviderId = this[SELECTED_PROVIDER_ID],
         selectedModelId = this[SELECTED_MODEL_ID],
         memoryEnabled = this[MEMORY_ENABLED] ?: true,
+        startupConversationMode = StartupConversationMode.fromPersistedValue(
+            this[STARTUP_CONVERSATION_MODE],
+        ),
         autoMemoryEnabled = this[AUTO_MEMORY_ENABLED] ?: true,
         memoryAutoCompactEnabled = this[MEMORY_AUTO_COMPACT_ENABLED] ?: true,
         memoryCoreBudgetChars = this[MEMORY_CORE_BUDGET_CHARS] ?: 0,

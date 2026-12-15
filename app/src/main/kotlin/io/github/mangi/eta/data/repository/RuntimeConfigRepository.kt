@@ -15,6 +15,7 @@ import io.github.mangi.eta.data.model.ProviderSetting
 import io.github.mangi.eta.data.model.ProviderAuthModes
 import io.github.mangi.eta.data.model.ConversationTitleSettings
 import io.github.mangi.eta.data.model.ReasoningEffort
+import io.github.mangi.eta.data.model.StartupConversationMode
 import io.github.mangi.eta.data.model.SubagentSettings
 import io.github.mangi.eta.data.model.enabledModel
 import io.github.mangi.eta.data.model.enabledModelByApiId
@@ -37,6 +38,19 @@ internal object RuntimeConfigRepository {
     fun selectedProviderIdFlow() = SettingsDataStore.selectedProviderIdFlow()
 
     fun selectedModelIdFlow() = SettingsDataStore.selectedModelIdFlow()
+
+    fun startupConversationModeFlow() = SettingsDataStore.startupConversationModeFlow()
+
+    /** 同步缓存读取：ViewModel 在构造期决定初始会话，不能挂起。 */
+    fun cachedStartupConversationMode(): StartupConversationMode? =
+        SettingsDataStore.cachedStartupConversationMode()
+
+    suspend fun startupConversationMode(): StartupConversationMode =
+        SettingsDataStore.settings().startupConversationMode
+
+    suspend fun setStartupConversationMode(mode: StartupConversationMode) {
+        SettingsDataStore.setStartupConversationMode(mode)
+    }
 
     fun subagentSettingsFlow() = SettingsDataStore.subagentSettingsFlow()
 

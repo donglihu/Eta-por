@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.terminal
 
+import android.content.Context
 import android.content.SharedPreferences
 import io.github.mangi.eta.config.Prefs
 import org.json.JSONArray
@@ -94,6 +95,14 @@ internal object SharedFolderMounts {
         if (segments.isEmpty()) return null
         return "/" + segments.joinToString("/")
     }
+
+    /** 各 Linux rootfs 目录：其内容在环境内本就完整可见，不能再作为共享源挂回自身。 */
+    fun environmentForbiddenRoots(context: Context): List<String> =
+        LinuxDistribution.entries.flatMap { distribution ->
+            LinuxExecutionBackend.entries.map { backend ->
+                LinuxEnvironmentPaths.rootfsDir(context, distribution, backend).absolutePath
+            }
+        }
 
     fun validateSource(
         sourcePath: String,

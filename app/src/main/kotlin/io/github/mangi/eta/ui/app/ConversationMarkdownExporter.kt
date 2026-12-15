@@ -113,7 +113,13 @@ internal object ConversationMarkdownExporter {
 
         is ToolActivityMessageUi -> buildList {
             add(labels.toolLineFormat.format(toolName, labels.toolStatus(status)))
-            command?.takeIf { it.isNotBlank() }?.let(::add)
+            command?.takeIf { it.isNotBlank() }?.let { raw ->
+                // 文件工具把结构化载荷塞在 command 里：导出时还原成可读路径 / diff，避免倾倒内部 JSON。
+                val formatted = io.github.mangi.eta.agent.terminal.FileActivityPayload
+                    .decode(raw)?.toMarkdownBlock()
+                    ?: raw
+                if (formatted.isNotBlank()) add(formatted)
+            }
             argumentsSummary.takeIf { it.isNotBlank() }
                 ?.let { add(labels.argumentsFormat.format(it)) }
             resultSummary?.takeIf { it.isNotBlank() }
