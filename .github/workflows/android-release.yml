@@ -16,6 +16,19 @@ on:
         required: false
         type: boolean
         default: false
+      # 定向复现用：全量冷跑一次要 1 小时以上，排查单个用例时按类名过滤，
+      # 5～10 分钟就能拿到断言原文。留空＝跑全量（正式出包必须留空）。
+      test_filter:
+        description: "只跑匹配的测试类（全限定类名，逗号分隔；留空跑全部）"
+        required: false
+        type: string
+        default: ""
+      # 定向复现时把 job 上限压小，避免又赌满 90 分钟才知道挂死。
+      job_timeout:
+        description: "单元测试 job 超时分钟（留空按 90）"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -30,8 +43,8 @@ jobs:
     name: 单元测试
     runs-on: ubuntu-latest
     # 冷 runner 首次要拉依赖 + 全量编译 + 跑全量用例（含 Robolectric），45 分钟不够；
-    # 2026-12-15 实测在 45 分钟上限被取消，故放宽到 90 分钟。
-    timeout-minutes: 90
+    # 2026-12-15 实测在 45 分钟上限被取消，故放宽到 90 分钟，并允许 dispatch 时压小。
+    timeout-minutes: ${{ fromJSON(github.event.inputs.job_timeout || '90') }}
 
     steps:
       - name: 检出代码
@@ -51,10 +64,25 @@ jobs:
       - name: 编译并运行单元测试
         # 测试失败不直接判死：交给下一步「对比失败基线」按新增/既有分类再定。
         continue-on-error: true
-        run: >-
-          ./gradlew --no-daemon --no-configuration-cache --continue
-          "-Peta.buildMetadata=${GITHUB_SHA::7}"
-          :app:testDebugUnitTest
+        env:
+          TEST_FILTER: ${{ github.event.inputs.test_filter }}
+        run: |
+          # 定向复现：TEST_FILTER 里每个类名各给一个 --tests，避免手写命令行。
+          args=()
+          # 空输入时 read 返回非零，GitHub 的 bash -e 会直接中断，故兜住。
+          IFS=',' read -ra parts <<< "${TEST_FILTER:-}" || true
+          for p in "${parts[@]}"; do
+            p="$(printf '%s' "$p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            [ -n "$p" ] && args+=("--tests" "$p")
+          done
+          if [ ${#args[@]} -gt 0 ]; then
+            echo "只跑：${TEST_FILTER}"
+          else
+            echo "跑全量单元测试"
+          fi
+          ./gradlew --no-daemon --no-configuration-cache --continue \
+            "-Peta.buildMetadata=${GITHUB_SHA::7}" \
+            :app:testDebugUnitTest "${args[@]}"
 
       - name: 对比失败基线
         if: always()
