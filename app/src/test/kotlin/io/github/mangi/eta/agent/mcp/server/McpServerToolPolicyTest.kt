@@ -24,6 +24,9 @@ class McpServerToolPolicyTest {
             "skills_inspect_github", "skills_install_from_github", "generate_image",
             // main 分叉新增、不对外：Eta 自身的计划/提问、子智能体与专家管理、定时任务、
             // 技能安装（FS 写副作用），以及「工具按需加载」的三个入口（只在 Eta 运行内有意义）。
+            // update_goal 是 main 分叉的目标面板工具，与 update_plan 同级：只对 Eta 自身运行有意义，
+            // 由外部 Agent 调用会绕过目标清单的展示与验收流程，故同样不对外。
+            "update_goal",
             "ask_user", "update_plan", "expert_manage", "subagent", "subagent_profile",
             "scheduled_tasks", "scheduled_task_update_memo", "scheduled_task_report",
             "skills_manage", "tools_use_group", "tool_call", "tools_search",

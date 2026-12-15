@@ -403,7 +403,13 @@ class AgentConversationStoreTest {
             )
         }
 
-        val restored = AgentConversationStore.load(context)
+        // 冷启动选区改成 InitialSelection.Persisted 后，库里没有 conversation_state 就停在新对话，
+        // 该会话只会是占位态（messages 为空），本条要验的是「忽略 legacy historyJson、改用消息行」，
+        // 因此显式指名它，进入整段加载分支。
+        val restored = AgentConversationStore.load(
+            context,
+            AgentConversationStore.InitialSelection.Specific("conv-legacy-large"),
+        )
             .conversationsById
             .getValue("conv-legacy-large")
 

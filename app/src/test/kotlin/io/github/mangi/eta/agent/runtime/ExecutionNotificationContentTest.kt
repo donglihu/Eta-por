@@ -44,7 +44,10 @@ class ExecutionNotificationContentTest {
         assertEquals(expected, content.title)
         assertEquals(expected, content.publicTitle)
         assertEquals(resources.getString(R.string.overlay_reasoning), content.text)
-        assertEquals(resources.getString(R.string.execution_chip_running), content.chipText)
+        // 胶囊口径以上游实现为准（f1227440e 与 source tip 一致）：只有
+        // RunningTool / HostedToolRunning 走 execution_chip_running，其余状态落 else → overlay_reasoning。
+        // 移植时这条断言误把「工具在跑」的胶囊套到了 Reasoning 上，实际胶囊与正文同词。
+        assertEquals(resources.getString(R.string.overlay_reasoning), content.chipText)
     }
 
     @Test
