@@ -192,6 +192,27 @@ internal class AgentExecutionService : Service() {
         return created
     }
 
+    /** 后台命令专用的「直达终端」入口：只在只剩后台命令时使用。 */
+    private fun terminalPendingIntent(): PendingIntent? = try {
+        PendingIntent.getActivity(
+            this,
+            4,
+            Intent(this, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_OPEN_TERMINAL)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                ),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    } catch (failure: RuntimeException) {
+        AndroidAgentLogger.warnThrottled("execution_pending_intent_terminal_failed") {
+            "Execution notification terminal PendingIntent failed: type=${failure.safeLogType()}"
+        }
+        null
+    }
+
     /** 停止动作恒定，只建一次；分配失败时下一次刷新重试。 */
     private fun stopPendingIntent(): PendingIntent? {
         stopPendingIntent?.let { return it }
@@ -276,8 +297,19 @@ internal class AgentExecutionService : Service() {
         val open = openPendingIntent(linuxBusy = io.github.mangi.eta.agent.terminal.LinuxInstallRunner.busy)
         val stop = stopPendingIntent()
         val taskCount = if (activeRunCount > 0) activeRunCount else leases.count()
-        val contentText = status?.localizedText(resources)
-            ?: resources.getQuantityString(R.plurals.execution_summary, taskCount, taskCount)
+        // 只剩后台命令时把「在跑什么」写清楚并让点按直达终端：否则用户只看到一条泛化计数，
+        // 既不知道是哪条命令，也不方便停下来（Root 失效时这条通知还会清不掉）。
+        val backgroundOnly = status == null && backgroundCommandLabels.isNotEmpty()
+        val contentText = when {
+            status != null -> status.localizedText(resources)
+            backgroundOnly -> {
+                val count = backgroundCommandLabels.size
+                resources.getQuantityString(R.plurals.execution_background_summary, count, count) +
+                    " · " + backgroundCommandLabels.take(2).joinToString("、")
+            }
+            else -> resources.getQuantityString(R.plurals.execution_summary, taskCount, taskCount)
+        }
+        val tap = if (backgroundOnly) terminalPendingIntent() ?: open else open
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFF4285F4.toInt())
@@ -285,10 +317,21 @@ internal class AgentExecutionService : Service() {
             .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-        open?.let { builder.setContentIntent(it) }
+        tap?.let { builder.setContentIntent(it) }
 
         // Android 通知最多渲染 3 个 action，超出的直接不显示。
         // 有 run 时三个位置分给 暂停/继续、插入、停止；「打开」交给 contentIntent。
+        if (backgroundOnly) {
+            tap?.let { view ->
+                builder.addAction(
+                    Notification.Action.Builder(
+                        null,
+                        getString(R.string.execution_action_open_terminal),
+                        view,
+                    ).build(),
+                )
+            }
+        }
         val runId = primaryRunId
         if (runId != null) {
             pausePendingIntent(runId)?.let { pause ->
@@ -382,6 +425,19 @@ internal class AgentExecutionService : Service() {
         /** 主运行所属对话：本地 supplement 通道按对话投递，「插入」按钮要用它。 */
         private var primaryConversationKey: String? = null
         private var runPaused = false
+        /** 运行中的后台命令说明（无说明时用命令本身），仅在没有 Agent run 时展示。 */
+        private var backgroundCommandLabels: List<String> = emptyList()
+
+        /**
+         * 后台命令集合变化时刷新通知；重复集合不重发，避免每秒 monitor 把通知刷到限流。
+         */
+        fun updateBackgroundCommands(labels: List<String>) {
+            mainHandler.post {
+                if (labels == backgroundCommandLabels) return@post
+                backgroundCommandLabels = labels
+                instance?.takeIf { it.foregroundActive }?.refreshNotification()
+            }
+        }
 
         /**
          * Agent run 的当前状态，供通知与状态栏胶囊展示；null 表示没有 Agent run 在跑。

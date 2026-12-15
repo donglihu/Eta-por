@@ -29,6 +29,10 @@ internal object TerminalRuntime {
             releaseLease = { AgentExecutionService.release("terminal-background-commands") },
             onCompleted = { BackgroundCommandNotification.show(app, it) },
             completionNotificationsEnabled = { app.getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled() },
+            // 运行中后台命令的说明直接进执行通知：只剩后台命令时用户要知道在跑什么，并能一键进终端。
+            onActiveChanged = { tasks ->
+                AgentExecutionService.updateBackgroundCommands(tasks.map { it.description.ifBlank { it.command } })
+            },
         ).also { backgroundJobs = it }
     }
 
