@@ -113,7 +113,7 @@ class CanvasRoutingPolicyTest {
         assertTrue((flags and (1 shl 14)) != 0)
         assertFalse((flags and (1 shl 15)) != 0)
         assertFalse((flags and CanvasRoutingPolicy.FLAG_ROTATES_WITH_CONTENT) != 0)
-        assertFalse((flags and CanvasRoutingPolicy.FLAG_DESTROY_CONTENT_ON_REMOVAL) != 0)
+        assertTrue((flags and CanvasRoutingPolicy.FLAG_DESTROY_CONTENT_ON_REMOVAL) != 0)
     }
 
     @Test
