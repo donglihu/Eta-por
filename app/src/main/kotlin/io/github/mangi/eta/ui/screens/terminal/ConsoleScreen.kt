@@ -321,7 +321,6 @@ private fun ConsoleGrid(
             }
             TerminalScrollToBottomButton(
                 transition = scrollButtonTransition,
-                backdrop = listBackdrop,
                 onClick = { autoFollow.scrollToBottom(animate = true) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
