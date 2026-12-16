@@ -4,10 +4,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
 import io.github.mangi.eta.agent.display.dashboard.AgentConfirmGuard
 import io.github.mangi.eta.ui.app.AgentCommands
 import io.github.mangi.eta.ui.components.AgentChatBody
+import io.github.mangi.eta.ui.components.LocalAgentBrowserSession
 import io.github.mangi.eta.ui.components.LocalRoleplayChat
 import io.github.mangi.eta.ui.components.chatConversationCompositionKey
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
@@ -64,7 +67,13 @@ internal fun AgentHomeScreen(
         AgentConfirmGuard.bindConversation(conversationKey.orEmpty())
     }
     key(chatConversationCompositionKey(conversationKey)) {
-        CompositionLocalProvider(LocalRoleplayChat provides state.roleplayChatUi()) {
+        val browserSession = remember(conversationKey) {
+            BrowserSessionRegistry.get(BrowserSessionRegistry.MANUAL_SESSION_KEY)
+        }
+        CompositionLocalProvider(
+            LocalRoleplayChat provides state.roleplayChatUi(),
+            LocalAgentBrowserSession provides browserSession,
+        ) {
         AgentChatBody(
             messages = state.messages,
             draftKey = conversationKey,

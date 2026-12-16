@@ -53,6 +53,7 @@ import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
 import io.github.mangi.eta.agent.subagent.SubagentRunRegistry
 import io.github.mangi.eta.agent.terminal.FileActivityPayload
 import io.github.mangi.eta.ui.app.ToolRunStopwatch
+import io.github.mangi.eta.ui.components.browser.BrowserReceiptStrip
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
 import kotlinx.coroutines.Dispatchers
@@ -162,9 +163,11 @@ internal fun ToolActivityRow(
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
     var showFileSheet by rememberSaveable(message.id) { mutableStateOf(false) }
     // 只有「当前浏览器」条目订阅实时会话快照，避免每个工具行都跟随快照重组。
-    val browserSession = remember {
+    val providedBrowserSession = LocalAgentBrowserSession.current
+    val fallbackBrowserSession = remember {
         BrowserSessionRegistry.get(BrowserSessionRegistry.MANUAL_SESSION_KEY)
     }
+    val browserSession = providedBrowserSession ?: fallbackBrowserSession
     val browserSnapshot = if (showBrowserShortcut) {
         browserSession.snapshots.collectAsState().value
     } else {
@@ -477,8 +480,21 @@ private fun ToolActivityDetail(
             }
         }
         if (showBrowserShortcut) {
-            browserSnapshot?.takeIf { it.available }?.let { snapshot ->
-                BrowserPagePreview(snapshot = snapshot)
+            val providedBrowserSession = LocalAgentBrowserSession.current
+            val fallbackBrowserSession = remember {
+                BrowserSessionRegistry.get(BrowserSessionRegistry.MANUAL_SESSION_KEY)
+            }
+            val browserSession = providedBrowserSession ?: fallbackBrowserSession
+            val receipts = browserSession.receipts.collectAsState().value
+            if (receipts.isNotEmpty()) {
+                BrowserReceiptStrip(
+                    receipts = receipts,
+                    onOpenBrowser = onOpenBrowser,
+                )
+            } else {
+                browserSnapshot?.takeIf { it.available }?.let { snapshot ->
+                    BrowserPagePreview(snapshot = snapshot)
+                }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(
@@ -550,9 +566,11 @@ private fun BrowserPagePreview(
     snapshot: BrowserSessionSnapshot,
     modifier: Modifier = Modifier,
 ) {
-    val browserSession = remember {
+    val providedBrowserSession = LocalAgentBrowserSession.current
+    val fallbackBrowserSession = remember {
         BrowserSessionRegistry.get(BrowserSessionRegistry.MANUAL_SESSION_KEY)
     }
+    val browserSession = providedBrowserSession ?: fallbackBrowserSession
     var preview by remember(snapshot.url) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(snapshot.url, snapshot.isLoading) {
         while (true) {

@@ -84,6 +84,7 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.browser.AgentBrowserSession
 import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
 import io.github.mangi.eta.agent.browser.BrowserSessionSnapshot
+import io.github.mangi.eta.ui.components.browser.BrowserPendingDialogBanner
 import io.github.mangi.eta.ui.components.EtaTextButton
 import io.github.mangi.eta.ui.components.EtaWindowDialog
 import io.github.mangi.eta.ui.components.MiuixDialogActions
@@ -113,6 +114,8 @@ import top.yukonga.miuix.kmp.window.WindowListPopup
  */
 @Composable
 internal fun AgentBrowserScreen(
+    session: AgentBrowserSession? = null,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -121,17 +124,18 @@ internal fun AgentBrowserScreen(
     val scope = rememberCoroutineScope()
     val noExternalAppMessage = stringResource(R.string.browser_no_external_app)
     // 浏览器引擎 2.0：会话实例由注册表持有；本地保持旧版全屏浏览器与 Agent 共用同一会话。
-    val session = remember {
+    val fallbackSession = remember {
         BrowserSessionRegistry.get(BrowserSessionRegistry.MANUAL_SESSION_KEY)
     }
-    val snapshot by session.snapshots.collectAsState()
+    val activeSession = session ?: fallbackSession
+    val snapshot by activeSession.snapshots.collectAsState()
     var address by remember { mutableStateOf(TextFieldValue("")) }
     var addressFocused by remember { mutableStateOf(false) }
     var actionPending by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(context.applicationContext) {
-        session.initialize(context.applicationContext)
+        activeSession.initialize(context.applicationContext)
     }
     // 未编辑时地址栏只显示域名，信息密度低、一眼可读；获得焦点后换成完整地址并全选，便于直接改写。
     // 编辑期间页面跳转不覆盖用户正在输入的内容，只在进入编辑的那一刻填入完整地址。
@@ -164,15 +168,15 @@ internal fun AgentBrowserScreen(
         focusManager.clearFocus()
         keyboard?.hide()
         launchBrowserAction {
-            session.navigateFromUser(context.applicationContext, target)
+            activeSession.navigateFromUser(context.applicationContext, target)
         }
     }
 
     fun refreshOrStop() {
         if (snapshot.isLoading) {
-            scope.launch(Dispatchers.IO) { session.stopFromUser() }
+            scope.launch(Dispatchers.IO) { activeSession.stopFromUser() }
         } else {
-            launchBrowserAction { session.reloadFromUser() }
+            launchBrowserAction { activeSession.reloadFromUser() }
         }
     }
 
@@ -192,8 +196,15 @@ internal fun AgentBrowserScreen(
             onFocusChange = { addressFocused = it },
             actionPending = actionPending,
             onGo = ::navigate,
-            onBack = { launchBrowserAction { session.goBackFromUser() } },
-            onForward = { launchBrowserAction { session.goForwardFromUser() } },
+            backEnabled = snapshot.canGoBack || onBack != null,
+            onBack = {
+                if (snapshot.canGoBack) {
+                    launchBrowserAction { activeSession.goBackFromUser() }
+                } else {
+                    onBack?.invoke()
+                }
+            },
+            onForward = { launchBrowserAction { activeSession.goForwardFromUser() } },
             onRefresh = ::refreshOrStop,
             onOpenExternal = {
                 val currentUrl = snapshot.url.takeIf { it.startsWith("http://") || it.startsWith("https://") }
@@ -208,6 +219,14 @@ internal fun AgentBrowserScreen(
             onReset = { showResetDialog = true },
         )
         BrowserStatusStrip(snapshot)
+        snapshot.pendingDialog?.let { dialog ->
+            BrowserPendingDialogBanner(
+                dialog = dialog,
+                onConfirm = { launchBrowserAction { activeSession.resolvePendingDialogFromUser(accept = true) } },
+                onCancel = { launchBrowserAction { activeSession.resolvePendingDialogFromUser(accept = false) } },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -219,7 +238,7 @@ internal fun AgentBrowserScreen(
                 .fillMaxWidth()
                 .weight(1f),
         ) {
-            BrowserWebViewHost(session = session, modifier = Modifier.fillMaxSize())
+            BrowserWebViewHost(session = activeSession, modifier = Modifier.fillMaxSize())
             BrowserLoadingProgress(snapshot)
             BrowserStateOverlay(snapshot = snapshot, onRetry = ::refreshOrStop)
         }
@@ -240,7 +259,7 @@ internal fun AgentBrowserScreen(
                 onConfirm = {
                     showResetDialog = false
                     address = TextFieldValue("")
-                    launchBrowserAction { session.resetFromUser() }
+                    launchBrowserAction { activeSession.resetFromUser() }
                 },
             )
         }
@@ -260,6 +279,7 @@ private fun BrowserAddressRow(
     onFocusChange: (Boolean) -> Unit,
     actionPending: Boolean,
     onGo: () -> Unit,
+    backEnabled: Boolean,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onRefresh: () -> Unit,
@@ -283,7 +303,7 @@ private fun BrowserAddressRow(
                 BrowserControlButton(
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
                     description = stringResource(R.string.browser_back),
-                    enabled = snapshot.canGoBack && !actionPending,
+                    enabled = backEnabled && !actionPending,
                     onClick = onBack,
                 )
                 BrowserControlButton(
@@ -688,28 +708,4 @@ private fun BrowserFailedState(
             colors = ButtonDefaults.textButtonColorsPrimary(),
         )
     }
-}
-
-@Composable
-private fun BrowserWebViewHost(session: AgentBrowserSession, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val backgroundColor = MiuixTheme.colorScheme.surface.toArgb()
-    val container = remember(context, session) {
-        FrameLayout(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            setBackgroundColor(backgroundColor)
-        }
-    }
-    DisposableEffect(container, context, session) {
-        session.attachTo(container, context)
-        onDispose { session.detachFrom(container) }
-    }
-    AndroidView(
-        factory = { container },
-        update = { view -> view.setBackgroundColor(backgroundColor) },
-        modifier = modifier,
-    )
 }
