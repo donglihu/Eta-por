@@ -81,6 +81,9 @@ internal class AgentLocalTools(
     private val context: Context,
     private val logger: AgentLogger,
     private val browserRunId: String = "",
+    /** 浏览器引擎 2.0：会话由 BrowserSessionRegistry 按 key 持有，这里可显式注入或按需取用。 */
+    browserSession: AgentBrowserSession? = null,
+    browserSessionProvider: (() -> AgentBrowserSession)? = null,
     private val browserToolsEnabled: () -> Boolean = {
         Prefs.isEnabled(Prefs.Keys.AGENT_BROWSER_TOOLS)
     },
@@ -138,6 +141,9 @@ internal class AgentLocalTools(
 ) : AgentModelClient.ToolExecutor, AutoCloseable {
 
     private val closed = AtomicBoolean(false)
+    private val browserSessionRef = lazy {
+        browserSessionProvider?.invoke() ?: browserSession ?: AgentBrowserSession()
+    }
     /** 最近一次由工具层启动的目标画布；由 [currentActiveDisplayId] 消费，驱动手势光效与镜头路由。 */
     @Volatile
     private var activeDisplayId: Int = Display.DEFAULT_DISPLAY
@@ -217,7 +223,7 @@ internal class AgentLocalTools(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         publishedObservation.set(PublishedObservation())
-        AgentBrowserSession.interruptAgentAction(browserRunId)
+        if (browserSessionRef.isInitialized()) browserSessionRef.value.interruptAgentAction(browserRunId)
         webTools.close()
         terminalController.interruptAll()
         rootCommandExecutor.close()
@@ -716,11 +722,12 @@ internal class AgentLocalTools(
         if (!browserToolsEnabled()) {
             return textResult(errorResult("BROWSER_TOOLS_DISABLED", "请先启用网页浏览工具"))
         }
-        val result = AgentBrowserSession.execute(
+        val result = browserSessionRef.value.execute(
             context = context,
             args = args,
             runId = browserRunId,
             toolCallId = toolCallId,
+            checkCancellation = { if (closed.get()) throw io.github.mangi.eta.agent.runtime.AgentRunCancelledException() },
         )
         return AgentModelClient.ToolResult(
             content = result.content,

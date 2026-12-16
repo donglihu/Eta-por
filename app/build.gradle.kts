@@ -221,6 +221,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.activity.compose)
+    // androidx.webkit：浏览器引擎 2.0（WebViewCompat/ProfileStore/UserAgentMetadata）。
+    implementation(libs.androidx.webkit)
     // 只使用 GFM 解析器；聊天渲染层由 ui/markdown 自建，按块冻结并接入逐字显现。
     implementation(libs.intellij.markdown)
     implementation(libs.hidden.api.bypass)

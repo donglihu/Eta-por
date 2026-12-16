@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.runtime
 
 import android.content.Context
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityKeeper
+import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
 import io.github.mangi.eta.agent.model.AgentConversationCodec
 import io.github.mangi.eta.agent.model.AgentConversationToolCatalog
 import io.github.mangi.eta.agent.tool.ConversationHistoryTool
@@ -107,6 +108,7 @@ internal class AgentRuntimeRunExecutor(
         var entrySurfaceGuard: EntrySurfaceGuard? = null
         var toolExecutor: AutoCloseable? = null
         var toolsBinding: AgentRunController.ResourceBinding? = null
+        var browserRunBinding: AutoCloseable? = null
         var response: AgentModelClient.ModelResponse.Text? = null
         var cancelled = false
         var roleplayRun = false
@@ -288,10 +290,15 @@ internal class AgentRuntimeRunExecutor(
             )
             timing.stage("review_arbiter", mark)
             mark = stageMark()
+            // 浏览器引擎 2.0 把会话收归 BrowserSessionRegistry；本地沿用旧版「全局单一会话」语义，统一用 MANUAL 键。
+            val browserKey = BrowserSessionRegistry.MANUAL_SESSION_KEY
+            browserRunBinding = BrowserSessionRegistry.acquireRun(browserKey, request.runId)
+            val browserSession = BrowserSessionRegistry.get(browserKey)
             val executor = AgentLocalTools(
                 context = appContext,
                 logger = AndroidAgentLogger,
                 browserRunId = request.runId,
+                browserSession = browserSession,
                 isRunCancelled = { runController.isCancelled },
                 // 上游 36b1c77f：read_image 等图片摄入按当前渠道预算编码（Anthropic 3.5 MB / 其它 8 MB）。
                 imageBudgetProvider = {
@@ -737,6 +744,7 @@ internal class AgentRuntimeRunExecutor(
             )
         } finally {
             runCatching { toolsBinding?.close() }
+            runCatching { browserRunBinding?.close() }
             runCatching { toolExecutor?.close() }
             // 收尾冲刷：onTranscript 走增量节流，最后一次不足阈值的小尾巴不会落库，
             // 崩溃恢复时就会缺最近这一段。这里用会话里的最终 transcript 强制写一次。
