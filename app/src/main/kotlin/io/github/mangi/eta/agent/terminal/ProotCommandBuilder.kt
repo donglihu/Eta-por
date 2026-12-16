@@ -22,7 +22,8 @@ internal object ProotCommandBuilder {
         publicStorageGranted: Boolean = TerminalRuntime.publicStorageGranted,
         canReadProbe: (String) -> Boolean = { File(it).canRead() },
     ): String {
-        val native = nativeDirectory ?: return "echo ETA_PROOT_UNAVAILABLE >&2; exit 127"
+        val native = nativeDirectory
+            ?: return "echo ${LinuxLaunchDiagnostics.PROOT_UNAVAILABLE_MARKER} >&2; exit ${LinuxLaunchDiagnostics.LAUNCH_PREREQUISITE_MISSING_EXIT_CODE}"
         val proot = File(native, "libproot_exec.so").absolutePath
         val loader = File(native, "libproot_loader.so").absolutePath
         val effectiveTermType = if (interactivePty && termType == "dumb") INTERACTIVE_TERM_TYPE else termType
@@ -85,8 +86,11 @@ internal object ProotCommandBuilder {
         if (command != null) args += "NO_COLOR=1"
         args += shell
         if (command != null) args += listOf("-lc", command)
-        return "[ -x ${shellQuote(proot)} ] && [ -x ${shellQuote(loader)} ] || { echo ETA_PROOT_UNAVAILABLE >&2; exit 127; }; " +
-            "mkdir -p ${shellQuote(workspace)} ${shellQuote(tempDirectory.absolutePath)} || exit 125; " +
+        return "[ -x ${shellQuote(proot)} ] && [ -x ${shellQuote(loader)} ] || " +
+            "{ echo ${LinuxLaunchDiagnostics.PROOT_UNAVAILABLE_MARKER} >&2; exit ${LinuxLaunchDiagnostics.LAUNCH_PREREQUISITE_MISSING_EXIT_CODE}; }; " +
+            "mkdir -p ${shellQuote(workspace)} ${shellQuote(tempDirectory.absolutePath)} || " +
+            "{ echo '${LinuxLaunchDiagnostics.MOUNT_FAILED_PREFIX}${LinuxLaunchDiagnostics.STAGE_PROOT_WORKSPACE}' >&2; " +
+            "exit ${LinuxLaunchDiagnostics.LAUNCH_SETUP_FAILED_EXIT_CODE}; }; " +
             linkCommands +
             "export PROOT_LOADER=${shellQuote(loader)} PROOT_TMP_DIR=${shellQuote(tempDirectory.absolutePath)}; " +
             "unset LD_PRELOAD; " + args.joinToString(" ", transform = ::shellQuote)

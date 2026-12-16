@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.terminal
 
+import io.github.mangi.eta.R
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -200,5 +201,44 @@ class AlpineEnvironmentInstallerTest {
             "profile=${AlpineEnvironmentPaths.APK_ANALYSIS_REVISION}\n",
         )
         assertTrue(linuxApkAnalysisReady(rootfs))
+    }
+
+    @Test
+    fun toolsInstallFailureClassifiesLaunchErrorsSeparatelyFromApkErrors() {
+        assertEquals(
+            AlpineEnvironmentInstaller.ToolsInstallFailure.StageFailure("LINUX_MOUNT_FAILED", R.string.linux_launch_mount_failed),
+            AlpineEnvironmentInstaller.classifyToolsInstallFailure(
+                InstallerCommandResult(125, "ETA_LINUX_MOUNT_FAILED:proc_mount"),
+                LinuxExecutionBackend.CHROOT,
+            ),
+        )
+        assertEquals(
+            AlpineEnvironmentInstaller.ToolsInstallFailure.StageFailure("PROOT_WORKSPACE_FAILED", R.string.linux_proot_workspace_failed),
+            AlpineEnvironmentInstaller.classifyToolsInstallFailure(
+                InstallerCommandResult(125, "ETA_LINUX_MOUNT_FAILED:proot_workspace"),
+                LinuxExecutionBackend.PROOT,
+            ),
+        )
+        assertEquals(
+            AlpineEnvironmentInstaller.ToolsInstallFailure.BusyBoxUnavailable,
+            AlpineEnvironmentInstaller.classifyToolsInstallFailure(
+                InstallerCommandResult(127, "ETA_LINUX_BUSYBOX_MISSING"),
+                LinuxExecutionBackend.CHROOT,
+            ),
+        )
+        assertEquals(
+            AlpineEnvironmentInstaller.ToolsInstallFailure.StageFailure("PROCESS_START_FAILED", R.string.linux_process_start_failed),
+            AlpineEnvironmentInstaller.classifyToolsInstallFailure(
+                InstallerCommandResult(-1, ""),
+                LinuxExecutionBackend.CHROOT,
+            ),
+        )
+        assertEquals(
+            AlpineEnvironmentInstaller.ToolsInstallFailure.StageFailure(null, null),
+            AlpineEnvironmentInstaller.classifyToolsInstallFailure(
+                InstallerCommandResult(70, "ERROR: unable to select packages"),
+                LinuxExecutionBackend.CHROOT,
+            ),
+        )
     }
 }
