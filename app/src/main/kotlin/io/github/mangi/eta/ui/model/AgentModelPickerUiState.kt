@@ -59,6 +59,57 @@ internal data class AgentModelOptionUi(
 )
 
 @Immutable
+internal data class SessionStatsSummaryUi(
+    val turns: Int = 0,
+    val steps: Int = 0,
+    val llmMs: Long = 0L,
+    val toolMs: Long = 0L,
+    val ttftMs: Long = 0L,
+    val ttftSteps: Int = 0,
+    val decodeMs: Long = 0L,
+    val decodeTokens: Long = 0L,
+    val promptTokens: Long = 0L,
+    val uncachedInputTokens: Long = 0L,
+    val cacheWriteTokens: Long = 0L,
+    val hasCacheWriteTokens: Boolean = false,
+    val cachedTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val reasoningTokens: Long = 0L,
+    val compactionCount: Int = 0,
+    val compactionPromptTokens: Long = 0L,
+    val compactionUncachedTokens: Long = 0L,
+    val compactionCacheWriteTokens: Long = 0L,
+    val compactionCachedTokens: Long = 0L,
+    val compactionOutputTokens: Long = 0L,
+    val lastCompactionPromptTokens: Long? = null,
+    val lastCompactionCachedTokens: Long? = null,
+    val lastCompactionCacheWriteTokens: Long? = null,
+    val lastCompactionOutputTokens: Long? = null,
+    val lastCompactionArchiveId: String = "",
+    val lastCompactionPaybackTurns: Int? = null,
+    val lastCompactionTurnsAfter: Int = 0,
+    val lastCompactionPaidBack: Boolean = false,
+    val subagentCount: Int = 0,
+    val subagentPromptTokens: Long = 0L,
+    val subagentCachedTokens: Long = 0L,
+    val subagentOutputTokens: Long = 0L,
+    val ttlOrPrefixMissTokens: Long = 0L,
+    val compactionRepayTokens: Long = 0L,
+    val hasTokenUsage: Boolean = false,
+) {
+    val totalTokens: Long
+        get() = promptTokens +
+            outputTokens +
+            compactionPromptTokens +
+            compactionOutputTokens +
+            subagentPromptTokens +
+            subagentOutputTokens
+
+    val hasPerformanceStats: Boolean
+        get() = llmMs > 0L || toolMs > 0L || ttftSteps > 0 || (decodeMs > 0L && decodeTokens > 0L)
+}
+
+@Immutable
 internal data class AgentContextUsageUi(
     val contextTokens: Int?,
     val contextWindow: Int?,
@@ -72,6 +123,8 @@ internal data class AgentContextUsageUi(
     val conversationTokens: Int? = null,
     /** 最近一次上下文压缩的回本诊断；没有压缩历史时为 null。 */
     val compactionPayback: CompactionPaybackSummary? = null,
+    /** 全会话统计投影（当前窗口内消息折叠）；尚未接入分页前缀时为窗口内统计。 */
+    val sessionStats: SessionStatsSummaryUi? = null,
 ) {
     val progress: Float?
         get() = contextUsageProgress(contextTokens, contextWindow)
@@ -186,6 +239,7 @@ internal fun latestContextUsage(
 ): AgentContextUsageUi {
     val window = selectedModel?.contextWindow
     val payback = CacheUsageDiagnostics.analyze(messages).lastCompactionPayback
+    val summary = SessionStatsFold().acceptMessages(messages).toSummary()
     for (message in messages.asReversed()) {
         when (message) {
             is AgentMessageUi -> {
@@ -200,16 +254,17 @@ internal fun latestContextUsage(
                         toolDefinitionTokens = usage.toolDefinitionTokens,
                         conversationTokens = usage.conversationTokens,
                         compactionPayback = payback,
+                        sessionStats = summary,
                     )
                 }
             }
             is SystemNoticeMessageUi -> if (message.code == SystemNoticeCode.ContextCompaction) {
-                return AgentContextUsageUi(null, window, compactionPayback = payback)
+                return AgentContextUsageUi(null, window, compactionPayback = payback, sessionStats = summary)
             }
             else -> Unit
         }
     }
-    return AgentContextUsageUi(null, window, compactionPayback = payback)
+    return AgentContextUsageUi(null, window, compactionPayback = payback, sessionStats = summary)
 }
 
 internal fun contextUsageProgress(contextTokens: Int?, contextWindow: Int?): Float? {

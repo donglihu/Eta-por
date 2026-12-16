@@ -221,6 +221,18 @@ data class TokenUsageUi(
     val toolDurationMs: Long? = null,
     /** run 内已计入用量的请求数。 */
     val requestCount: Int? = null,
+    /** 本次 run 内合并的步数（上游 4.0.2 统计折叠口径）。 */
+    val stepCount: Int? = null,
+    /** 模型侧耗时（毫秒）。 */
+    val llmMs: Long? = null,
+    /** 工具侧耗时（毫秒）。 */
+    val toolMs: Long? = null,
+    /** 首 token 延迟累计（毫秒）与计入步数。 */
+    val ttftMs: Long? = null,
+    val ttftSteps: Int? = null,
+    /** 生成阶段耗时（毫秒）与计入输出 token。 */
+    val decodeMs: Long? = null,
+    val decodeTokens: Int? = null,
 ) {
     /** Request average includes time to the first token, but excludes tools and earlier retries. */
     val averageTokensPerSecond: Double?
@@ -286,7 +298,13 @@ data class TokenUsageUi(
             outputTokens == null &&
             reasoningTokens == null &&
             cachedTokens == null &&
-            cacheWriteTokens == null
+            cacheWriteTokens == null &&
+            stepCount == null &&
+            llmMs == null &&
+            toolMs == null &&
+            ttftMs == null &&
+            decodeMs == null &&
+            decodeTokens == null
 }
 
 @Immutable
