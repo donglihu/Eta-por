@@ -121,28 +121,12 @@ internal fun ConversationSidePaneScaffold(
         val density = LocalDensity.current
         val paneWidth = minOf(maxWidth * ConversationPaneMetrics.PaneWidthFraction, ConversationPaneMetrics.PaneMaxWidth)
         val paneWidthPx = with(density) { paneWidth.toPx() }
-        val anchors = remember(paneWidthPx, screenWidthPx) {
-            DraggableAnchors {
-                ConversationPaneAnchor.Closed at 0f
-                ConversationPaneAnchor.Open at paneWidthPx
-                // 负向锚点：同一个 anchoredDraggable 向左拖就能到工作区，
-                // 不需要第二套手势，也就不会和右滑/系统返回抢事件。
-                ConversationPaneAnchor.Workspace at -screenWidthPx
-            }
-        }
-        val paneDragState = remember {
-            AnchoredDraggableState(
-                initialValue = if (visible) ConversationPaneAnchor.Open else ConversationPaneAnchor.Closed,
-                anchors = anchors,
-            )
-        }
-        val settleAnimation = remember {
-            spring<Float>(
-                dampingRatio = ConversationPaneMetrics.SettleDampingRatio,
-                stiffness = ConversationPaneMetrics.SettleStiffness,
-                visibilityThreshold = ConversationPaneMetrics.SettleVisibilityThresholdPx,
-            )
-        }
+        // 单源状态机（移植上游 7be2cc5a9）：拖拽、吸附与目标锚点统一由 ConversationPaneState 持有。
+        val paneState = rememberConversationPaneState(
+            initialAnchor = if (visible) ConversationPaneAnchor.Open else ConversationPaneAnchor.Closed,
+        )
+        val paneDragState = paneState.dragState
+        val settleAnimation = paneState.settleAnimation
         val flingBehavior = AnchoredDraggableDefaults.flingBehavior(
             state = paneDragState,
             positionalThreshold = { distance ->
@@ -238,7 +222,7 @@ internal fun ConversationSidePaneScaffold(
         }
 
         SideEffect {
-            paneDragState.updateAnchors(anchors)
+            paneState.updateAnchors(paneWidthPx, screenWidthPx)
         }
 
         LaunchedEffect(visible, paneWidthPx) {
