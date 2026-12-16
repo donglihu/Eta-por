@@ -28,6 +28,7 @@ internal class RootShellDeviceController(
     private val logger: AgentLogger,
     private val screenshotExcludedPackages: () -> Set<String> = { emptySet() },
     private val rootAvailable: () -> Boolean = { RootAccess.isGranted },
+    private val supportsImageInput: () -> Boolean = { true },
 ) {
     data class Observation(
         val content: String,
@@ -105,6 +106,7 @@ internal class RootShellDeviceController(
         includeUiTree: Boolean,
         maxNodes: Int,
         displayId: Int = Display.DEFAULT_DISPLAY,
+        allowAutoScreenshotFallback: Boolean = false,
     ): Observation {
         val accessibility = AgentAccessibilityService.current()
         if (accessibility == null && !rootAvailable()) {
@@ -169,7 +171,21 @@ internal class RootShellDeviceController(
             dumpOutcome = uiAutomatorDump?.outcome,
             nodeCount = nodes.size,
         )
-        val capture = if (includeScreenshot) captureScreenshot(displayId) else ScreenCapture.notRequested()
+        val observedPkg = focus.optString("package")
+        val excludedPackages = screenshotExcludedPackages()
+        val autoScreenshotFallback = ScreenObservationMetadata.shouldAutoAttachScreenshot(
+            includeScreenshotRequested = includeScreenshot,
+            includeUiTree = includeUiTree,
+            uiNodeCount = nodes.size,
+            supportsImageInput = supportsImageInput(),
+            isExcludedPackage = observedPkg.isNotBlank() && observedPkg in excludedPackages,
+            allowAutoFallback = allowAutoScreenshotFallback,
+        )
+        val capture = if (includeScreenshot || autoScreenshotFallback) {
+            captureScreenshot(displayId)
+        } else {
+            ScreenCapture.notRequested()
+        }
         val image = capture.image
         val coordinateSpace = if (image?.width != null && image.height != null) {
             CoordinateSpace(
@@ -180,6 +196,12 @@ internal class RootShellDeviceController(
             )
         } else {
             null
+        }
+        val baseTreeNote = ScreenObservationMetadata.uiTreeNote(uiTreeStatus, image != null)
+        val finalTreeNote = if (autoScreenshotFallback && image != null) {
+            "$baseTreeNote；节点树无有效元素，已自动附带当前截图兜底，请结合截图与 normalized（0–999）坐标操作"
+        } else {
+            baseTreeNote
         }
         // 虚拟屏观察回写顶部包名：跨应用跳转后快照 appName 与音频静音跟随更新（上游口径）。
         if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
@@ -220,7 +242,7 @@ internal class RootShellDeviceController(
                         } else if (elementObservation?.source == ElementSource.UIAUTOMATOR && nodes.isNotEmpty()) {
                             "节点来自 uiautomator，节点动作通过 Root Shell 执行"
                         } else {
-                            ScreenObservationMetadata.uiTreeNote(uiTreeStatus, image != null)
+                            finalTreeNote
                         }
                     )
             )
@@ -262,7 +284,7 @@ internal class RootShellDeviceController(
             .put("window_id", elementObservation?.windowId ?: JSONObject.NULL)
             .put("node_limit", elementObservation?.maxNodes ?: 0)
             .put("ui_tree_status", uiTreeStatus)
-            .put("ui_tree_note", ScreenObservationMetadata.uiTreeNote(uiTreeStatus, image != null))
+            .put("ui_tree_note", finalTreeNote)
             .put("ui_tree_truncated", elementObservation?.truncated ?: false)
             .put("ui_nodes", nodes.toJsonArray())
             .put(
@@ -272,6 +294,7 @@ internal class RootShellDeviceController(
                 } else {
                     capture.toJson()
                         .put("attached", true)
+                        .put("auto_fallback", autoScreenshotFallback)
                         .put("mime_type", image.mimeType)
                         .put("bytes", image.bytes)
                         .put("width", image.width)

@@ -947,6 +947,8 @@ internal object AgentModelClient {
         val contextWindow: Int? = null,
         /** 本轮最大输出 token 上限（用户覆写优先，回落目录值）；null 表示不主动下发。 */
         val maxOutputTokens: Int? = null,
+        /** 当前模型是否能接收图片输入；空 UI 树时据此决定是否自动附图兜底。 */
+        val supportsImageInput: Boolean = true,
         val systemPrompt: String,
         val anthropicVersion: String = AnthropicProviderSetting.DEFAULT_ANTHROPIC_VERSION,
         val openAiEndpointMode: String = OpenAiEndpointMode.CHAT_COMPLETIONS,

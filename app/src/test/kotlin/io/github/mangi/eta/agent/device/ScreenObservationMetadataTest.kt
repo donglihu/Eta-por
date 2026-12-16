@@ -64,4 +64,68 @@ class ScreenObservationMetadataTest {
         assertFalse(AgentToolRequirements.requiresGuiControl("terminal"))
         assertFalse(AgentToolRequirements.drivesForeground("web_search"))
     }
+    @Test
+    fun `auto screenshot fallback only fires on empty observe_screen trees for vision models`() {
+        assertTrue(
+            ScreenObservationMetadata.shouldAutoAttachScreenshot(
+                includeScreenshotRequested = false,
+                includeUiTree = true,
+                uiNodeCount = 0,
+                supportsImageInput = true,
+                isExcludedPackage = false,
+                allowAutoFallback = true,
+            ),
+        )
+        assertFalse(
+            ScreenObservationMetadata.shouldAutoAttachScreenshot(
+                includeScreenshotRequested = true,
+                includeUiTree = true,
+                uiNodeCount = 0,
+                supportsImageInput = true,
+                isExcludedPackage = false,
+                allowAutoFallback = true,
+            ),
+        )
+        assertFalse(
+            ScreenObservationMetadata.shouldAutoAttachScreenshot(
+                includeScreenshotRequested = false,
+                includeUiTree = true,
+                uiNodeCount = 4,
+                supportsImageInput = true,
+                isExcludedPackage = false,
+                allowAutoFallback = true,
+            ),
+        )
+        assertFalse(
+            ScreenObservationMetadata.shouldAutoAttachScreenshot(
+                includeScreenshotRequested = false,
+                includeUiTree = true,
+                uiNodeCount = 0,
+                supportsImageInput = false,
+                isExcludedPackage = false,
+                allowAutoFallback = true,
+            ),
+        )
+        assertFalse(
+            ScreenObservationMetadata.shouldAutoAttachScreenshot(
+                includeScreenshotRequested = false,
+                includeUiTree = true,
+                uiNodeCount = 0,
+                supportsImageInput = true,
+                isExcludedPackage = true,
+                allowAutoFallback = true,
+            ),
+        )
+        assertFalse(
+            ScreenObservationMetadata.shouldAutoAttachScreenshot(
+                includeScreenshotRequested = false,
+                includeUiTree = true,
+                uiNodeCount = 0,
+                supportsImageInput = true,
+                isExcludedPackage = false,
+                allowAutoFallback = false,
+            ),
+        )
+    }
+
 }

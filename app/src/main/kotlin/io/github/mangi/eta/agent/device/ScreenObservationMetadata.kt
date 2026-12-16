@@ -21,6 +21,24 @@ internal object ScreenObservationMetadata {
     ): Boolean = requested && !accessibilityConnected && rootAvailable && !virtualDisplay
 
     /**
+     * 视觉模型遇到空 UI 树时的自动截图兜底判定（移植上游 43df51960）。
+     * 只在调用方显式允许、未请求截图、请求了节点树但节点数为 0、模型支持图片且包名未被排除时成立。
+     */
+    fun shouldAutoAttachScreenshot(
+        includeScreenshotRequested: Boolean,
+        includeUiTree: Boolean,
+        uiNodeCount: Int,
+        supportsImageInput: Boolean,
+        isExcludedPackage: Boolean,
+        allowAutoFallback: Boolean,
+    ): Boolean = allowAutoFallback &&
+        !includeScreenshotRequested &&
+        includeUiTree &&
+        uiNodeCount == 0 &&
+        supportsImageInput &&
+        !isExcludedPackage
+
+    /**
      * 节点树状态机：本次没请求 → not_requested；无障碍给出终态 → 直接用；
      * 否则按 uiautomator dump 的 outcome 区分 timeout/query_failed 与 available/empty；
      * 两条通道都没有 → service_unavailable（对齐上游 ShellActionOutcomePolicy.classify 口径）。

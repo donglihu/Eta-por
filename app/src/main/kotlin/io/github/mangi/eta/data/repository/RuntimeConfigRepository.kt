@@ -328,6 +328,7 @@ internal object RuntimeConfigRepository {
             modelDisplayName = model.displayName.trim(),
             contextWindow = model.effectiveContextWindow,
             maxOutputTokens = model.effectiveOutputTokens,
+            supportsImageInput = model.supportsVision,
             autoCompactionEnabled = Prefs.isEnabled(Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED),
             autoCompactionTriggerPercent = Prefs.autoCompactionTriggerPercent(),
             subagentTools = Prefs.isEnabled(Prefs.Keys.AGENT_SUBAGENT_ENABLED),

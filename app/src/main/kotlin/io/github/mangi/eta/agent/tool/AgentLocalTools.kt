@@ -99,6 +99,7 @@ internal class AgentLocalTools(
     private val deviceSensitiveActionToolsEnabled: () -> Boolean = {
         Prefs.isEnabled(Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS)
     },
+    private val supportsImageInput: () -> Boolean = { true },
     /** 工具能力页关掉的工具名；默认直接读本地配置，测试可注入固定集合。 */
     private val disabledTools: () -> Set<String> = { Prefs.disabledTools() },
     private val memoryToolsEnabled: () -> Boolean = {
@@ -174,7 +175,12 @@ internal class AgentLocalTools(
             kotlinx.coroutines.withTimeoutOrNull(ROOT_PROBE_WAIT_MS) { RootAccess.request(context).join() }
         }
     }
-    private val deviceController = RootShellDeviceController(logger, screenshotExcludedPackages, rootAvailable)
+    private val deviceController = RootShellDeviceController(
+        logger = logger,
+        screenshotExcludedPackages = screenshotExcludedPackages,
+        rootAvailable = rootAvailable,
+        supportsImageInput = supportsImageInput,
+    )
     private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
     private val structuredDeviceTools = AgentStructuredDeviceTools(
         context = context,
@@ -755,6 +761,8 @@ internal class AgentLocalTools(
                 includeUiTree = options.includeUiTree,
                 maxNodes = options.maxNodes,
                 displayId = currentActiveDisplayId(),
+                // 视觉模型遇到空节点树时自动补截图（上游 43df51960 口径）。
+                allowAutoScreenshotFallback = true,
             )
         publishedObservation.set(
             PublishedObservation(
