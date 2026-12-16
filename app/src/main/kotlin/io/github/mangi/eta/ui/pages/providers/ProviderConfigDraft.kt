@@ -2,9 +2,11 @@ package io.github.mangi.eta.ui.pages.providers
 
 import androidx.compose.runtime.saveable.mapSaver
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.model.CustomBodyFilter
 import io.github.mangi.eta.agent.model.CustomHeaderFilter
 import io.github.mangi.eta.data.model.GeminiProviderSetting
 import io.github.mangi.eta.data.model.AnthropicProviderSetting
+import io.github.mangi.eta.data.model.CustomBody
 import io.github.mangi.eta.data.model.CustomHeader
 import io.github.mangi.eta.data.model.CustomProviderSetting
 import io.github.mangi.eta.data.model.OpenAiCompatibleProviderSetting
@@ -32,11 +34,13 @@ internal data class ProviderConfigDraft(
     val hostedWebSearchEnabled: Boolean,
     val anthropicVersion: String,
     val headers: List<ProviderHeaderDraft> = emptyList(),
+    val customBodyJson: String = "",
     val authMode: String = ProviderAuthModes.API_KEY,
 ) {
     companion object {
         fun from(provider: ProviderSetting): ProviderConfigDraft = ProviderConfigDraft(
             headers = provider.customHeaders.map { ProviderHeaderDraft(header = it) },
+            customBodyJson = CustomBodyFilter.formatJsonObject(provider.customBody),
             name = provider.name,
             baseUrl = provider.baseUrl,
             apiKey = provider.apiKey,
@@ -59,6 +63,7 @@ internal val ProviderConfigDraftSaver = mapSaver(
     save = { draft ->
         mapOf(
             "headers" to ArrayList(draft.headers.flatMap { listOf(it.id, it.header.name, it.header.value) }),
+            "customBodyJson" to draft.customBodyJson,
             "name" to draft.name,
             "baseUrl" to draft.baseUrl,
             "apiKey" to draft.apiKey,
@@ -75,6 +80,7 @@ internal val ProviderConfigDraftSaver = mapSaver(
             headers = (state["headers"] as? List<*>)?.chunked(3)?.map {
                 ProviderHeaderDraft(it[0] as String, CustomHeader(it[1] as String, it[2] as String))
             }.orEmpty(),
+            customBodyJson = state["customBodyJson"] as? String ?: "",
             name = state.getValue("name") as String,
             baseUrl = state.getValue("baseUrl") as String,
             apiKey = state.getValue("apiKey") as String,
@@ -99,6 +105,7 @@ internal fun buildUpdatedProvider(
     hostedWebSearchEnabled: Boolean,
     anthropicVersion: String,
     customHeaders: List<CustomHeader>,
+    customBody: List<CustomBody> = source.customBody,
     authMode: String = source.authMode,
 ): ProviderSetting {
     val prompt = systemPrompt.trim().takeIf { it.isNotBlank() }
@@ -106,6 +113,7 @@ internal fun buildUpdatedProvider(
     return when (source) {
         is OpenAiCompatibleProviderSetting -> source.copy(
             customHeaders = customHeaders.map { it.copy(name = it.name.trim()) },
+            customBody = customBody,
             name = name.trim(),
             baseUrl = profile?.baseUrl ?: baseUrl.trim(),
             apiKey = apiKey.trim(),
@@ -117,6 +125,7 @@ internal fun buildUpdatedProvider(
         )
         is CustomProviderSetting -> source.copy(
             customHeaders = customHeaders.map { it.copy(name = it.name.trim()) },
+            customBody = customBody,
             name = name.trim(),
             baseUrl = profile?.baseUrl ?: baseUrl.trim(),
             apiKey = apiKey.trim(),
@@ -128,6 +137,7 @@ internal fun buildUpdatedProvider(
         )
         is GeminiProviderSetting -> source.copy(
             customHeaders = customHeaders.map { it.copy(name = it.name.trim()) },
+            customBody = customBody,
             name = name.trim(),
             baseUrl = baseUrl.trim(),
             apiKey = apiKey.trim(),
@@ -137,6 +147,7 @@ internal fun buildUpdatedProvider(
         )
         is AnthropicProviderSetting -> source.copy(
             customHeaders = customHeaders.map { it.copy(name = it.name.trim()) },
+            customBody = customBody,
             name = name.trim(),
             baseUrl = baseUrl.trim(),
             apiKey = apiKey.trim(),
@@ -147,19 +158,27 @@ internal fun buildUpdatedProvider(
     }
 }
 
-internal fun ProviderConfigDraft.toProvider(source: ProviderSetting): ProviderSetting = buildUpdatedProvider(
-    source = source,
-    name = name,
-    baseUrl = baseUrl,
-    apiKey = apiKey,
-    systemPrompt = systemPrompt,
-    isEnabled = isEnabled,
-    endpointMode = endpointMode,
-    hostedWebSearchEnabled = hostedWebSearchEnabled,
-    anthropicVersion = anthropicVersion,
-    customHeaders = headers.map { it.header },
-    authMode = authMode,
-)
+internal fun ProviderConfigDraft.toProvider(source: ProviderSetting): ProviderSetting {
+    val parsedBody = CustomBodyFilter.parseJsonObject(customBodyJson)
+    val customBody = when (parsedBody) {
+        is CustomBodyFilter.ParseResult.Valid -> CustomBodyFilter.sanitize(parsedBody.entries)
+        is CustomBodyFilter.ParseResult.Invalid -> source.customBody
+    }
+    return buildUpdatedProvider(
+        source = source,
+        name = name,
+        baseUrl = baseUrl,
+        apiKey = apiKey,
+        systemPrompt = systemPrompt,
+        isEnabled = isEnabled,
+        endpointMode = endpointMode,
+        hostedWebSearchEnabled = hostedWebSearchEnabled,
+        anthropicVersion = anthropicVersion,
+        customHeaders = headers.map { it.header },
+        customBody = customBody,
+        authMode = authMode,
+    )
+}
 
 internal fun providerAccountAuthMode(provider: ProviderSetting): String? {
     if (provider is AnthropicProviderSetting || provider is GeminiProviderSetting) return null
@@ -197,6 +216,10 @@ internal fun ProviderConfigDraft.withAuthMode(mode: String, provider: ProviderSe
 
 internal fun validateProviderDraft(context: android.content.Context, draft: ProviderConfigDraft): String? {
     if (draft.name.isBlank()) return context.getString(R.string.page_name_cannot_be_empty_ca8984)
+    val parsedBody = CustomBodyFilter.parseJsonObject(draft.customBodyJson)
+    if (parsedBody is CustomBodyFilter.ParseResult.Invalid) {
+        return customBodyErrorMessage(context, parsedBody.error)
+    }
     // 借用厂商助手（小布）走本地通道，没有 HTTP 端点，跳过地址校验。
     if (ProviderAuthModes.isBorrowedVendor(draft.authMode)) {
         return CustomHeaderFilter.validationError(draft.headers.map { it.header })

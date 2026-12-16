@@ -24,7 +24,7 @@ import org.json.JSONObject
 internal object RequestBodyMerge {
 
     fun mergeCustomBody(target: JSONObject, customBody: List<CustomBody>) {
-        customBody.forEach { body ->
+        CustomBodyFilter.sanitize(customBody).forEach { body ->
             mergeJsonElement(target, body.key, body.value)
         }
     }
