@@ -463,6 +463,9 @@ internal class McpToolExecutor(
                     server = tool.server,
                     bearerToken = tool.bearerToken,
                     customHeaders = McpServerRepository.customHeaders(tool.server.id),
+                    onUnauthorizedRefresh = { rejected ->
+                        McpOAuthManager.refreshOnUnauthorized(tool.server, rejected)
+                    },
                 ).also { clients[tool.server.id] = it }
             }
             adaptResult(tool, client.callTool(tool.definition, arguments))

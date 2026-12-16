@@ -1,5 +1,12 @@
 package io.github.mangi.eta.ui.screens.mcp
 
+import io.github.mangi.eta.data.model.McpOAuthCredential
+import io.github.mangi.eta.agent.runtime.AgentRunController
+import io.github.mangi.eta.agent.mcp.McpOAuthManager
+import io.github.mangi.eta.agent.mcp.McpOAuthClientOverrides
+import androidx.compose.runtime.produceState
+import android.net.Uri
+import android.content.Intent
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
@@ -477,6 +484,82 @@ internal fun McpServerDetailScreen(
                     onClick = { showToken = true },
                 )
 
+                EtaPreferenceDivider(hasLeading = false)
+                val oauthCredential by produceState<McpOAuthCredential?>(null, serverId) {
+                    value = withContext(Dispatchers.IO) { McpServerRepository.oauthCredential(serverId) }
+                }
+                EtaArrowPreference(
+                    title = stringResource(R.string.mcp_oauth_title),
+                    summary = when {
+                        server.authorizationType != McpAuthorizationType.OAUTH ->
+                            stringResource(R.string.mcp_oauth_not_enabled)
+                        oauthCredential?.isAuthorized == true ->
+                            stringResource(R.string.mcp_oauth_authorized)
+                        else -> stringResource(R.string.mcp_oauth_needs_reauth)
+                    },
+                    onClick = {
+                        if (working) return@EtaArrowPreference
+                        working = true
+                        scope.launch {
+                            // 授权码 + PKCE：拉起系统浏览器，回调由本地 loopback 接收。
+                            val result = runCatching {
+                                val credential = withContext(Dispatchers.IO) {
+                                    McpOAuthManager.authorize(
+                                        serverUrl = server.url,
+                                        overrides = McpOAuthClientOverrides(),
+                                        controller = AgentRunController(),
+                                        onAuthorizationUrl = { url ->
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                                withContext(Dispatchers.IO) {
+                                    McpServerRepository.saveOAuthCredential(serverId, credential)
+                                    McpServerRepository.update(
+                                        server.copy(authorizationType = McpAuthorizationType.OAUTH),
+                                    )
+                                }
+                            }
+                            working = false
+                            Toast.makeText(
+                                context,
+                                result.fold(
+                                    onSuccess = { resources.getString(R.string.mcp_oauth_authorized) },
+                                    onFailure = { it.message ?: resources.getString(R.string.mcp_oauth_failed) },
+                                ),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                )
+                if (server.authorizationType == McpAuthorizationType.OAUTH) {
+                    EtaPreferenceDivider(hasLeading = false)
+                    EtaArrowPreference(
+                        title = stringResource(R.string.mcp_oauth_revoke),
+                        summary = stringResource(R.string.mcp_oauth_revoke_summary),
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    McpOAuthManager.revokeBestEffort(McpServerRepository.oauthCredential(serverId))
+                                    McpServerRepository.clearOAuthCredential(serverId)
+                                    McpServerRepository.update(
+                                        server.copy(authorizationType = McpAuthorizationType.NONE),
+                                    )
+                                }
+                                Toast.makeText(
+                                    context,
+                                    resources.getString(R.string.mcp_oauth_revoked),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                    )
+                }
                 EtaPreferenceDivider(hasLeading = false)
                 EtaArrowPreference(
                     title = stringResource(R.string.mcp_custom_headers),

@@ -1125,6 +1125,14 @@
   <string name="mcp_empty_title">还没有 MCP 服务器</string>
   <string name="mcp_empty_summary">点击添加服务器</string>
   <string name="mcp_server_row_summary">已启用 %1$d/%2$d 个工具</string>
+  <string name="mcp_oauth_title">OAuth 2.1 授权</string>
+  <string name="mcp_oauth_not_enabled">未启用：点击用系统浏览器完成授权（授权码 + PKCE）</string>
+  <string name="mcp_oauth_authorized">已授权，令牌过期时自动续期</string>
+  <string name="mcp_oauth_needs_reauth">授权已失效，点击重新授权</string>
+  <string name="mcp_oauth_failed">授权失败</string>
+  <string name="mcp_oauth_revoke">撤销 OAuth 授权</string>
+  <string name="mcp_oauth_revoke_summary">清除本机保存的令牌并改回无认证</string>
+  <string name="mcp_oauth_revoked">已撤销 OAuth 授权</string>
   <string name="mcp_catalog_mode_hint">当前共启用 %1$d 个 MCP 工具（超过 %2$d 个直接展开上限），对话时将自动切换为按需检索调用，全部已启用工具均可用。</string>
   <string name="mcp_server_row_summary_truncated">已启用 %1$d/%2$d 个工具（已截断）</string>
   <string name="mcp_server_name">名称</string>

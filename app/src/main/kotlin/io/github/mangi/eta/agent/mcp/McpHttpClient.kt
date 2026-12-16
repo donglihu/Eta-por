@@ -20,9 +20,11 @@ import org.json.JSONObject
 
 internal class McpHttpClient(
     private val server: McpServerSetting,
-    private val bearerToken: String?,
+    bearerToken: String?,
     /** 用户配置的自定义请求头（Authorization: Basic、API-Key 之类），在 Bearer 之前写入。 */
     private val customHeaders: Map<String, String> = emptyMap(),
+    /** OAuth 运行时 401 的单飞刷新回调：入参是被拒的令牌，返回新令牌；null 表示放弃重试。 */
+    private val onUnauthorizedRefresh: ((rejectedToken: String) -> String?)? = null,
 ) : AutoCloseable {
     data class Discovery(
         val protocolVersion: String,
@@ -46,6 +48,8 @@ internal class McpHttpClient(
     private val requestIds = AtomicLong(1)
     private val toolHeadersByName = mutableMapOf<String, McpToolHeaders>()
     private val lifecycleLock = Any()
+    @Volatile
+    private var currentToken: String? = bearerToken
     private var activeCall: Call? = null
     private var closed = false
     @Volatile
@@ -290,7 +294,33 @@ internal class McpHttpClient(
         )
     }
 
+    /**
+     * JSON-RPC 调用入口：OAuth 令牌在运行中被服务端判 401 时，走一次单飞刷新并重试。
+     * 重试只做一次，避免死循环；刷新失败则把原始 401 抛回去，让上层按「需重新授权」提示。
+     */
     private fun request(
+        method: String,
+        params: JSONObject,
+        protocolVersion: String,
+        sessionId: String?,
+        name: String? = null,
+        additionalHeaders: Map<String, String> = emptyMap(),
+    ): WireResponse {
+        val sentToken = currentToken
+        return try {
+            requestOnce(method, params, protocolVersion, sessionId, name, additionalHeaders)
+        } catch (failure: McpHttpStatusException) {
+            if (failure.code != 401 || onUnauthorizedRefresh == null) throw failure
+            val refreshed = onUnauthorizedRefresh.invoke(sentToken.orEmpty())
+                ?.trim()
+                ?.takeIf(String::isNotEmpty)
+                ?: throw failure
+            currentToken = refreshed
+            requestOnce(method, params, protocolVersion, sessionId, name, additionalHeaders)
+        }
+    }
+
+    private fun requestOnce(
         method: String,
         params: JSONObject,
         protocolVersion: String,
@@ -443,7 +473,7 @@ internal class McpHttpClient(
                 runCatching { header(name, value) }
             }
         }
-        bearerToken?.trim()?.takeIf { it.isNotBlank() }?.let { token ->
+        currentToken?.trim()?.takeIf { it.isNotBlank() }?.let { token ->
             header("Authorization", "Bearer $token")
         }
     }
