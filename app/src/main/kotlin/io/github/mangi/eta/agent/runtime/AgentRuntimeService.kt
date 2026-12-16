@@ -2517,9 +2517,10 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
      * 否则通知会把内部指令当成用户任务挂在锁屏上。
      */
     private fun executionTaskTitle(request: AgentRuntimeWire.RunRequest): String {
-        scheduledRunContext(request)?.let { return executionTaskSummary(it.taskName) }
-        if (request.operation != AgentRuntimeWire.OP_CHAT) return ""
-        return executionTaskSummary(request.prompt)
+        val scheduledName = scheduledRunContext(request)?.taskName?.let(::executionTaskSummary).orEmpty()
+        if (scheduledName.isNotEmpty()) return scheduledName
+        // 上游 v4.0.2：普通运行改展示模型名，不再把用户提问摘要挂到通知与锁屏上。
+        return executionModelLabel(request.config.modelDisplayName, request.config.model)
     }
 
     /**
