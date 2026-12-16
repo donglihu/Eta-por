@@ -407,7 +407,7 @@ internal object VirtualDisplayController {
         }
     }
 
-    fun emitTapEffect(x: Int, y: Int, longPress: Boolean = false) {
+    fun emitTapEffect(x: Int, y: Int, longPress: Boolean = false, durationMs: Int = 600) {
         synchronized(lock) {
             val current = mutableSnapshots.value
             if (!current.active || current.width <= 0 || current.height <= 0) return
@@ -419,12 +419,20 @@ internal object VirtualDisplayController {
                 normalizedX = nx,
                 normalizedY = ny,
                 longPress = longPress,
+                durationMs = durationMs.coerceIn(180, 3_000),
             )
             mutableSnapshots.value = current.copy(touchEffect = effect)
         }
     }
 
-    fun emitSwipeEffect(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int = 420) {
+    fun emitSwipeEffect(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Int = 420,
+        isScrollAction: Boolean = false,
+    ) {
         synchronized(lock) {
             val current = mutableSnapshots.value
             if (!current.active || current.width <= 0 || current.height <= 0) return
@@ -435,7 +443,8 @@ internal object VirtualDisplayController {
                 startY = (y1.toFloat() / current.height).coerceIn(0f, 1f),
                 endX = (x2.toFloat() / current.width).coerceIn(0f, 1f),
                 endY = (y2.toFloat() / current.height).coerceIn(0f, 1f),
-                durationMs = durationMs.coerceIn(160, 1_500),
+                durationMs = durationMs.coerceIn(100, 2_000),
+                isScrollAction = isScrollAction,
             )
             mutableSnapshots.value = current.copy(touchEffect = effect)
         }

@@ -27,11 +27,14 @@ import android.view.View
 import android.view.WindowManager
 import android.window.OnBackInvokedDispatcher
 import android.window.OnBackInvokedCallback
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -47,6 +50,7 @@ import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.media.AgentImageCodec
 import io.github.mangi.eta.agent.model.AgentModelClient
+import io.github.mangi.eta.agent.overlay.AgentGestureOverlayLayer
 import io.github.mangi.eta.agent.overlay.AgentHapticFeedback
 import io.github.mangi.eta.agent.overlay.AgentOverlayCapsule
 import io.github.mangi.eta.agent.overlay.AgentOverlayClearance
@@ -1811,17 +1815,21 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
 
         // ── 氛围光窗口：全屏触摸穿透，彩虹光圈（后台虚拟屏运行时隐藏流光，仅承载全屏破壁动画） ─
         val glow = createOverlayComposeView {
-            AgentOverlayGlow(
-                state = state.value,
-                corners = screenCornerRadii(),
-                virtualDisplay = virtualDisplayState.value,
-                // 只有「被展示的会话真的在物理主屏上操作」才画流光：
-                // 虚拟屏任务结束、画布释放后 phase 仍可能是 RUNNING，
-                // 只按 phase 判定会让新任务一返回后台四周就冒出光效（实测复现）。
-                foregroundOperationActive = displayedSession()
-                    ?.let { session -> !session.isTerminal && session.hasExecutedForegroundTool } == true &&
-                    !virtualDisplayState.value.active,
-            )
+            Box(modifier = Modifier.fillMaxSize()) {
+                AgentOverlayGlow(
+                    state = state.value,
+                    corners = screenCornerRadii(),
+                    virtualDisplay = virtualDisplayState.value,
+                    // 只有「被展示的会话真的在物理主屏上操作」才画流光：
+                    // 虚拟屏任务结束、画布释放后 phase 仍可能是 RUNNING，
+                    // 只按 phase 判定会让新任务一返回后台四周就冒出光效（实测复现）。
+                    foregroundOperationActive = displayedSession()
+                        ?.let { session -> !session.isTerminal && session.hasExecutedForegroundTool } == true &&
+                        !virtualDisplayState.value.active,
+                )
+                // 常驻全屏手势动效舞台：与流光共用同一全屏窗口，0 次额外 addView，下一帧即现。
+                AgentGestureOverlayLayer()
+            }
         }
         val glowLp = glowLayoutParams()
         runCatching { wm.addView(glow, glowLp) }.onFailure { throwable ->

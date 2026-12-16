@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -406,34 +407,42 @@ private fun PhaseIndicator(phase: AgentOverlayPhase, accent: Color) {
         return
     }
     val transition = rememberInfiniteTransition(label = "capsule_indicator")
-    val rotation by transition.animateFloat(
+    val rotationState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(1100, easing = androidx.compose.animation.core.LinearEasing)),
         label = "capsule_indicator_rotation",
     )
-    val breathe by transition.animateFloat(
+    val breatheState = transition.animateFloat(
         initialValue = 0.55f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
         label = "capsule_indicator_breathe",
     )
+    // 旋转角与呼吸透明度仅在绘制阶段读取，避免 120fps 每帧重组；Brush/Stroke 在 drawWithCache 内缓存。
     Box(
         modifier = Modifier
             .size(size)
-            .graphicsLayer { rotationZ = rotation }
-            .drawBehind {
+            .graphicsLayer { rotationZ = rotationState.value }
+            .drawWithCache {
                 val radius = this.size.minDimension / 2f
                 val center = Offset(radius, radius)
-                drawCircle(accent.copy(alpha = 0.18f), radius)
-                drawArc(
-                    brush = Brush.sweepGradient(listOf(Color.Transparent, accent), center),
-                    startAngle = 0f,
-                    sweepAngle = 300f,
-                    useCenter = false,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(radius * 0.34f, cap = androidx.compose.ui.graphics.StrokeCap.Round),
+                val sweepBrush = Brush.sweepGradient(listOf(Color.Transparent, accent), center)
+                val arcStroke = androidx.compose.ui.graphics.drawscope.Stroke(
+                    radius * 0.34f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
                 )
-                drawCircle(accent.copy(alpha = breathe), radius * 0.26f, center)
+                onDrawBehind {
+                    drawCircle(accent.copy(alpha = 0.18f), radius)
+                    drawArc(
+                        brush = sweepBrush,
+                        startAngle = 0f,
+                        sweepAngle = 300f,
+                        useCenter = false,
+                        style = arcStroke,
+                    )
+                    drawCircle(accent.copy(alpha = breatheState.value), radius * 0.26f, center)
+                }
             },
     )
 }
