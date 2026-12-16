@@ -890,6 +890,10 @@ private fun ModelEditDialog(
         // 早先拉取、未写入窗口的模型也带着远端标注，打开编辑时直接预填。
         mutableStateOf((model.contextWindowOverride ?: model.contextWindow)?.toString().orEmpty())
     }
+    // 最大输出长度覆写：留空回落目录值（目录值未落库时即不主动下发）。
+    var outputTokensOverrideText by remember(model.id, isNew) {
+        mutableStateOf(model.outputTokensOverride?.toString().orEmpty())
+    }
     // 远端没给能力元数据时（自定义/第三方提供商），按模型家族推断一份，预填到编辑页。
     // 只是预填：用户仍可逐项改，保存前能看到具体勾了哪些档位。
     val inferredCapabilities = remember(model.id, isNew) {
@@ -931,6 +935,9 @@ private fun ModelEditDialog(
         displayName = displayName.trim(),
         modelId = modelId.trim(),
         contextWindowOverride = contextWindowOverrideText.trim()
+            .takeIf(String::isNotEmpty)
+            ?.toInt(),
+        outputTokensOverride = outputTokensOverrideText.trim()
             .takeIf(String::isNotEmpty)
             ?.toInt(),
         reasoningOverride = reasoningEnabled.takeIf { reasoningOverrideActive && geminiCapabilities == null },
@@ -1028,6 +1035,24 @@ private fun ModelEditDialog(
                     } else {
                         MiuixTheme.colorScheme.onSurfaceVariantSummary
                     },
+                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                TextField(
+                    value = outputTokensOverrideText,
+                    onValueChange = { value -> outputTokensOverrideText = value.filter(Char::isDigit) },
+                    label = "最大输出长度（token，可选）",
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "留空沿用目录默认；运行时按上下文窗口余量自动收紧，避免长对话超窗 400。",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.padding(start = 4.dp, top = 8.dp),
                 )
                 Spacer(modifier = Modifier.height(16.dp))

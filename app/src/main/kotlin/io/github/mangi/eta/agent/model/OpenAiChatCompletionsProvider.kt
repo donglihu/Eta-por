@@ -134,6 +134,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
                 if (sourceType != ProviderSourceTypes.OPENROUTER) {
                     request.put("stream_options", JSONObject().put("include_usage", true))
                 }
+                applyDefaultMaxTokens(request, config, sourceType, messages, tools)
                 ProviderReasoning.applyOpenAiCompatibleRequest(request, config)
             }
         }
@@ -149,6 +150,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
                 }
                 mergeExtraBody(request, config.extraBodyJson)
                 RequestBodyMerge.mergeCustomBody(request, config.customBody)
+                applyDefaultMaxTokens(request, config, sourceType, messages, tools)
                 ProviderReasoning.applyOpenAiCompatibleRequest(request, config)
                 if (config.authMode == ProviderAuthModes.XAI_GROK) {
                     // 代理按请求头路由模型，正文必须与同一配置一致，并保持订阅所需的流式调用。
@@ -164,6 +166,27 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
                     }
                 }
             }
+    }
+
+    /**
+     * 用户覆写或目录给出的输出上限：只在请求尚未自带 max_tokens / max_completion_tokens 时下发。
+     * OpenAI 官方源优先 max_completion_tokens，其余兼容源用 max_tokens。
+     */
+    private fun applyDefaultMaxTokens(
+        request: JSONObject,
+        config: AgentModelClient.ModelConfig,
+        sourceType: String,
+        messages: JSONArray,
+        tools: JSONArray,
+    ) {
+        if (request.has("max_tokens") || request.has("max_completion_tokens")) return
+        val limit = ModelOutputLimit.resolve(
+            requestedMaxTokens = config.knownMaxOutputTokens,
+            contextWindow = config.knownContextWindow,
+            estimatedInputChars = messages.toString().length + tools.toString().length,
+        ) ?: return
+        val key = if (sourceType == ProviderSourceTypes.OPENAI) "max_completion_tokens" else "max_tokens"
+        request.put(key, limit)
     }
 
     private fun readStreamingAssistantMessage(

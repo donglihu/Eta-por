@@ -945,6 +945,8 @@ internal object AgentModelClient {
         val model: String,
         val modelDisplayName: String = "",
         val contextWindow: Int? = null,
+        /** 本轮最大输出 token 上限（用户覆写优先，回落目录值）；null 表示不主动下发。 */
+        val maxOutputTokens: Int? = null,
         val systemPrompt: String,
         val anthropicVersion: String = AnthropicProviderSetting.DEFAULT_ANTHROPIC_VERSION,
         val openAiEndpointMode: String = OpenAiEndpointMode.CHAT_COMPLETIONS,
@@ -983,6 +985,9 @@ internal object AgentModelClient {
         /** 未知窗口不阻断对话：只关闭依赖窗口的自动压缩，手动压缩与服务商溢出错误照常可用。 */
         val knownContextWindow: Int?
             get() = contextWindow?.takeIf { it > 0 }
+
+        val knownMaxOutputTokens: Int?
+            get() = maxOutputTokens?.takeIf { it > 0 }
 
         /**
          * 自动压缩实际触发比例（0.0 = 不自动压缩）。

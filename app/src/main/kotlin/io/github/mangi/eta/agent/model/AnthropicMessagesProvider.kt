@@ -143,9 +143,14 @@ internal object AnthropicMessagesProvider : AgentProviderClient {
         } else {
             config.customBody
         }
+        val resolvedOutputTokens = ModelOutputLimit.resolve(
+            requestedMaxTokens = config.knownMaxOutputTokens,
+            contextWindow = config.knownContextWindow,
+            estimatedInputChars = anthropicMessages.toString().length + tools.toString().length,
+        ) ?: defaultMaxTokens(config.model)
         return JSONObject()
             .put("model", config.model)
-            .put("max_tokens", defaultMaxTokens(config.model))
+            .put("max_tokens", resolvedOutputTokens)
             .put("stream", true)
             .put("messages", anthropicMessages)
             .also { request ->

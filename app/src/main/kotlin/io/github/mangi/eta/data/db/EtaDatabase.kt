@@ -12,7 +12,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import java.io.File
 
 /** 结构版本的唯一来源：@Database 与自检页共用，文案里不再写字面量。 */
-internal const val ETA_DB_SCHEMA_VERSION = 40
+internal const val ETA_DB_SCHEMA_VERSION = 41
 
 /**
  * 隔离动作本身失败时的可观测出口。
@@ -122,6 +122,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
                         MIGRATION_37_38,
                         MIGRATION_38_39,
                         MIGRATION_39_40,
+                        MIGRATION_40_41,
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { createTextChunkCleanup(db) }
@@ -868,6 +869,17 @@ internal abstract class EtaDatabase : RoomDatabase() {
          */
         internal val MIGRATION_39_40 = Migration(39, 40) { database ->
             database.addColumnIfMissing("conversations", "goal_criteria_json", "TEXT NOT NULL DEFAULT ''")
+        }
+
+        /**
+         * 40 → 41：模型最大输出长度两列。
+         *
+         * `output_tokens` 保存目录元数据（此前只在内存里，落库后开机不再丢）；
+         * `output_tokens_override` 保存用户覆写，留空回落目录值。
+         */
+        internal val MIGRATION_40_41 = Migration(40, 41) { database ->
+            database.addColumnIfMissing("provider_models", "output_tokens", "INTEGER")
+            database.addColumnIfMissing("provider_models", "output_tokens_override", "INTEGER")
         }
 
         /** 只在列不存在时 ALTER，供 [MIGRATION_32_33] 合并两条来源路径。 */

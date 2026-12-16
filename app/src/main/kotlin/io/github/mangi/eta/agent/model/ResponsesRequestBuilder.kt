@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model
 
+import io.github.mangi.eta.data.model.ProviderAuthModes
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -38,6 +39,15 @@ internal object ResponsesRequestBuilder {
         request.remove("reasoning")
         ProviderReasoning.applyResponsesRequest(request, config)
         CodexResponsesRequest.configure(request, config)
+        // Codex 账号不接受 max_output_tokens（CodexResponsesRequest 的禁用字段之一），仅在其它来源下发。
+        if (config.authMode != ProviderAuthModes.OPENAI_CHATGPT && !request.has("max_output_tokens")) {
+            ModelOutputLimit.resolve(
+                requestedMaxTokens = config.knownMaxOutputTokens,
+                contextWindow = config.knownContextWindow,
+                estimatedInputChars = instructions.length + input.toString().length + responseTools.toString().length,
+                minFloor = ModelOutputLimit.OPENAI_RESPONSES_MIN_OUTPUT_TOKENS,
+            )?.let { request.put("max_output_tokens", it) }
+        }
         return request
     }
 

@@ -127,6 +127,7 @@ internal object AgentRuntimeWire {
     private const val KEY_MODEL = "model"
     private const val KEY_MODEL_DISPLAY_NAME = "model_display_name"
     private const val KEY_CONTEXT_WINDOW = "context_window"
+    private const val KEY_MAX_OUTPUT_TOKENS = "max_output_tokens"
     private const val KEY_AUTO_COMPACTION_ENABLED = "auto_compaction_enabled"
     /** 自动压缩阈值（窗口占用百分比，0 = 关闭）；缺这个键的旧入口按本地 Prefs 兜底。 */
     private const val KEY_AUTO_COMPACTION_TRIGGER_PERCENT = "auto_compaction_trigger_percent"
@@ -371,6 +372,7 @@ internal object AgentRuntimeWire {
         putString("operation", request.operation)
         request.rewriteTargetMessageId?.let { putString("rewrite_target_message_id", it) }
         request.config.contextWindow?.let { putInt(KEY_CONTEXT_WINDOW, it) }
+        request.config.knownMaxOutputTokens?.let { putInt(KEY_MAX_OUTPUT_TOKENS, it) }
         putBoolean(KEY_AUTO_COMPACTION_ENABLED, request.config.autoCompactionEnabled)
         putInt(KEY_AUTO_COMPACTION_TRIGGER_PERCENT, request.config.autoCompactionTriggerPercent)
         AgentWireText.put(this, KEY_SYSTEM_PROMPT, request.config.systemPrompt, payloadDirectory)
@@ -520,6 +522,7 @@ internal object AgentRuntimeWire {
                 model = bundle.getString(KEY_MODEL).orEmpty(),
                 modelDisplayName = bundle.getString(KEY_MODEL_DISPLAY_NAME).orEmpty(),
                 contextWindow = bundle.optionalInt(KEY_CONTEXT_WINDOW),
+                maxOutputTokens = bundle.optionalInt(KEY_MAX_OUTPUT_TOKENS),
                 autoCompactionEnabled = bundle.getBoolean(
                     KEY_AUTO_COMPACTION_ENABLED,
                     Prefs.Keys.BOOLEAN_DEFAULTS.getValue(Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED),

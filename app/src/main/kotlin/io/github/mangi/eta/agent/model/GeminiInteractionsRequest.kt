@@ -77,6 +77,13 @@ internal object GeminiInteractionsRequest {
             generation.put("thinking_level", effort.wireValue)
         }
         generation.put("thinking_summaries", "auto")
+        if (!generation.has("max_output_tokens") && !generation.has("maxOutputTokens")) {
+            ModelOutputLimit.resolve(
+                requestedMaxTokens = config.knownMaxOutputTokens,
+                contextWindow = config.knownContextWindow,
+                estimatedInputChars = system.length + messages.toString().length + converted.toString().length,
+            )?.let { maxOut -> generation.put("max_output_tokens", maxOut) }
+        }
         body.put("generation_config", generation)
         return body
     }

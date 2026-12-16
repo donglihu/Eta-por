@@ -15,6 +15,8 @@ data class Model(
     val contextWindowOverride: Int? = null,
     /** 单次回复的输出上限（token），来自远端目录的 max_output_tokens 类字段；无数据为 null。 */
     val outputTokens: Int? = null,
+    /** 用户覆写的最大输出长度（token）；null 表示沿用目录值。 */
+    val outputTokensOverride: Int? = null,
     val inputModalities: List<String> = listOf(TEXT_MODALITY),
     val outputModalities: List<String> = listOf(TEXT_MODALITY),
     val attachment: Boolean? = null,
@@ -32,6 +34,9 @@ data class Model(
 ) {
     val effectiveContextWindow: Int?
         get() = contextWindowOverride
+
+    val effectiveOutputTokens: Int?
+        get() = outputTokensOverride ?: outputTokens
 
     val effectiveReasoning: Boolean?
         get() = reasoningOverride ?: reasoning
