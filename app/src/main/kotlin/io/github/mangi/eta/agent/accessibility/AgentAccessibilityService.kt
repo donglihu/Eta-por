@@ -477,6 +477,8 @@ class AgentAccessibilityService : AccessibilityService() {
         windowId: Int,
         targetIdentity: ScrollTargetIdentity,
         timeoutMillis: Long,
+        allowDescendantMatch: Boolean = false,
+        axis: ScrollAxis? = null,
     ): ScrollSignal? {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         scrollEventLock.lock()
@@ -486,7 +488,11 @@ class AgentAccessibilityService : AccessibilityService() {
                     candidate.sequence > afterSequence &&
                         candidate.windowId == windowId &&
                         candidate.packageName == packageName &&
-                        candidate.matchesTarget(targetIdentity)
+                        candidate.matchesTarget(
+                            target = targetIdentity,
+                            allowDescendantMatch = allowDescendantMatch,
+                            axis = axis,
+                        )
                 }
                 if (
                     signal != null
@@ -507,7 +513,11 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun clickNode(snapshot: NodeSnapshot, index: Int): NodeActionResult =
+    fun clickNode(
+        snapshot: NodeSnapshot,
+        index: Int,
+        onDispatch: ((Rect) -> Unit)? = null,
+    ): NodeActionResult =
         withValidatedIndexedNode(snapshot, index) { indexed ->
             val node = indexed.node
             val actionable = indexed.clickTarget?.resolveFor(node)
@@ -517,6 +527,9 @@ class AgentAccessibilityService : AccessibilityService() {
                     "节点的可点击目标已经变化，请重新观察屏幕",
                 )
             } else if (actionable != null) {
+                val targetBounds = clippedNodeBounds(node, snapshot.displayId).takeUnless(Rect::isEmpty)
+                    ?: clippedNodeBounds(actionable, snapshot.displayId)
+                if (!targetBounds.isEmpty) onDispatch?.invoke(targetBounds)
                 when (performNodeAction(actionable, AccessibilityNodeInfo.ACTION_CLICK)) {
                     ActionDispatch.ACCEPTED -> NodeActionResult.success(method = "ACTION_CLICK")
                     ActionDispatch.REJECTED ->
@@ -527,7 +540,10 @@ class AgentAccessibilityService : AccessibilityService() {
                 val bounds = clippedNodeBounds(node, snapshot.displayId)
                 if (bounds.isEmpty) {
                     NodeActionResult.failure("INVALID_NODE_BOUNDS", "目标节点没有可点击区域")
-                } else gestureTap(bounds.centerX().toFloat(), bounds.centerY().toFloat(), displayId = snapshot.displayId)
+                } else {
+                    onDispatch?.invoke(bounds)
+                    gestureTap(bounds.centerX().toFloat(), bounds.centerY().toFloat(), displayId = snapshot.displayId)
+                }
             }
         }
 
@@ -535,6 +551,7 @@ class AgentAccessibilityService : AccessibilityService() {
         snapshot: NodeSnapshot,
         index: Int,
         durationMs: Long,
+        onDispatch: ((bounds: Rect, visualHoldMs: Int) -> Unit)? = null,
     ): NodeActionResult = withValidatedIndexedNode(snapshot, index) { indexed ->
         val node = indexed.node
         val actionable = indexed.longClickTarget?.resolveFor(node)
@@ -544,6 +561,9 @@ class AgentAccessibilityService : AccessibilityService() {
                 "节点的可长按目标已经变化，请重新观察屏幕",
             )
         } else if (actionable != null) {
+            val targetBounds = clippedNodeBounds(node, snapshot.displayId).takeUnless(Rect::isEmpty)
+                ?: clippedNodeBounds(actionable, snapshot.displayId)
+            if (!targetBounds.isEmpty) onDispatch?.invoke(targetBounds, NODE_LONG_PRESS_VISUAL_MS)
             when (performNodeAction(actionable, AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
                 ActionDispatch.ACCEPTED -> NodeActionResult.success(method = "ACTION_LONG_CLICK")
                 ActionDispatch.REJECTED ->
@@ -555,10 +575,12 @@ class AgentAccessibilityService : AccessibilityService() {
             if (bounds.isEmpty) {
                 NodeActionResult.failure("INVALID_NODE_BOUNDS", "目标节点没有可长按区域")
             } else {
+                val clampedMs = durationMs.coerceIn(300L, 3_000L)
+                onDispatch?.invoke(bounds, clampedMs.toInt())
                 gestureTap(
                     bounds.centerX().toFloat(),
                     bounds.centerY().toFloat(),
-                    durationMs = durationMs.coerceIn(300L, 3_000L),
+                    durationMs = clampedMs,
                     displayId = snapshot.displayId,
                 ).let { result ->
                     if (result.ok) result.copy(method = "GESTURE_LONG_PRESS") else result
@@ -567,13 +589,23 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
+    internal data class ScrollVisualHint(
+        val startX: Int,
+        val startY: Int,
+        val endX: Int,
+        val endY: Int,
+        val durationMs: Int,
+        val isNodeAction: Boolean,
+    )
+
     internal fun scrollNode(
         snapshot: NodeSnapshot,
         index: Int,
         direction: ScrollDirection,
         amount: ScrollAmount = ScrollAmount.PAGE,
+        onScrollDispatch: ((ScrollVisualHint) -> Unit)? = null,
     ): ScrollActionResult {
-        val validation = runOnMainSync { validateNode(snapshot, index) }
+        val validation = runOnMainSync { validateNode(snapshot, index, forScrollContainer = true) }
             ?: return ScrollActionResult.failure(
                 direction = direction,
                 code = "SERVICE_TIMEOUT",
@@ -604,22 +636,44 @@ class AgentAccessibilityService : AccessibilityService() {
             message = "指定节点及其父节点不可滚动",
             targetIndex = index,
         )
-        return executeScroll(scrollable, direction, targetIndex = index, amount = amount, displayId = snapshot.displayId)
+        return executeScroll(
+            scrollable,
+            direction,
+            targetIndex = index,
+            amount = amount,
+            displayId = snapshot.displayId,
+            onScrollDispatch = onScrollDispatch,
+        )
     }
 
     internal fun scrollCurrent(
         direction: ScrollDirection,
         amount: ScrollAmount = ScrollAmount.PAGE,
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        onScrollDispatch: ((ScrollVisualHint) -> Unit)? = null,
     ): ScrollActionResult {
         val target = runOnMainSync {
-            rootForDisplay(displayId)?.let { root -> findBestScrollableNode(root, direction) }
+            rootForDisplay(displayId)?.let { root ->
+                AccessibilityScrollHeuristics.findBestScrollableNode(
+                    root = root,
+                    direction = direction,
+                    ensureActive = {},
+                    clippedBounds = { node -> clippedNodeBounds(node, displayId) },
+                )
+            }
         } ?: return ScrollActionResult.failure(
             direction = direction,
             code = "NO_ACTIVE_WINDOW",
             message = "当前活动窗口不可访问",
         )
-        return executeScroll(target, direction, targetIndex = null, amount = amount)
+        return executeScroll(
+            target,
+            direction,
+            targetIndex = null,
+            amount = amount,
+            displayId = displayId,
+            onScrollDispatch = onScrollDispatch,
+        )
     }
 
     private fun executeScroll(
@@ -628,6 +682,7 @@ class AgentAccessibilityService : AccessibilityService() {
         targetIndex: Int?,
         amount: ScrollAmount,
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        onScrollDispatch: ((ScrollVisualHint) -> Unit)? = null,
     ): ScrollActionResult = scrollActionLock.withLock {
         val startedAt = SystemClock.elapsedRealtime()
         val refreshed = runOnMainSync { target.refresh() } == true
@@ -639,7 +694,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 targetIndex = targetIndex,
             )
         }
-        if (target.exposesOnlyOppositeAxis(direction)) {
+        if (with(AccessibilityScrollHeuristics) { target.exposesOnlyOppositeAxis(direction) }) {
             return ScrollActionResult.failure(
                 direction = direction,
                 code = "AXIS_MISMATCH",
@@ -650,11 +705,15 @@ class AgentAccessibilityService : AccessibilityService() {
         }
         val packageName = target.packageName?.toString().orEmpty()
         val windowId = target.windowId
-        val beforeAnchors = scrollContentAnchors(target)
+        val beforeAnchors = AccessibilityScrollHeuristics.scrollContentAnchors(target, ensureActive = {})
         val targetIdentity = ScrollTargetIdentity.from(target)
         val beforeSequence = currentScrollEventSequence()
         // 节点滚动动作固定翻约一屏；小幅滚动只能用手势控制位移。
-        val method = if (amount == ScrollAmount.PAGE) chooseScrollMethod(target, direction) else null
+        val method = if (amount == ScrollAmount.PAGE) {
+            AccessibilityScrollHeuristics.chooseScrollMethod(target, direction)
+        } else {
+            null
+        }
         var methodName = method?.name.orEmpty()
         return withScrollEventObservation(packageName, windowId) {
             val nodeDispatch = method?.let { selected ->
@@ -671,10 +730,30 @@ class AgentAccessibilityService : AccessibilityService() {
                 )
             }
             var accepted = nodeDispatch == ActionDispatch.ACCEPTED
+            if (accepted && onScrollDispatch != null) {
+                val bounds = clippedNodeBounds(target, displayId)
+                direction.gestureWithin(bounds, ScrollAmount.PAGE)?.let { visualGesture ->
+                    // 节点动作翻页采用容器居中略收拢的轨迹，既直观又不贴到屏幕上下边缘。
+                    val startX = (visualGesture.start.x * 0.85f + visualGesture.end.x * 0.15f).toInt()
+                    val startY = (visualGesture.start.y * 0.85f + visualGesture.end.y * 0.15f).toInt()
+                    val endX = (visualGesture.start.x * 0.15f + visualGesture.end.x * 0.85f).toInt()
+                    val endY = (visualGesture.start.y * 0.15f + visualGesture.end.y * 0.85f).toInt()
+                    onScrollDispatch(
+                        ScrollVisualHint(
+                            startX = startX,
+                            startY = startY,
+                            endX = endX,
+                            endY = endY,
+                            durationMs = NODE_SCROLL_VISUAL_MS,
+                            isNodeAction = true,
+                        ),
+                    )
+                }
+            }
 
             if (!accepted) {
                 val boundaryBeforeGesture = runOnMainSync {
-                    target.refresh() && isAtScrollBoundary(target, direction)
+                    target.refresh() && AccessibilityScrollHeuristics.isAtScrollBoundary(target, direction)
                 } == true
                 if (boundaryBeforeGesture) {
                     return ScrollActionResult.boundary(
@@ -693,6 +772,16 @@ class AgentAccessibilityService : AccessibilityService() {
                         targetIndex = targetIndex,
                     )
                 methodName = "GESTURE_SWIPE"
+                onScrollDispatch?.invoke(
+                    ScrollVisualHint(
+                        startX = gesture.start.x,
+                        startY = gesture.start.y,
+                        endX = gesture.end.x,
+                        endY = gesture.end.y,
+                        durationMs = SCROLL_GESTURE_DURATION_MS.toInt(),
+                        isNodeAction = false,
+                    ),
+                )
                 val gestureResult = gestureSwipe(
                     gesture.start.x.toFloat(),
                     gesture.start.y.toFloat(),
@@ -715,7 +804,7 @@ class AgentAccessibilityService : AccessibilityService() {
             }
             if (!accepted) {
                 val boundary = runOnMainSync {
-                    target.refresh() && isAtScrollBoundary(target, direction)
+                    target.refresh() && AccessibilityScrollHeuristics.isAtScrollBoundary(target, direction)
                 } == true
                 if (boundary) {
                     return ScrollActionResult.boundary(
@@ -741,12 +830,14 @@ class AgentAccessibilityService : AccessibilityService() {
                 windowId = windowId,
                 targetIdentity = targetIdentity,
                 timeoutMillis = SCROLL_VERIFY_TIMEOUT_MS,
+                allowDescendantMatch = methodName == "GESTURE_SWIPE",
+                axis = direction.axis,
             )
             val afterAnchors = runOnMainSync {
-                if (target.refresh()) scrollContentAnchors(target) else emptyList()
+                if (target.refresh()) AccessibilityScrollHeuristics.scrollContentAnchors(target, ensureActive = {}) else emptyList()
             }.orEmpty()
             val eventDelta = signal?.axisDelta(direction.axis)?.takeIf { delta -> delta != 0 }
-            val anchorDelta = inferScrollAnchorDelta(beforeAnchors, afterAnchors, direction)
+            val anchorDelta = AccessibilityScrollHeuristics.inferScrollAnchorDelta(beforeAnchors, afterAnchors, direction)
             val delta = eventDelta ?: anchorDelta
             val movementSource = when {
                 eventDelta != null -> ScrollMovementSource.EVENT
@@ -754,7 +845,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 else -> null
             }
             val boundary = runOnMainSync {
-                target.refresh() && isAtScrollBoundary(target, direction, signal)
+                target.refresh() && AccessibilityScrollHeuristics.isAtScrollBoundary(target, direction, signal)
             } == true
             val evidence = ScrollEvidenceContract.classify(
                 direction = direction,
@@ -1411,178 +1502,6 @@ class AgentAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findBestScrollableNode(
-        root: AccessibilityNodeInfo,
-        direction: ScrollDirection,
-    ): AccessibilityNodeInfo {
-        val candidates = mutableListOf<ScrollCandidate>()
-        val activePath = hashSetOf<AccessibilityNodeInfo>()
-        var visitedNodes = 0
-
-        fun visit(node: AccessibilityNodeInfo, depth: Int) {
-            if (
-                depth > MAX_UI_TREE_DEPTH ||
-                visitedNodes >= MAX_SCROLL_SEARCH_NODES ||
-                !activePath.add(node)
-            ) return
-            visitedNodes++
-            try {
-                if (!node.isVisibleToUser) return
-                if (node.isEnabled && node.hasScrollCapability()) {
-                    val bounds = clippedNodeBounds(node)
-                    val supportRank = node.directionSupportRank(direction)
-                    if (
-                        !node.exposesOnlyOppositeAxis(direction) &&
-                        !bounds.isEmpty &&
-                        direction.gestureWithin(bounds) != null
-                    ) {
-                        candidates += ScrollCandidate(
-                            node = node,
-                            supportRank = supportRank,
-                            depth = depth,
-                            area = bounds.width().toLong() * bounds.height().toLong(),
-                        )
-                    }
-                }
-                for (childIndex in 0 until node.childCount) {
-                    val child = runCatching { node.getChild(childIndex) }.getOrNull() ?: continue
-                    visit(child, depth + 1)
-                }
-            } finally {
-                activePath.remove(node)
-            }
-        }
-
-        visit(root, 0)
-        return candidates.maxWithOrNull(
-            compareBy<ScrollCandidate> { it.area }
-                .thenBy { it.supportRank }
-                .thenBy { -it.depth },
-        )?.node ?: root
-    }
-
-    private fun AccessibilityNodeInfo.directionSupportRank(direction: ScrollDirection): Int {
-        val actions = supportedActionIds()
-        val hasVertical = VERTICAL_DIRECTION_ACTION_IDS.any(actions::contains)
-        val hasHorizontal = HORIZONTAL_DIRECTION_ACTION_IDS.any(actions::contains)
-        return when {
-            direction.exactScrollActionId() in actions -> 4
-            direction.pageActionId() in actions -> 3
-            ScrollAxisContract.mayTreatLegacyActionsAsVertical(
-                requestedAxis = direction.axis,
-                hasVerticalActions = hasVertical,
-                hasHorizontalActions = hasHorizontal,
-            ) && (
-                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD in actions ||
-                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD in actions
-                ) -> 2
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id in actions -> 1
-            else -> 0
-        }
-    }
-
-    private fun AccessibilityNodeInfo.exposesOnlyOppositeAxis(
-        direction: ScrollDirection,
-    ): Boolean {
-        val actions = supportedActionIds()
-        val hasVertical = VERTICAL_DIRECTION_ACTION_IDS.any(actions::contains)
-        val hasHorizontal = HORIZONTAL_DIRECTION_ACTION_IDS.any(actions::contains)
-        return ScrollAxisContract.exposesOnlyOppositeAxis(
-            requestedAxis = direction.axis,
-            hasVerticalActions = hasVertical,
-            hasHorizontalActions = hasHorizontal,
-        )
-    }
-
-    private fun AccessibilityNodeInfo.hasScrollCapability(): Boolean {
-        if (isScrollable) return true
-        val actions = supportedActionIds()
-        return SCROLL_ACTION_IDS.any(actions::contains)
-    }
-
-    private fun AccessibilityNodeInfo.supportedActionIds(): Set<Int> =
-        actionList.mapTo(hashSetOf()) { action -> action.id }
-
-    private fun chooseScrollMethod(
-        node: AccessibilityNodeInfo,
-        direction: ScrollDirection,
-    ): ScrollMethod? {
-        if (node.exposesOnlyOppositeAxis(direction)) return null
-        val actionIds = node.supportedActionIds()
-        val hasVertical = VERTICAL_DIRECTION_ACTION_IDS.any(actionIds::contains)
-        val hasHorizontal = HORIZONTAL_DIRECTION_ACTION_IDS.any(actionIds::contains)
-        val exactAction = direction.exactScrollActionId()
-        if (exactAction in actionIds) {
-            return ScrollMethod(exactAction, "ACTION_SCROLL_${direction.name}")
-        }
-        val pageAction = direction.pageActionId()
-        if (pageAction in actionIds) {
-            return ScrollMethod(pageAction, "ACTION_PAGE_${direction.name}")
-        }
-        if (
-            ScrollAxisContract.mayTreatLegacyActionsAsVertical(
-                requestedAxis = direction.axis,
-                hasVerticalActions = hasVertical,
-                hasHorizontalActions = hasHorizontal,
-            )
-        ) {
-            val fallback = if (direction == ScrollDirection.DOWN) {
-                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-            } else {
-                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            }
-            if (fallback in actionIds) {
-                return ScrollMethod(
-                    actionId = fallback,
-                    name = if (direction == ScrollDirection.DOWN) {
-                        "ACTION_SCROLL_FORWARD"
-                    } else {
-                        "ACTION_SCROLL_BACKWARD"
-                    },
-                )
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val inDirection = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id
-            if (inDirection in actionIds) {
-                val args = Bundle().apply {
-                    putInt(
-                        AccessibilityNodeInfo.ACTION_ARGUMENT_DIRECTION_INT,
-                        direction.focusDirection(),
-                    )
-                }
-                return ScrollMethod(inDirection, "ACTION_SCROLL_IN_DIRECTION", args)
-            }
-        }
-        return null
-    }
-
-    private fun isAtScrollBoundary(
-        node: AccessibilityNodeInfo,
-        direction: ScrollDirection,
-        signal: ScrollSignal? = null,
-    ): Boolean {
-        if (signal != null && signal.axisDelta(direction.axis) != null) {
-            when (direction) {
-                ScrollDirection.UP -> if (
-                    signal.maxScrollY > 0 && signal.scrollY <= 0
-                ) return true
-                ScrollDirection.DOWN -> if (
-                    signal.maxScrollY > 0 && signal.scrollY >= signal.maxScrollY
-                ) return true
-                ScrollDirection.LEFT -> if (
-                    signal.maxScrollX > 0 && signal.scrollX <= 0
-                ) return true
-                ScrollDirection.RIGHT -> if (
-                    signal.maxScrollX > 0 && signal.scrollX >= signal.maxScrollX
-                ) return true
-            }
-        }
-        if (chooseScrollMethod(node, direction) != null) return false
-        return chooseScrollMethod(node, direction.opposite()) != null
-    }
-
     private fun clippedNodeBounds(node: AccessibilityNodeInfo, displayId: Int = android.view.Display.DEFAULT_DISPLAY): Rect {
         val bounds = node.bounds()
         val size = displaySize(displayId)
@@ -1590,106 +1509,6 @@ class AgentAccessibilityService : AccessibilityService() {
             if (!bounds.intersect(0, 0, size.first, size.second)) bounds.setEmpty()
         }
         return bounds
-    }
-
-    private fun scrollContentAnchors(root: AccessibilityNodeInfo): List<ScrollAnchor> {
-        val anchors = ArrayList<ScrollAnchor>(SCROLL_ANCHOR_NODE_LIMIT)
-        val activePath = hashSetOf<AccessibilityNodeInfo>()
-        val rootBounds = root.bounds()
-
-        fun visit(node: AccessibilityNodeInfo, depth: Int) {
-            if (
-                depth > MAX_UI_TREE_DEPTH ||
-                anchors.size >= SCROLL_ANCHOR_NODE_LIMIT ||
-                !activePath.add(node)
-            ) return
-            try {
-                if (!node.isVisibleToUser) return
-                val bounds = node.bounds()
-                val key = buildString {
-                    append(node.uniqueId.orEmpty())
-                    append('|')
-                    append(node.className?.toString().orEmpty())
-                    append('|')
-                    append(node.viewIdResourceName.orEmpty())
-                    append('|')
-                    append(node.text?.toString().orEmpty().take(80))
-                    append('|')
-                    append(node.contentDescription?.toString().orEmpty().take(80))
-                }
-                if (
-                    node.uniqueId?.isNotBlank() == true ||
-                    node.viewIdResourceName?.isNotBlank() == true ||
-                    node.text?.isNotBlank() == true ||
-                    node.contentDescription?.isNotBlank() == true
-                ) {
-                    anchors += ScrollAnchor(
-                        key = key,
-                        centerX = bounds.centerX() - rootBounds.left,
-                        centerY = bounds.centerY() - rootBounds.top,
-                    )
-                }
-                for (childIndex in 0 until node.childCount) {
-                    val child = runCatching { node.getChild(childIndex) }.getOrNull() ?: continue
-                    visit(child, depth + 1)
-                }
-            } finally {
-                activePath.remove(node)
-            }
-        }
-
-        visit(root, 0)
-        return anchors
-    }
-
-    private fun inferScrollAnchorDelta(
-        before: List<ScrollAnchor>,
-        after: List<ScrollAnchor>,
-        direction: ScrollDirection,
-    ): Int? {
-        fun unique(anchors: List<ScrollAnchor>): Map<String, ScrollAnchor> = anchors
-            .groupBy(ScrollAnchor::key)
-            .mapNotNull { (key, matches) -> matches.singleOrNull()?.let { anchor -> key to anchor } }
-            .toMap()
-        val beforeUnique = unique(before)
-        val afterUnique = unique(after)
-        val contentDeltas = beforeUnique.mapNotNull { (key, oldAnchor) ->
-            val newAnchor = afterUnique[key] ?: return@mapNotNull null
-            if (direction.axis == ScrollAxis.VERTICAL) {
-                newAnchor.centerY - oldAnchor.centerY
-            } else {
-                newAnchor.centerX - oldAnchor.centerX
-            }
-        }
-        return RootScrollMotionContract.inferScrollDelta(contentDeltas)
-    }
-
-    private fun ScrollDirection.exactScrollActionId(): Int = when (this) {
-        ScrollDirection.UP -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
-        ScrollDirection.DOWN -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
-        ScrollDirection.LEFT -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
-        ScrollDirection.RIGHT -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id
-    }
-
-    private fun ScrollDirection.pageActionId(): Int = when (this) {
-        ScrollDirection.UP -> AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_UP.id
-        ScrollDirection.DOWN -> AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_DOWN.id
-        ScrollDirection.LEFT -> AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_LEFT.id
-        ScrollDirection.RIGHT -> AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_RIGHT.id
-    }
-
-    private fun ScrollDirection.focusDirection(): Int = when (this) {
-        ScrollDirection.UP -> View.FOCUS_UP
-        ScrollDirection.DOWN -> View.FOCUS_DOWN
-        ScrollDirection.LEFT -> View.FOCUS_LEFT
-        ScrollDirection.RIGHT -> View.FOCUS_RIGHT
-    }
-
-    private fun ScrollDirection.opposite(): ScrollDirection = when (this) {
-        ScrollDirection.UP -> ScrollDirection.DOWN
-        ScrollDirection.DOWN -> ScrollDirection.UP
-        ScrollDirection.LEFT -> ScrollDirection.RIGHT
-        ScrollDirection.RIGHT -> ScrollDirection.LEFT
     }
 
     private fun withValidatedNode(
@@ -1713,7 +1532,11 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun validateNode(snapshot: NodeSnapshot, index: Int): NodeValidation {
+    private fun validateNode(
+        snapshot: NodeSnapshot,
+        index: Int,
+        forScrollContainer: Boolean = false,
+    ): NodeValidation {
         if (snapshot.serviceToken != serviceToken) {
             return NodeValidation.Invalid(
                 NodeActionResult.failure("SERVICE_RECONNECTED", "无障碍服务已重连，请重新观察屏幕"),
@@ -1733,7 +1556,11 @@ class AgentAccessibilityService : AccessibilityService() {
                 NodeActionResult.failure("STALE_WINDOW", "活动窗口已经变化，请重新观察屏幕"),
             )
         }
+        // 视频播放/直播/弹幕等动态页面会持续推进 contentGeneration；滚动容器只需确保节点本身
+        // 仍可 refresh、身份未变且 scrollTarget 存活即可，避免截断快照下误报 STALE_CONTENT。
+        val allowDynamicScrollContainer = forScrollContainer && indexed.scrollTarget != null
         if (
+            !allowDynamicScrollContainer &&
             windowContentGeneration(snapshot.windowId) != snapshot.contentGeneration &&
             !snapshot.hasUnambiguousIdentity(indexed)
         ) {
@@ -1829,7 +1656,7 @@ class AgentAccessibilityService : AccessibilityService() {
             } else {
                 longClickableAncestor
             }
-            val hasScrollCapability = enabled && node.hasScrollCapability()
+            val hasScrollCapability = enabled && with(AccessibilityScrollHeuristics) { node.hasScrollCapability() }
             val scrollTarget = if (hasScrollCapability) {
                 NodeActionTarget.capture(node)
             } else {
@@ -2416,76 +2243,6 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private data class ScrollCandidate(
-        val node: AccessibilityNodeInfo,
-        val supportRank: Int,
-        val depth: Int,
-        val area: Long,
-    )
-
-    private data class ScrollAnchor(
-        val key: String,
-        val centerX: Int,
-        val centerY: Int,
-    )
-
-    private data class ScrollMethod(
-        val actionId: Int,
-        val name: String,
-        val args: Bundle? = null,
-    )
-
-    private data class ScrollSignal(
-        val sequence: Long,
-        val packageName: String,
-        val windowId: Int,
-        val deltaX: Int,
-        val deltaY: Int,
-        val scrollX: Int,
-        val scrollY: Int,
-        val maxScrollX: Int,
-        val maxScrollY: Int,
-        val fromIndex: Int,
-        val toIndex: Int,
-        val sourceUniqueId: String,
-        val sourceViewId: String,
-        val sourceClassName: String,
-        val sourceBounds: Rect,
-    ) {
-        fun axisDelta(axis: ScrollAxis): Int? = ScrollEvidenceContract.normalizeAccessibilityDelta(
-            when (axis) {
-            ScrollAxis.HORIZONTAL -> deltaX
-            ScrollAxis.VERTICAL -> deltaY
-            },
-        )
-
-        fun matchesTarget(target: ScrollTargetIdentity): Boolean {
-            if (target.uniqueId.isNotBlank() && sourceUniqueId.isNotBlank()) {
-                return target.uniqueId == sourceUniqueId
-            }
-            if (target.viewId.isNotBlank() && sourceViewId.isNotBlank()) {
-                return target.viewId == sourceViewId && target.className == sourceClassName
-            }
-            return target.className == sourceClassName && target.bounds == sourceBounds
-        }
-    }
-
-    private data class ScrollTargetIdentity(
-        val uniqueId: String,
-        val viewId: String,
-        val className: String,
-        val bounds: Rect,
-    ) {
-        companion object {
-            fun from(node: AccessibilityNodeInfo): ScrollTargetIdentity = ScrollTargetIdentity(
-                uniqueId = node.uniqueId.orEmpty(),
-                viewId = node.viewIdResourceName.orEmpty(),
-                className = node.className?.toString().orEmpty(),
-                bounds = Rect().also(node::getBoundsInScreen),
-            )
-        }
-    }
-
     companion object {
         private const val CLIP_LABEL = "eta_agent"
         private const val WINDOW_POLL_FALLBACK_MS = 80L
@@ -2497,6 +2254,8 @@ class AgentAccessibilityService : AccessibilityService() {
         private const val MAX_SCROLL_SEARCH_NODES = 512
         private const val SCROLL_ANCHOR_NODE_LIMIT = 48
         private const val SCROLL_GESTURE_DURATION_MS = 300L
+        private const val NODE_LONG_PRESS_VISUAL_MS = 240
+        private const val NODE_SCROLL_VISUAL_MS = 340
         private const val SCROLL_VERIFY_TIMEOUT_MS = 520L
         private const val GESTURE_CALLBACK_GRACE_MS = 1_500L
         private const val MAIN_SYNC_TIMEOUT_SECONDS = 3L

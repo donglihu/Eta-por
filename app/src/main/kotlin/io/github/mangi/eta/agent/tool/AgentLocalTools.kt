@@ -445,7 +445,7 @@ internal class AgentLocalTools(
                 "long_press" -> afterAction(longPress(args))
                 "long_press_element" -> afterAction(longPressElement(args))
                 "swipe" -> afterAction(swipe(args))
-                "scroll" -> afterAction(deviceController.scroll(args.optString("direction"), args.optString("amount"), currentActiveDisplayId()))
+                "scroll" -> afterAction(scroll(args))
                 "scroll_element" -> afterAction(scrollElement(args))
                 "type_text" -> afterAction(typeText(args))
                 // 旧会话或旧入口仍可能请求这些工具名；保留执行路径，但不再出现在模型目录里。
@@ -873,17 +873,19 @@ internal class AgentLocalTools(
         if (node == null) {
             return errorResult("INVALID_NODE_INDEX", "观察快照中不存在节点 index=$index")
         }
-        val result = clearOverlay(displayId, ScreenPoint(node.centerX, node.centerY)) {
-            deviceController.tapElement(observation, index)
+        return clearOverlay(displayId, ScreenPoint(node.centerX, node.centerY)) {
+            deviceController.tapElement(
+                observation = observation,
+                index = index,
+                onDispatch = { bounds ->
+                    // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
+                    if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                        AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.TAP)
+                    }
+                    showTap(bounds.centerX(), bounds.centerY(), displayId)
+                },
+            )
         }
-        if (result.isOkJson()) {
-            // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
-            if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
-                AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.TAP)
-            }
-            showTap(node.centerX, node.centerY, displayId)
-        }
-        return result
     }
 
     private fun longPressElement(args: JSONObject): String {
@@ -895,17 +897,20 @@ internal class AgentLocalTools(
         if (node == null) {
             return errorResult("INVALID_NODE_INDEX", "观察快照中不存在节点 index=$index")
         }
-        val result = clearOverlay(displayId, ScreenPoint(node.centerX, node.centerY)) {
-            deviceController.longPressElement(observation, index, durationMs)
+        return clearOverlay(displayId, ScreenPoint(node.centerX, node.centerY)) {
+            deviceController.longPressElement(
+                observation = observation,
+                index = index,
+                durationMs = durationMs,
+                onDispatch = { bounds, visualHoldMs ->
+                    // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
+                    if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                        AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.LONG_PRESS)
+                    }
+                    showLongPress(bounds.centerX(), bounds.centerY(), visualHoldMs, displayId)
+                },
+            )
         }
-        if (result.isOkJson()) {
-            // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
-            if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
-                AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.LONG_PRESS)
-            }
-            showLongPress(node.centerX, node.centerY, durationMs, displayId)
-        }
-        return result
     }
 
     private fun longPress(args: JSONObject): String {
@@ -915,7 +920,7 @@ internal class AgentLocalTools(
             y = args.getInt("y"),
             coordinateSpace = args.optString("coordinate_space")
         )
-        val durationMs = args.optInt("duration_ms", 800)
+        val durationMs = args.optInt("duration_ms", 800).coerceIn(300, 3_000)
         return clearOverlay(displayId, point) {
             // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
             if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
@@ -938,7 +943,7 @@ internal class AgentLocalTools(
             y = args.getInt("y2"),
             coordinateSpace = args.optString("coordinate_space")
         )
-        val durationMs = args.optInt("duration_ms", 500)
+        val durationMs = args.optInt("duration_ms", 500).coerceIn(100, 2_000)
         return clearOverlay(displayId, start, end) {
             // 虚拟屏里的动作不震动物理设备（上游行为）：反馈交给虚拟屏自身的光效。
             if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
@@ -956,14 +961,71 @@ internal class AgentLocalTools(
         }
     }
 
-    private fun scrollElement(args: JSONObject): String {
-        val observation = requireElementObservation(args) ?: return observationError(args)
-        return deviceController.scrollElement(
-            observation = observation,
-            index = args.optInt("index", -1),
+    private fun scroll(args: JSONObject): String {
+        val displayId = currentActiveDisplayId()
+        return deviceController.scroll(
             direction = args.optString("direction"),
             amount = args.optString("amount"),
+            displayId = displayId,
+            onScrollDispatch = { hint ->
+                if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                    AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.SWIPE)
+                }
+                showScroll(
+                    x1 = hint.startX,
+                    y1 = hint.startY,
+                    x2 = hint.endX,
+                    y2 = hint.endY,
+                    durationMs = hint.durationMs,
+                    isNodeAction = hint.isNodeAction,
+                    displayId = displayId,
+                )
+            },
         )
+    }
+
+    private fun scrollElement(args: JSONObject): String {
+        val displayId = currentActiveDisplayId()
+        val observation = requireElementObservation(args) ?: return observationError(args)
+        val index = args.optInt("index", -1)
+        val direction = args.optString("direction")
+        val amount = args.optString("amount")
+        val node = observation.nodes.firstOrNull { it.index == index }
+        val execute: () -> String = {
+            deviceController.scrollElement(
+                observation = observation,
+                index = index,
+                direction = direction,
+                amount = amount,
+                onScrollDispatch = { hint ->
+                    if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+                        AgentHapticFeedback.perform(context, AgentHapticFeedback.Type.SWIPE)
+                    }
+                    showScroll(
+                        x1 = hint.startX,
+                        y1 = hint.startY,
+                        x2 = hint.endX,
+                        y2 = hint.endY,
+                        durationMs = hint.durationMs,
+                        isNodeAction = hint.isNodeAction,
+                        displayId = displayId,
+                    )
+                },
+            )
+        }
+        if (node == null) return execute()
+        val dir = direction.trim().lowercase(Locale.ROOT)
+        val sweepStart = if (dir == "left" || dir == "right") {
+            ScreenPoint(node.bounds.left, node.centerY)
+        } else {
+            ScreenPoint(node.centerX, node.bounds.top)
+        }
+        val sweepEnd = if (dir == "left" || dir == "right") {
+            ScreenPoint(node.bounds.right, node.centerY)
+        } else {
+            ScreenPoint(node.centerX, node.bounds.bottom)
+        }
+        return clearOverlay(displayId, sweepStart, sweepEnd, gesture = execute)
     }
 
     /**
@@ -2252,7 +2314,7 @@ internal class AgentLocalTools(
         displayId: Int = Display.DEFAULT_DISPLAY,
     ) {
         if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
-            VirtualDisplayController.emitTapEffect(x, y, longPress = true)
+            VirtualDisplayController.emitTapEffect(x, y, longPress = true, durationMs = durationMs)
         } else {
             GestureIndicator.showLongPress(context, x, y, durationMs)
         }
@@ -2267,9 +2329,25 @@ internal class AgentLocalTools(
         displayId: Int = Display.DEFAULT_DISPLAY,
     ) {
         if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
-            VirtualDisplayController.emitSwipeEffect(x1, y1, x2, y2, durationMs)
+            VirtualDisplayController.emitSwipeEffect(x1, y1, x2, y2, durationMs, isScrollAction = false)
         } else {
             GestureIndicator.showSwipe(context, x1, y1, x2, y2, durationMs)
+        }
+    }
+
+    private fun showScroll(
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Int,
+        isNodeAction: Boolean,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ) {
+        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            VirtualDisplayController.emitSwipeEffect(x1, y1, x2, y2, durationMs, isScrollAction = isNodeAction)
+        } else {
+            GestureIndicator.showScroll(context, x1, y1, x2, y2, durationMs, isNodeAction)
         }
     }
 
