@@ -82,6 +82,8 @@ internal fun McpServersScreen(
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val servers by McpServerRepository.serversFlow().collectAsState(initial = emptyList())
+    // 目录模式提示：已启用工具总数超过直出上限时，对话会自动切「按需检索」。
+    val activeRunTools = servers.filter { it.enabled }.sumOf { it.activeTools.size }
     var showAdd by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -159,6 +161,19 @@ internal fun McpServersScreen(
                         )
                     }
                 }
+            }
+            if (activeRunTools > io.github.mangi.eta.agent.mcp.McpRunSnapshot.DIRECT_TOOL_LIMIT) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(
+                        R.string.mcp_catalog_mode_hint,
+                        activeRunTools,
+                        io.github.mangi.eta.agent.mcp.McpRunSnapshot.DIRECT_TOOL_LIMIT,
+                    ),
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
         }
     }

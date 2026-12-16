@@ -1125,6 +1125,7 @@
   <string name="mcp_empty_title">还没有 MCP 服务器</string>
   <string name="mcp_empty_summary">点击添加服务器</string>
   <string name="mcp_server_row_summary">已启用 %1$d/%2$d 个工具</string>
+  <string name="mcp_catalog_mode_hint">当前共启用 %1$d 个 MCP 工具（超过 %2$d 个直接展开上限），对话时将自动切换为按需检索调用，全部已启用工具均可用。</string>
   <string name="mcp_server_row_summary_truncated">已启用 %1$d/%2$d 个工具（已截断）</string>
   <string name="mcp_server_name">名称</string>
   <string name="mcp_server_url">服务器地址</string>

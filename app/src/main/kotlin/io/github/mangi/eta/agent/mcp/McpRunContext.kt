@@ -29,7 +29,13 @@ internal class McpRunTool(
     val bearerToken: String?,
 )
 
-/** 一次 run 使用冻结的 MCP 工具目录，设置变更从下一次 run 生效。 */
+/**
+ * 一次 run 使用冻结的 MCP 工具目录，设置变更从下一次 run 生效。
+ *
+ * 启用工具数在 [DIRECT_TOOL_LIMIT] 以内时直接展开到模型工具数组；
+ * 超出时自动切入 [McpCatalogTools] 目录模式（只占 2 个工具槽位），
+ * 兼顾 Provider 的工具数组上限与全量可达性。
+ */
 internal class McpRunSnapshot(
     val tools: List<McpRunTool>,
     /** 超出 [MAX_RUN_TOOLS] 被截断的工具数，按 serverId 记录；空 map 表示无截断。 */
@@ -40,6 +46,18 @@ internal class McpRunSnapshot(
     private val byModelName = tools.associateBy(McpRunTool::modelName)
 
     fun resolve(modelName: String): McpRunTool? = byModelName[modelName]
+
+    /** 启用工具数超过直出上限：模型侧改用 [McpCatalogTools] 的检索 + 调用两个元工具。 */
+    val usesCatalogMode: Boolean get() = tools.size > DIRECT_TOOL_LIMIT
+
+    /** 目录模式描述里用的服务器概览：展示名 → 本 run 该服务器的工具数。 */
+    fun serverSummaries(): List<Pair<String, Int>> {
+        val counts = LinkedHashMap<String, Int>()
+        tools.forEach { tool ->
+            counts[tool.server.name] = (counts[tool.server.name] ?: 0) + 1
+        }
+        return counts.entries.map { it.key to it.value }
+    }
 
     fun originalToolNames(): Map<String, String> = tools.associate { it.modelName to it.definition.name }
 
@@ -58,6 +76,12 @@ internal class McpRunSnapshot(
     }
 
     fun appendModelTools(destination: JSONArray, openedGroupIds: Set<String>? = null) {
+        // 目录模式：超限时只下发「检索 + 调用」两个元工具。
+        // 按需加载投影（openedGroupIds != null）本身已经把工具数压小，走原分组路径，两者不叠加。
+        if (usesCatalogMode && openedGroupIds == null) {
+            McpCatalogTools.appendSchemas(this, destination)
+            return
+        }
         tools.forEach { tool ->
             // 按需加载投影：openedGroupIds 为 null 表示全量下发（OFF 档兼容旧调用）；
             // 非 null 时只下发「所属 server 组已打开」的工具，未打开的 server 整组不下发。
@@ -300,19 +324,19 @@ internal class McpRunSnapshot(
             val floorShare = if (serversWithTools.isEmpty()) {
                 0
             } else {
-                (MAX_RUN_TOOLS / serversWithTools.size).coerceAtLeast(1)
+                (DIRECT_TOOL_LIMIT / serversWithTools.size).coerceAtLeast(1)
             }
             val takenByServer = linkedMapOf<String, Int>()
             // 第一轮：每台服务器拿保底份额。
             // 必须有硬上限：服务器数 ≥ 65 时 floorShare 被 coerceAtLeast(1) 拉成 1，
-            // 无上限会让 projected 直接超过 MAX_RUN_TOOLS，且超额部分静默不上报。
+            // 无上限会让 projected 直接超过 MAX_SNAPSHOT_TOOLS，且超额部分静默不上报。
             serversWithTools.forEach { (server, bearerToken) ->
                 var taken = 0
                 var skipped = 0
                 server.activeTools.forEach { tool ->
                     if (taken >= floorShare) return@forEach
                     val modelName = modelToolName(server.id, tool.name)
-                    if (projected.size >= MAX_RUN_TOOLS) {
+                    if (projected.size >= MAX_SNAPSHOT_TOOLS) {
                         skipped += 1
                         omittedToolNames[modelName] = tool.name
                         return@forEach
@@ -338,7 +362,7 @@ internal class McpRunSnapshot(
                 server.activeTools.drop(already).forEach toolLoop@ { tool ->
                     val modelName = modelToolName(server.id, tool.name)
                     // 超限不再静默丢弃：计数并记进 snapshot，让组摘要/回执显式上报截断。
-                    if (projected.size >= MAX_RUN_TOOLS) {
+                    if (projected.size >= MAX_SNAPSHOT_TOOLS) {
                         omitted += 1
                         omittedToolNames[modelName] = tool.name
                         return@toolLoop
@@ -358,6 +382,10 @@ internal class McpRunSnapshot(
             return McpRunSnapshot(projected, omittedToolsByServer, omittedToolNames)
         }
 
+        /** 目录模式返回的 input_schema：非法 JSON 退化成空 object，不让检索因为一条脏 schema 失败。 */
+        internal fun parseSchemaObject(rawSchema: String): JSONObject =
+            runCatching { JSONObject(rawSchema) }.getOrElse { JSONObject().put("type", "object") }
+
         /** 组 id 与截断统计共用的 serverPart：字母数字前 8 位，空则 server。与 modelToolName 同源。 */
         fun serverGroupPart(serverId: String): String =
             serverId.filter(Char::isLetterOrDigit).take(8).ifBlank { "server" }
@@ -376,7 +404,11 @@ internal class McpRunSnapshot(
             return "mcp_${serverPart}_${normalized}_$digest"
         }
 
-        private const val MAX_RUN_TOOLS = 64
+        /** 直出上限：超过即切目录模式（Provider 工具数组硬上限之下留余量）。 */
+        const val DIRECT_TOOL_LIMIT = 64
+
+        /** 快照安全上界：目录模式下仍能全部检索到，4096 足够覆盖现实配置。 */
+        const val MAX_SNAPSHOT_TOOLS = 4_096
 
         /** 并发发现的总预算：超时后本轮降级为「没有新发现」，已有缓存照常可用。 */
         private const val LOAD_TIMEOUT_MS = 15_000L
@@ -403,12 +435,26 @@ internal class McpToolExecutor(
     private var closed = false
 
     override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+        // 目录模式的元工具在快照里没有对应 McpRunTool，必须先分流。
+        if (snapshot.usesCatalogMode) {
+            when (toolCall.name) {
+                McpCatalogTools.SEARCH_TOOL -> return executeCatalogSearch(toolCall.argumentsJson)
+                McpCatalogTools.CALL_TOOL -> return executeCatalogCall(toolCall.argumentsJson)
+            }
+        }
         val tool = snapshot.resolve(toolCall.name) ?: return failure(
             code = "UNKNOWN_MCP_TOOL",
             message = "MCP 工具未在本次运行中启用",
         )
         val arguments = runCatching { JSONObject(toolCall.argumentsJson.ifBlank { "{}" }) }
             .getOrElse { return failure("INVALID_ARGUMENT", "MCP 工具参数不是 JSON object") }
+        return invokeTool(tool, arguments)
+    }
+
+    private fun invokeTool(
+        tool: McpRunTool,
+        arguments: JSONObject,
+    ): AgentModelClient.ToolResult {
         return runCatching {
             val client = synchronized(lifecycleLock) {
                 if (closed) return failure("MCP_EXECUTOR_CLOSED", "MCP 工具执行器已关闭")
@@ -439,17 +485,56 @@ internal class McpToolExecutor(
             val unauthorized = (throwable as? McpHttpStatusException)?.code == 401
             EtaTrace.log(
                 "perf.mcp.call.failed",
-                "server=${tool.server.name} tool=${toolCall.name} reason=${reason.take(200)}",
+                "server=${tool.server.name} tool=${tool.modelName} reason=${reason.take(200)}",
             )
             failure(
                 code = if (unauthorized) "MCP_AUTH_FAILED" else "MCP_CALL_FAILED",
-                message = "MCP 工具调用失败（${tool.server.name} / ${toolCall.name}）：$reason" +
+                message = "MCP 工具调用失败（${tool.server.name} / ${tool.definition.name}）：$reason" +
                     if (unauthorized) "；访问令牌可能已轮换，请在 MCP 设置里更新该服务器令牌或重新配对" else "",
             )
         }
     }
 
-    fun contains(toolName: String): Boolean = snapshot.resolve(toolName) != null
+    fun contains(toolName: String): Boolean =
+        snapshot.resolve(toolName) != null ||
+            (snapshot.usesCatalogMode && McpCatalogTools.isMetaTool(toolName))
+
+    private fun executeCatalogSearch(argumentsJson: String): AgentModelClient.ToolResult {
+        if (synchronized(lifecycleLock) { closed }) {
+            return failure("MCP_EXECUTOR_CLOSED", "MCP 工具执行器已关闭")
+        }
+        val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }
+            .getOrElse { return failure("INVALID_ARGUMENT", "搜索参数不是 JSON object") }
+        return AgentModelClient.ToolResult(content = McpCatalogTools.search(snapshot, args).toString())
+    }
+
+    private fun executeCatalogCall(argumentsJson: String): AgentModelClient.ToolResult {
+        val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }
+            .getOrElse { return failure("INVALID_ARGUMENT", "调用参数不是 JSON object") }
+        val targetName = args.optString("tool").trim()
+        if (targetName.isEmpty()) {
+            return failure(
+                code = "INVALID_ARGUMENT",
+                message = "缺少必填参数 tool，请先通过 ${McpCatalogTools.SEARCH_TOOL} 查询",
+            )
+        }
+        val serverFilter = args.optString("server").trim().takeIf(String::isNotEmpty)
+        val toolArguments = when (val raw = args.opt("arguments")) {
+            null, JSONObject.NULL -> JSONObject()
+            is JSONObject -> raw
+            else -> return failure("INVALID_ARGUMENT", "参数 arguments 必须是 JSON object")
+        }
+        return when (val resolution = McpCatalogTools.resolveTarget(snapshot, targetName, serverFilter)) {
+            is McpCatalogTools.Resolution.Matched -> invokeTool(resolution.tool, toolArguments)
+            is McpCatalogTools.Resolution.Ambiguous -> AgentModelClient.ToolResult(
+                content = McpCatalogTools.ambiguousPayload(resolution.candidates).toString(),
+            )
+            McpCatalogTools.Resolution.NotFound -> failure(
+                code = "UNKNOWN_MCP_TOOL",
+                message = "未找到已启用的 MCP 工具，请先调用 ${McpCatalogTools.SEARCH_TOOL} 确认名称",
+            )
+        }
+    }
 
     override fun close() {
         val closing = synchronized(lifecycleLock) {
@@ -617,4 +702,16 @@ internal class RoutingToolExecutor(
         runCatching { mcp.close() }
         (local as? AutoCloseable)?.let { runCatching { it.close() } }
     }
+}
+
+/** 按 UTF-8 字节上限截断，不切断多字节字符。目录模式的描述截断与执行器共用。 */
+internal fun String.takeUtf8Bytes(maxBytes: Int): String {
+    if (toByteArray().size <= maxBytes) return this
+    var low = 0
+    var high = length
+    while (low < high) {
+        val middle = (low + high + 1) / 2
+        if (substring(0, middle).toByteArray().size <= maxBytes) low = middle else high = middle - 1
+    }
+    return substring(0, low)
 }

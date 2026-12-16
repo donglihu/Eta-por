@@ -64,6 +64,9 @@ internal class AgentTraceFormatter {
             "skills_list_curated" -> "浏览精选技能"
             "skills_inspect_github" -> "查看技能详情"
             "skills_install_from_github" -> "安装技能"
+            io.github.mangi.eta.agent.mcp.McpCatalogTools.SEARCH_TOOL ->
+                summarizeQueryArguments("检索 MCP 工具", toolCall.argumentsJson)
+            io.github.mangi.eta.agent.mcp.McpCatalogTools.CALL_TOOL -> "调用 MCP 工具"
             else -> {
                 val label = DEVICE_ACTION_LABELS[toolCall.name]
                     ?: AgentPhoneToolCatalog.entries.firstOrNull { it.name == toolCall.name }?.title
