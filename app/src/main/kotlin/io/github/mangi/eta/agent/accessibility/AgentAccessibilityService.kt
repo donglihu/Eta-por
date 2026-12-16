@@ -93,6 +93,7 @@ class AgentAccessibilityService : AccessibilityService() {
         ThreadPoolExecutor.DiscardOldestPolicy(),
     )
     private val windowContentGenerations = mutableMapOf<Int, Long>()
+    private val uiSettleGate = UiSettleGate()
     private val serviceToken = SERVICE_TOKENS.incrementAndGet()
 
     override fun onServiceConnected() {
@@ -134,16 +135,20 @@ class AgentAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 pruneWindowContentGenerations()
+                uiSettleGate.recordActivity()
                 signalWindowChanged()
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 bumpWindowContentGeneration(event.windowId)
+                uiSettleGate.recordActivity()
                 observeScrollEvent(event)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
-            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ->
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
                 bumpWindowContentGeneration(event.windowId)
+                uiSettleGate.recordActivity()
+            }
         }
     }
 
@@ -345,6 +350,13 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         } while (SystemClock.elapsedRealtime() < deadline)
         return false
+    }
+
+    internal fun currentUiActivitySequence(): Long = uiSettleGate.currentSequence()
+
+    internal fun awaitUiSettle(sinceSequence: Long, tool: String): Long {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return 0L
+        return uiSettleGate.awaitSettled(sinceSequence, UiSettleProfile.forTool(tool))
     }
 
     private fun signalWindowChanged() {

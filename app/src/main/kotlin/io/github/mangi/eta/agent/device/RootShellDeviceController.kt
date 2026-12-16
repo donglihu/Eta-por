@@ -1352,8 +1352,12 @@ internal class RootShellDeviceController(
     }
 
     private fun waitForUiSettle(tool: String) {
-        // 动作后本来就会跟一次 UI 树观察（after/下一步 observe），树抓取本身就是自然的稳定窗口；
-        // 这里只保留让动画/输入法起步的最小驻留，避免每个动作固定白等几百毫秒。
+        // 上游 43df51960：用无障碍事件静默期收敛替代固定盲等；无服务时退回最小驻留。
+        val service = AgentAccessibilityService.current()
+        if (service != null) {
+            service.awaitUiSettle(service.currentUiActivitySequence(), tool)
+            return
+        }
         val delayMs = when (tool) {
             "tap", "long_press", "press_key" -> 120L
             "swipe" -> 320L
