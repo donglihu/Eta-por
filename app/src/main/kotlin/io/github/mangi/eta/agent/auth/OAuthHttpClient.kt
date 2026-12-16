@@ -5,8 +5,10 @@ import io.github.mangi.eta.agent.runtime.AgentRunController
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 internal class OAuthHttpResponse(val status: Int, val json: JSONObject) {
@@ -20,9 +22,35 @@ internal class OAuthHttpClient(private val client: OkHttpClient = defaultClient(
     fun get(url: String, controller: AgentRunController): OAuthHttpResponse =
         execute(Request.Builder().url(url).get().build(), controller)
 
-    fun post(url: String, form: Map<String, String>, controller: AgentRunController): OAuthHttpResponse {
+    fun post(
+        url: String,
+        form: Map<String, String>,
+        controller: AgentRunController,
+        headers: Map<String, String> = emptyMap(),
+    ): OAuthHttpResponse {
         val body = FormBody.Builder().apply { form.forEach { (key, value) -> add(key, value) } }.build()
-        return execute(Request.Builder().url(url).post(body).build(), controller)
+        val request = Request.Builder()
+            .url(url)
+            .post(body)
+            .apply { headers.forEach { (key, value) -> header(key, value) } }
+            .build()
+        return execute(request, controller)
+    }
+
+    /** OAuth 动态注册（RFC 7591）与客户端认证 token 请求按 JSON 提交，与表单式请求分流。 */
+    fun postJson(
+        url: String,
+        json: JSONObject,
+        controller: AgentRunController,
+        headers: Map<String, String> = emptyMap(),
+    ): OAuthHttpResponse {
+        val body = json.toString().toRequestBody(JSON_MEDIA_TYPE)
+        val request = Request.Builder()
+            .url(url)
+            .post(body)
+            .apply { headers.forEach { (key, value) -> header(key, value) } }
+            .build()
+        return execute(request, controller)
     }
 
     private fun execute(request: Request, controller: AgentRunController): OAuthHttpResponse {
@@ -53,6 +81,7 @@ internal class OAuthHttpClient(private val client: OkHttpClient = defaultClient(
 
     private companion object {
         const val MAX_BYTES = 262_144L
+        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         fun defaultClient(): OkHttpClient = AgentHttpClient.client.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)

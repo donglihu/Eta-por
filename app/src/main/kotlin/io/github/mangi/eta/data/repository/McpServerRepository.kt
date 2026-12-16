@@ -7,12 +7,24 @@ import io.github.mangi.eta.data.db.toDomain
 import io.github.mangi.eta.data.db.toEntity
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.data.model.McpAuthorizationType
+import io.github.mangi.eta.data.model.McpOAuthCredential
 import io.github.mangi.eta.data.model.McpServerSetting
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 internal object McpServerRepository {
+
+    /** OAuth 2.1 凭据快照；未配置 OAuth 的服务器返回 null。 */
+    fun oauthCredential(serverId: String): McpOAuthCredential? = secrets().oauthCredential(serverId)
+
+    fun saveOAuthCredential(serverId: String, credential: McpOAuthCredential) {
+        secrets().setOAuthCredential(serverId, credential)
+    }
+
+    fun clearOAuthCredential(serverId: String) {
+        secrets().clearOAuthCredential(serverId)
+    }
     @Volatile
     private lateinit var applicationContext: Context
 

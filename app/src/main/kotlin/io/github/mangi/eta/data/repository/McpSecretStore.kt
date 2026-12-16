@@ -4,11 +4,14 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import io.github.mangi.eta.data.model.McpOAuthCredential
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.json.JSONObject
 
 /**
@@ -23,6 +26,10 @@ internal class McpSecretStore(context: Context) {
         PREFERENCES_NAME,
         Context.MODE_PRIVATE,
     )
+    private val oauthJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     @Synchronized
     fun bearerToken(serverId: String): String? =
@@ -63,6 +70,23 @@ internal class McpSecretStore(context: Context) {
         write(headersKey(serverId), json.toString())
     }
 
+    /** OAuth 2.1 凭据快照：整包 JSON 加密后单键存放，字段增删不需要动偏好结构。 */
+    @Synchronized
+    fun oauthCredential(serverId: String): McpOAuthCredential? =
+        read(oauthKey(serverId))?.let { plaintext ->
+            runCatching { oauthJson.decodeFromString<McpOAuthCredential>(plaintext) }.getOrNull()
+        }
+
+    @Synchronized
+    fun setOAuthCredential(serverId: String, credential: McpOAuthCredential) {
+        write(oauthKey(serverId), oauthJson.encodeToString(credential))
+    }
+
+    @Synchronized
+    fun clearOAuthCredential(serverId: String) {
+        remove(oauthKey(serverId))
+    }
+
     /** 只清 Bearer Token：切到「无认证」或改 Token 时用。 */
     @Synchronized
     fun clear(serverId: String) {
@@ -74,6 +98,7 @@ internal class McpSecretStore(context: Context) {
     fun clearAll(serverId: String) {
         remove(tokenKey(serverId))
         remove(headersKey(serverId))
+        remove(oauthKey(serverId))
     }
 
     private fun read(key: String): String? {
@@ -130,6 +155,8 @@ internal class McpSecretStore(context: Context) {
     private fun tokenKey(serverId: String): String = "bearer_$serverId"
 
     private fun headersKey(serverId: String): String = "headers_$serverId"
+
+    private fun oauthKey(serverId: String): String = "oauth_$serverId"
 
     private companion object {
         const val PREFERENCES_NAME = "eta_mcp_secrets"

@@ -187,7 +187,8 @@ internal class McpRunSnapshot(
          */
         suspend fun load(): McpRunSnapshot {
             val configured = McpServerRepository.enabledServers()
-                .map { it to McpServerRepository.bearerToken(it.id) }
+                // OAuth 与 Bearer 统一走管理器：OAuth 侧负责过期/401 单飞刷新与撤销。
+                .map { it to McpOAuthManager.resolveAccessToken(it) }
             val now = System.currentTimeMillis()
             val discover = configured.filter { (server, _) ->
                 needsRefresh(server, now) && server.tools.isEmpty()
