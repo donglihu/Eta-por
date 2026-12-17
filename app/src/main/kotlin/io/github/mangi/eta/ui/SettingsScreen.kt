@@ -1015,9 +1015,12 @@ private fun RuntimeInspectorPref() {
     var enabled by remember(agentPrefs) {
         mutableStateOf(agentPrefs?.getBoolean(key, default) ?: default)
     }
+    val rootGranted = io.github.mangi.eta.agent.device.RootAccess.state.collectAsState().value.isGranted
     EtaSwitchPreference(
         title = stringResource(R.string.runtime_inspector_title),
-        summary = stringResource(R.string.runtime_inspector_summary),
+        summary = stringResource(
+            if (rootGranted) R.string.runtime_inspector_summary else R.string.runtime_inspector_summary_no_root
+        ),
         checked = enabled,
         enabled = agentPrefs != null,
         onCheckedChange = { value ->

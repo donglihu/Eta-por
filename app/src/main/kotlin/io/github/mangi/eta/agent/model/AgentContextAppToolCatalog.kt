@@ -162,7 +162,9 @@ internal object AgentContextAppToolCatalog {
                         "适合快速提取长列表文本，或在无障碍节点为空、受限、WebView / 自绘界面时观察页面结构。" +
                         "action：texts（默认，扁平文本与可点/可滚控件列表，推荐列表提取）；tree（原生 View 层级）；roots（活动与窗口根）；" +
                         "view（按 text / desc / class_name / a11y_view_id 定位控件并返回布局元数据）；strsearch（搜索堆内字符串）；" +
-                        "instances（按类名扫描全部存活实例）。坐标为屏幕像素；结果为只读快照，不产生 observation_id；" +
+                        "instances（按类名扫描全部存活实例）。支持 root_addr（只查指定窗口根）、pid（多进程应用指定进程）与 freeze（读取期间短暂停目标线程以保证一致快照，默认 false）；" +
+                        "输出可能附带 hint 诊断、elapsed_ms / recalibrated 元信息；tree / texts 输出过大时会自动降低 max_depth 重试并返回 auto_reduced_depth。" +
+                        "坐标为屏幕像素；结果为只读快照，不产生 observation_id；" +
                         "需要节点动作时先用 observe_screen 获取 observation_id，或用坐标 tap / tap_area 并写明 coordinate_space；操作后重新 observe_screen 复核。目标应用必须正在运行。",
                     parameters = JSONObject()
                         .put("type", "object")
@@ -173,7 +175,15 @@ internal object AgentContextAppToolCatalog {
                                     "package_name",
                                     JSONObject()
                                         .put("type", "string")
+                                        .put("maxLength", 128)
                                         .put("description", "目标应用包名，例如 com.tencent.mobileqq")
+                                )
+                                .put(
+                                    "pid",
+                                    JSONObject()
+                                        .put("type", "integer")
+                                        .put("minimum", 1)
+                                        .put("description", "可选：目标进程 pid（多进程应用指定进程；与 package_name 同时给出时优先 pid）")
                                 )
                                 .put(
                                     "action",
@@ -205,21 +215,37 @@ internal object AgentContextAppToolCatalog {
                                         .put("description", "tree / texts 最多返回节点数，默认 120")
                                 )
                                 .put(
+                                    "root_addr",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("maxLength", 32)
+                                        .put("description", "tree / texts 可选：只读取指定 ViewRoot 地址（0x 开头的十六进制，来自 roots / tree 输出）")
+                                )
+                                .put(
+                                    "freeze",
+                                    JSONObject()
+                                        .put("type", "boolean")
+                                        .put("description", "可选：读取期间短暂停目标线程（SIGSTOP/SIGCONT）保证一致快照，默认 false；会暂停目标应用，尽量缩短调用范围")
+                                )
+                                .put(
                                     "text",
                                     JSONObject()
                                         .put("type", "string")
+                                        .put("maxLength", 256)
                                         .put("description", "view 定位用：目标控件文本（可部分匹配）")
                                 )
                                 .put(
                                     "desc",
                                     JSONObject()
                                         .put("type", "string")
+                                        .put("maxLength", 256)
                                         .put("description", "view 定位用：目标控件 contentDescription")
                                 )
                                 .put(
                                     "class_name",
                                     JSONObject()
                                         .put("type", "string")
+                                        .put("maxLength", 256)
                                         .put("description", "view 定位用：类名（点号或 JNI 描述符）")
                                 )
                                 .put(
@@ -232,12 +258,14 @@ internal object AgentContextAppToolCatalog {
                                     "needle",
                                     JSONObject()
                                         .put("type", "string")
+                                        .put("maxLength", 1024)
                                         .put("description", "strsearch 必填：要搜索的堆内字符串")
                                 )
                                 .put(
                                     "type",
                                     JSONObject()
                                         .put("type", "string")
+                                        .put("maxLength", 1024)
                                         .put("description", "instances 必填：点号类名、JNI 描述符或 * 通配（如 *Session）")
                                 )
                                 .put(

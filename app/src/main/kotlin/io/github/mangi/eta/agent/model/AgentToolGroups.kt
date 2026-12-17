@@ -50,7 +50,7 @@ internal object AgentToolGroups {
         ),
         Group(
             id = "screen",
-            summary = "屏幕观察与 GUI 操作：观察节点/截图、点击、长按、滑动、滚动、文本输入、系统按键、剪贴板。",
+            summary = "屏幕观察、运行时透视与 GUI 操作：观察节点/截图、原生 View 树/内存查询、点击、长按、滑动、滚动、文本输入、系统按键、剪贴板。",
             toolNames = setOf(
                 "observe_screen", "runtime_inspect", "tap", "tap_area", "tap_smart", "tap_element",
                 "long_press", "long_press_element", "swipe", "scroll", "scroll_element",

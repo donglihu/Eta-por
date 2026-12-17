@@ -38,8 +38,8 @@ internal data class AgentToolCapabilities(
     val virtualScreenEnabled: Boolean = false,
     val virtualScreenFallbackEnabled: Boolean = false,
     val virtualUiTreeAvailable: Boolean = true,
-    /** 设置页「应用运行时透视」开关；默认 true 仅用于目录构造测试，真实运行由 capture 读 Prefs。 */
-    val runtimeInspectorEnabled: Boolean = true,
+    /** 设置页「应用运行时透视」开关；默认 false（fail-safe），真实运行由 capture 读 Prefs。 */
+    val runtimeInspectorEnabled: Boolean = false,
     /**
      * Plan 模式标记：**只用于注入提示词**。
      *

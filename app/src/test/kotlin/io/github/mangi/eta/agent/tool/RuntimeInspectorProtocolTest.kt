@@ -194,4 +194,143 @@ class RuntimeInspectorProtocolTest {
         assertEquals("'/data/app/lib/libartseek.so'", RuntimeInspectorProtocol.shellQuote("/data/app/lib/libartseek.so"))
         assertEquals("'a'\\''b'", RuntimeInspectorProtocol.shellQuote("a'b"))
     }
+
+    @Test
+    fun compactTreeExactBudgetIsNotTruncated() {
+        val data = JSONObject().put(
+            "roots",
+            JSONArray().put(
+                JSONObject()
+                    .put("rootAddr", "0x10")
+                    .put(
+                        "tree",
+                        JSONObject()
+                            .put("className", "android.view.ViewGroup")
+                            .put("addr", "0x20")
+                            .put(
+                                "children",
+                                JSONArray()
+                                    .put(JSONObject().put("className", "android.widget.TextView").put("addr", "0x30").put("text", "A"))
+                                    .put(JSONObject().put("className", "android.widget.TextView").put("addr", "0x40").put("text", "B")),
+                            ),
+                    ),
+            ),
+        )
+        val exact = RuntimeInspectorProtocol.compactTree(data, maxNodes = 3)
+        assertFalse("节点数恰好等于预算时不应标记截断", exact.getBoolean("truncated"))
+        assertEquals(3, exact.getInt("returned_nodes"))
+        val tree = exact.getJSONArray("roots").getJSONObject(0).getJSONObject("tree")
+        assertEquals(2, tree.getJSONArray("children").length())
+    }
+
+    @Test
+    fun buildRequestSupportsRootAddrPidFreezeAndBoundedLengths() {
+        val request = RuntimeInspectorProtocol.buildRequest(
+            "tree",
+            "com.example.app",
+            JSONObject()
+                .put("pid", 4321)
+                .put("freeze", true)
+                .put("only_focused", true)
+                .put("root_addr", "0x1234abcd")
+                .put("max_depth", 5),
+        )
+        assertEquals(4321, request.getInt("pid"))
+        assertTrue(request.getBoolean("freeze"))
+        val params = request.getJSONObject("params")
+        assertEquals("0x1234abcd", params.getString("rootAddr"))
+        assertTrue(params.getBoolean("onlyFocused"))
+        assertEquals(5, params.getInt("maxDepth"))
+
+        val failures = mutableListOf<String>()
+        try {
+            RuntimeInspectorProtocol.buildRequest("view", "com.example.app", JSONObject().put("text", "x".repeat(257)))
+            failures += "text-too-long"
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            RuntimeInspectorProtocol.buildRequest("strsearch", "com.example.app", JSONObject().put("needle", "x".repeat(1025)))
+            failures += "needle-too-long"
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            RuntimeInspectorProtocol.buildRequest("tree", "com.example.app", JSONObject().put("root_addr", "not-hex"))
+            failures += "bad-root-addr"
+        } catch (_: IllegalArgumentException) {
+        }
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun flattenTextsEmitsHintsWhenNoVisibleNodesOrRoots() {
+        val backgroundTree = JSONObject().put(
+            "roots",
+            JSONArray().put(
+                JSONObject()
+                    .put("rootAddr", "0x10")
+                    .put(
+                        "tree",
+                        JSONObject()
+                            .put("className", "android.widget.TextView")
+                            .put("addr", "0x20")
+                            .put("text", "后台不可见")
+                            .put("effectiveVisible", false),
+                    ),
+            ),
+        )
+        val background = RuntimeInspectorProtocol.flattenTexts(backgroundTree, maxNodes = 10)
+        assertEquals(0, background.getInt("node_count"))
+        assertEquals(1, background.getInt("roots_count"))
+        assertTrue(background.getString("hint").contains("Compose"))
+
+        val empty = RuntimeInspectorProtocol.flattenTexts(JSONObject().put("roots", JSONArray()), maxNodes = 10)
+        assertEquals(0, empty.getInt("roots_count"))
+        assertTrue(empty.getString("hint").contains("ViewRoot"))
+    }
+
+    @Test
+    fun flattenTextsExposesSuperClassesAndEditable() {
+        val data = JSONObject().put(
+            "roots",
+            JSONArray().put(
+                JSONObject()
+                    .put("rootAddr", "0x10")
+                    .put(
+                        "tree",
+                        JSONObject()
+                            .put("className", "android.view.ViewGroup")
+                            .put("addr", "0x20")
+                            .put(
+                                "children",
+                                JSONArray()
+                                    .put(
+                                        JSONObject()
+                                            .put("className", "a1")
+                                            .put("addr", "0x30")
+                                            .put("text", "输入框")
+                                            .put("effectiveVisible", true)
+                                            .put("superClasses", JSONArray().put("android.widget.EditText").put("android.view.View")),
+                                    )
+                                    .put(
+                                        JSONObject()
+                                            .put("className", "android.widget.TextView")
+                                            .put("addr", "0x40")
+                                            .put("text", "标题")
+                                            .put("effectiveVisible", true)
+                                            .put("superClasses", JSONArray().put("android.view.View")),
+                                    ),
+                            ),
+                    ),
+            ),
+        )
+        val flattened = RuntimeInspectorProtocol.flattenTexts(data, maxNodes = 10)
+        val nodes = flattened.getJSONArray("roots").getJSONObject(0).getJSONArray("nodes")
+        assertEquals(2, nodes.length())
+        val input = nodes.getJSONObject(0)
+        assertTrue(input.getBoolean("editable"))
+        assertEquals("android.widget.EditText", input.getJSONArray("super_classes").getString(0))
+        assertFalse(nodes.getJSONObject(1).getBoolean("editable"))
+        assertEquals("android.view.View", nodes.getJSONObject(1).getJSONArray("super_classes").getString(0))
+    }
+
 }

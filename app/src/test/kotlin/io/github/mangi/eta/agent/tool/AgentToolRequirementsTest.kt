@@ -181,7 +181,11 @@ class AgentToolRequirementsTest {
         terminalTools = true, browserTools = true, deviceDirectTools = true,
         deviceSensitiveReadTools = true, deviceSensitiveActionTools = true,
         skillGitHubDiscovery = true, skillGitHubInstall = true, memoryTools = true,
-        capabilities = AgentToolCapabilities(rootAvailable = root, planMode = true),
+        capabilities = AgentToolCapabilities(
+            rootAvailable = root,
+            planMode = true,
+            runtimeInspectorEnabled = true,
+        ),
     )
 
     private fun JSONArray.names(): Set<String> = (0 until length()).mapTo(linkedSetOf()) {

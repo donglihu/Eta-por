@@ -1427,6 +1427,7 @@
     <string name="virtual_display_backend_summary">AI 在后台虚拟屏里打开应用；关闭后一律走物理主屏</string>
     <string name="runtime_inspector_title">应用运行时透视</string>
     <string name="runtime_inspector_summary">需 Root。零注入只读目标应用内存与原生View 树，加速列表提取与反无障碍页面观察</string>
+    <string name="runtime_inspector_summary_no_root">未授予 Root，开启后不会生效。零注入只读目标应用内存与原生View 树，加速列表提取与反无障碍页面观察</string>
     <string name="tool_ui_runtime_inspect">运行时透视（原生 View / ART 内存）</string>
     <string name="tool_ui_runtime_inspect_summary">零注入只读目标应用运行时：原生 View 树、列表文本提取、堆字符串与实例查询，需 Root</string>
     <string name="virtual_screen_off_enable">允许熄屏执行</string>
