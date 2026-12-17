@@ -57,6 +57,7 @@ internal object AgentToolNaming {
         "launch_app" to "屏幕与界面|启动应用（真机）",
         "open_uri" to "屏幕与界面|把链接交给其他应用",
         "observe_screen" to "屏幕与界面|观察屏幕",
+        "runtime_inspect" to "屏幕与界面|运行时透视（原生View/内存）",
         "tap" to "屏幕与界面|按坐标点击",
         "tap_area" to "屏幕与界面|点击区域",
         "tap_element" to "屏幕与界面|点击元素",

@@ -569,6 +569,8 @@ private fun SettingsPageContent(
                     EtaPreferenceDivider()
                     VirtualDisplayBackendPref()
                     EtaPreferenceDivider()
+                    RuntimeInspectorPref()
+                    EtaPreferenceDivider()
                     EtaArrowPreference(
                         title = stringResource(R.string.route_subagents),
                         startAction = {
@@ -1001,6 +1003,31 @@ private fun VirtualDisplayBackendPref() {
             }
         },
         startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Layers) },
+    )
+}
+
+/** 应用运行时透视：AI 通过内置 artseek 零注入只读目标应用 ART 堆与原生 View 树；需 Root。开关值存 Agent 本地配置，关闭时工具目录不暴露 runtime_inspect。 */
+@Composable
+private fun RuntimeInspectorPref() {
+    val agentPrefs = remember { Prefs.localAgentPreferences() }
+    val key = Prefs.Keys.AGENT_RUNTIME_INSPECTOR_ENABLED
+    val default = Prefs.Keys.BOOLEAN_DEFAULTS[key] ?: false
+    var enabled by remember(agentPrefs) {
+        mutableStateOf(agentPrefs?.getBoolean(key, default) ?: default)
+    }
+    EtaSwitchPreference(
+        title = stringResource(R.string.runtime_inspector_title),
+        summary = stringResource(R.string.runtime_inspector_summary),
+        checked = enabled,
+        enabled = agentPrefs != null,
+        onCheckedChange = { value ->
+            val target = agentPrefs ?: return@EtaSwitchPreference
+            if (target.edit().putBoolean(key, value).commit()) {
+                enabled = value
+                Prefs.reconcileAgentPreferences(EtaApp.serviceInstance)
+            }
+        },
+        startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Visibility) },
     )
 }
 
@@ -1475,11 +1502,12 @@ private val SETTINGS_SEARCH_INDEX = listOf(
             R.string.ui_memory_b55ff5,
             R.string.route_scheduled_tasks,
             R.string.virtual_display_backend_enable,
+            R.string.runtime_inspector_title,
             R.string.route_subagents,
             R.string.route_skills,
             R.string.route_mcp_servers,
         ),
-        keywords = "扩展 自动化 上下文 记忆 memory 记忆注入 自动任务 定时 计划 触发 automation 后台虚拟屏 虚拟屏 屏幕 小窗 子智能体 子代理 subagent skills 技能 mcp 服务器 server",
+        keywords = "扩展 自动化 上下文 记忆 memory 记忆注入 自动任务 定时 计划 触发 automation 后台虚拟屏 虚拟屏 屏幕 小窗 应用运行时透视 运行时透视 art 内存 view 树 原生 列表提取 反无障碍 root 子智能体 子代理 subagent skills 技能 mcp 服务器 server",
     ),
     SettingsSearchEntry(
         sectionKey = "section_persona",

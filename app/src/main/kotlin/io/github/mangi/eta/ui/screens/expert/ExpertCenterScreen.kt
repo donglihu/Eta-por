@@ -581,7 +581,10 @@ internal fun ExpertEditorSheet(draft: ExpertDraft, onDismiss: () -> Unit, onSave
                 skillGitHubInstall = true,
                 memoryTools = true,
                 memoryWritable = true,
-                capabilities = AgentToolCapabilities(rootAvailable = true),
+                capabilities = AgentToolCapabilities(
+                    rootAvailable = true,
+                    runtimeInspectorEnabled = Prefs.isEnabled(Prefs.Keys.AGENT_RUNTIME_INSPECTOR_ENABLED),
+                ),
                 localWebSearch = true,
                 // 与运行时同一口径：能力页关掉的工具不进白名单池，避免给专家配上永远跑不了的工具。
                 disabledTools = Prefs.disabledTools(),

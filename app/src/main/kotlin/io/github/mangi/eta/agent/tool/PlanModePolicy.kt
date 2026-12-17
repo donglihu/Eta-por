@@ -54,6 +54,8 @@ internal object PlanModePolicy {
         "memory_get",
         "character_memory_get",
         "conversation_history",
+        // 运行时透视只读目标进程内存与 View 树，不改设备/文件/外发消息。
+        "runtime_inspect",
         // 打开工具组只改一次 run 内的可见性，不碰设备也不碰文件；被计划模式拦下会让
         // 计划阶段的只读探索因为「组没打开」直接失败。tools_search 同理（命中即开组，
         // 也只改 run 内可见性）。`tool_call` 不在这里：

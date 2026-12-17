@@ -185,6 +185,8 @@ internal object AgentToolRequirements {
             RootRequirement.REQUIRED, ToolDomain.NONE,
             "top_memory_apps", "top_storage_apps", "wifi_credentials", "read_sms_code",
             "get_logcat",
+            // 应用运行时透视：只读目标进程内存/View 树，不碰共享 GUI 显示 → 显式 NONE 域。
+            "runtime_inspect",
             "list_alarms", "list_active_timers", "get_health_summary", "search_clipboard_history",
             "search_media", "search_audio", "search_recordings", "search_files",
             "search_calendar_events", "search_contacts", "search_call_history", "search_messages",

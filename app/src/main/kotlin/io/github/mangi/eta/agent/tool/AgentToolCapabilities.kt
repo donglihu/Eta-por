@@ -38,6 +38,8 @@ internal data class AgentToolCapabilities(
     val virtualScreenEnabled: Boolean = false,
     val virtualScreenFallbackEnabled: Boolean = false,
     val virtualUiTreeAvailable: Boolean = true,
+    /** 设置页「应用运行时透视」开关；默认 true 仅用于目录构造测试，真实运行由 capture 读 Prefs。 */
+    val runtimeInspectorEnabled: Boolean = true,
     /**
      * Plan 模式标记：**只用于注入提示词**。
      *
@@ -72,6 +74,7 @@ internal data class AgentToolCapabilities(
             ) && !hotspotAvailable
         ) return "DEVICE_UNSUPPORTED"
         val requirement = AgentToolRequirements.find(name) ?: return "UNKNOWN_TOOL"
+        if (name == "runtime_inspect" && !runtimeInspectorEnabled) return "RUNTIME_INSPECTOR_DISABLED"
         if (requirement.rootRequirement == RootRequirement.REQUIRED && !rootAvailable) return "ROOT_REQUIRED"
         if (requirement.lsposedRequirement == LsposedRequirement.REQUIRED && !lsposedAvailable) return "LSPOSED_REQUIRED"
         if (requirement.colorOs && !colorOs && !(vivo && requirement.vivoAlternative)) return "DEVICE_UNSUPPORTED"
@@ -149,6 +152,7 @@ internal data class AgentToolCapabilities(
                 virtualScreenEnabled = Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED),
                 // 灵屏下线后不存在「主屏回退授权」这一层，固定 false，避免提示词再冒出回退话术。
                 virtualScreenFallbackEnabled = false,
+                runtimeInspectorEnabled = Prefs.isEnabled(Prefs.Keys.AGENT_RUNTIME_INSPECTOR_ENABLED),
                 calendarReadable = io.github.mangi.eta.agent.device.CalendarPermissions.granted(context, false),
                 calendarWritable = io.github.mangi.eta.agent.device.CalendarPermissions.granted(context, true),
                 flashlightAvailable = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH),

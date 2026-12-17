@@ -30,6 +30,8 @@ class McpServerToolPolicyTest {
             "ask_user", "update_plan", "expert_manage", "subagent", "subagent_profile",
             "scheduled_tasks", "scheduled_task_update_memo", "scheduled_task_report",
             "skills_manage", "tools_use_group", "tool_call", "tools_search",
+            // 运行时透视要读目标进程内存：只在 Eta 本机内由模型按设置开关调用，不对外开放。
+            "runtime_inspect",
         )
         val unclassified = AgentToolRequirements.toolNames - McpServerToolPolicy.classifiedToolNames - excluded
         assertEquals(emptySet<String>(), unclassified)

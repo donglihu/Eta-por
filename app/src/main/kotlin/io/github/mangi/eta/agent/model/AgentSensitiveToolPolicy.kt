@@ -20,6 +20,7 @@ internal object AgentSensitiveToolPolicy {
         "get_health_summary",
         "read_sms_code",
         "get_logcat",
+        "runtime_inspect",
         "search_media",
         "search_audio",
         "search_recordings",

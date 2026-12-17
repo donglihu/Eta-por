@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 
 internal fun iconForTool(toolId: String): ImageVector = when (toolId) {
     "observe", "observe_screen" -> Icons.Rounded.DocumentScanner
+    "runtime_inspect" -> Icons.Rounded.Insights
     "click", "tap", "tap_element" -> Icons.Rounded.AdsClick
     // tap_smart 会先按节点点、失败再降级坐标，语义是「智能选择目标」而不是普通点击，
     // 单独给 SmartButton，避免与 tap 共图标、也不落到 Build 兜底。

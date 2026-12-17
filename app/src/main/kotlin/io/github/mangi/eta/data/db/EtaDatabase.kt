@@ -85,7 +85,10 @@ internal abstract class EtaDatabase : RoomDatabase() {
                     // 猜成「可迁移」会让 Room 在首次打开时抛 IllegalStateException 打崩启动。
                     // 后者由这个工厂在真正打开的那一刻兜住：无迁移路径 → 隔离原库 → 重建空库。
                     .openHelperFactory(
-                        quarantineOnOpenFailureFactory(appContext.getDatabasePath("eta.db")),
+                        quarantineOnOpenFailureFactory(
+                            dbFile = appContext.getDatabasePath("eta.db"),
+                            onRuntimeCorruption = ::handleRuntimeCorruption,
+                        ),
                     )
                     .addMigrations(
                         MIGRATION_6_7,
@@ -303,6 +306,64 @@ internal abstract class EtaDatabase : RoomDatabase() {
         /** 同进程隔离锁：幂等判定、缓存写入、文件改名必须在同一临界区里。 */
         private val quarantineLock = Any()
 
+        /**
+         * 运行期损坏（SQLite 报 SQLITE_CORRUPT）是否已经处理过一次。
+         *
+         * 一次损坏会让每一个正在读该页的协程都收到 onCorruption 回调，不设标记就会
+         * 连续隔离出多个 broken 文件，把磁盘和排查现场一起搞乱。
+         */
+        @Volatile
+        private var corruptionHandled = false
+
+        /**
+         * Room 默认的 onCorruption 是「close 掉数据库就完事」，这正是闪退的直接来由：
+         * 它关掉 SupportSQLiteDatabase 之后，其它协程手里还攥着同一个句柄，下一次
+         * inTransaction / acquireReference 直接抛
+         * IllegalStateException: attempt to re-open an already-closed object，
+         * 这个异常落在 main 线程上没人接，进程就没了。
+         *
+         * 这里的做法是把「隔离 + 重建」当成一次可重试的开局，而不是一次性自杀：
+         * 1. 标记已处理，后续连带触发的 onCorruption 全部静默返回，不再碰文件；
+         * 2. 丢弃进程内 instance，让下一次 get() 重新走隔离判定与 Room 构建；
+         * 3. 老库由 moveToBroken 连同 -wal/-shm/-journal 一起搬走，数据不丢；
+         * 4. 重建失败只记日志，不让它把调用方已经在跑的栈再打穿一次。
+         *
+         * 已经持有失效句柄的协程仍会抛一次 IllegalStateException，那是它们自己那一层的
+         * 问题，由各自的仓库层接住；这里保证的是「不把整台 App 带走」。
+         */
+        internal fun handleRuntimeCorruption(dbFile: File) {
+            val key = canonicalKey(dbFile)
+            synchronized(quarantineLock) {
+                if (corruptionHandled) {
+                    emitQuarantineLog("运行期损坏已处理过，忽略重复回调：$key", error = false)
+                    return
+                }
+                corruptionHandled = true
+            }
+            emitQuarantineLog(
+                "运行期检测到数据库页损坏（SQLITE_CORRUPT），开始隔离并重建：$key",
+                error = true,
+            )
+            instance = null
+            runCatching {
+                synchronized(quarantineLock) {
+                    if (quarantined.containsKey(key)) {
+                        emitQuarantineLog("该库此前已隔离过，跳过重复搬移：$key", error = false)
+                        return@runCatching
+                    }
+                    if (dbFile.isFile) {
+                        moveToBroken(dbFile, key, "运行期读页损坏（SQLITE_CORRUPT）")
+                    }
+                }
+            }.onFailure { error ->
+                emitQuarantineLog(
+                    "运行期损坏隔离未完成，原库保留原位：" +
+                        (error.message ?: error.javaClass.simpleName),
+                    error = true,
+                )
+            }
+        }
+
         /** 已隔离：原库 canonical 路径 → broken 文件。 */
         private val quarantined = HashMap<String, File>()
 
@@ -481,10 +542,67 @@ internal abstract class EtaDatabase : RoomDatabase() {
         internal fun quarantineOnOpenFailureFactory(
             dbFile: File,
             delegate: SupportSQLiteOpenHelper.Factory = FrameworkSQLiteOpenHelperFactory(),
+            /**
+             * 运行期读页损坏时的出口。默认走 [handleRuntimeCorruption]；
+             * 纯 JVM 单测里注入自己的实现，避免依赖 Context 与 Android 日志。
+             */
+            onRuntimeCorruption: (File) -> Unit = ::handleRuntimeCorruption,
         ): SupportSQLiteOpenHelper.Factory = object : SupportSQLiteOpenHelper.Factory {
             override fun create(
                 configuration: SupportSQLiteOpenHelper.Configuration,
-            ): SupportSQLiteOpenHelper = wrapOpenHelper(dbFile, delegate.create(configuration))
+            ): SupportSQLiteOpenHelper = wrapOpenHelper(
+                dbFile = dbFile,
+                helper = delegate.create(withCorruptionHook(configuration, dbFile, onRuntimeCorruption)),
+                onRuntimeCorruption = onRuntimeCorruption,
+            )
+
+            /**
+             * 把 onCorruption 勾进框架 helper 的回调里。
+             *
+             * `onCorruption` 定义在 androidx.sqlite 的 SupportSQLiteOpenHelper.Callback（
+             * 签名含 db 参数），**不是** Room 的 RoomDatabase.Callback——后者在 Room 2.8 里
+             * 根本没有这个方法，写在那里会得到 `onCorruption overrides nothing`。
+             *
+             * 框架默认实现（FrameworkSQLiteOpenHelper 内建回调）就是
+             * `db.close()`：关掉之后其它协程手里的同一个句柄在 inTransaction 处抛
+             * `IllegalStateException: attempt to re-open an already-closed object`，
+             * 落在 main 线程上无人接，进程直接退出。这就是闪退的来由。
+             *
+             * 这里改成「不 close，交给 onRuntimeCorruption 做幂等隔离 + 置空 instance」，
+             * 下一次 get() 重建；同时保留原有 onCreate/onUpgrade/onOpen 行为，
+             * Room 自己那层回调（createTextChunkCleanup）另在 addCallback 里，互不影响。
+             */
+            private fun withCorruptionHook(
+                configuration: SupportSQLiteOpenHelper.Configuration,
+                dbFile: File,
+                onRuntimeCorruption: (File) -> Unit,
+            ): SupportSQLiteOpenHelper.Configuration {
+                val inner = configuration.callback
+                val hooked = object : SupportSQLiteOpenHelper.Callback(inner.version) {
+                    override fun onConfigure(db: SupportSQLiteDatabase) = inner.onConfigure(db)
+                    override fun onCreate(db: SupportSQLiteDatabase) = inner.onCreate(db)
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) =
+                        inner.onUpgrade(db, oldVersion, newVersion)
+
+                    override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) =
+                        inner.onDowngrade(db, oldVersion, newVersion)
+
+                    override fun onOpen(db: SupportSQLiteDatabase) = inner.onOpen(db)
+
+                    /** 不调 super / inner：它们都是 db.close()，而那正是崩溃的起点。 */
+                    override fun onCorruption(db: SupportSQLiteDatabase) {
+                        onRuntimeCorruption(dbFile)
+                    }
+                }
+                return SupportSQLiteOpenHelper.Configuration
+                    .builder(configuration.context)
+                    .name(configuration.name)
+                    .callback(hooked)
+                    // 非 callback 选项必须原样带过去，否则行为悄悄变形。
+                    .noBackupDirectory(configuration.useNoBackupDirectory)
+                    .allowDataLossOnRecovery(configuration.allowDataLossOnRecovery)
+                    .build()
+            }
         }
 
         /**
@@ -498,6 +616,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
         internal fun wrapOpenHelper(
             dbFile: File,
             helper: SupportSQLiteOpenHelper,
+            onRuntimeCorruption: (File) -> Unit = ::handleRuntimeCorruption,
         ): SupportSQLiteOpenHelper = object : SupportSQLiteOpenHelper {
             override val databaseName: String? get() = helper.databaseName
             override fun setWriteAheadLoggingEnabled(enabled: Boolean) =
@@ -618,6 +737,21 @@ internal abstract class EtaDatabase : RoomDatabase() {
             synchronized(this) {
                 instance?.close()
                 instance = null
+            }
+        }
+
+        /**
+         * 把「已处理过运行期损坏」的进程级标记复位。
+         *
+         * corruptionHandled 是 @Volatile 伴生字段，生命周期跟着进程走；纯 JVM 单测里
+         * 同一个 JVM 会连跑多个用例，不复位就会让第二个用例看到第一个用例的残留状态，
+         * 从而误判「重复回调被忽略」这条断言。
+         */
+        @VisibleForTesting
+        internal fun resetCorruptionHandledForTests() {
+            synchronized(quarantineLock) {
+                corruptionHandled = false
+                quarantined.clear()
             }
         }
 

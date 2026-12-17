@@ -1,0 +1,197 @@
+package io.github.mangi.eta.agent.tool
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 运行时透视协议与结果整形：纯 JVM 用例，不触达 Android。 */
+class RuntimeInspectorProtocolTest {
+    @Test
+    fun textsUsesTreeWithBackgroundFriendlyDefaults() {
+        val request = RuntimeInspectorProtocol.buildRequest(
+            "texts",
+            "com.example.app",
+            JSONObject().put("package_name", "com.example.app"),
+        )
+        assertEquals("tree", request.getString("op"))
+        assertEquals("com.example.app", request.getString("pkg"))
+        val params = request.getJSONObject("params")
+        assertEquals(12, params.getInt("maxDepth"))
+        assertFalse(params.getBoolean("onlyFocused"))
+    }
+
+    @Test
+    fun treeHonoursOnlyFocusedAndDepthBounds() {
+        val request = RuntimeInspectorProtocol.buildRequest(
+            "tree",
+            "com.example.app",
+            JSONObject().put("only_focused", true).put("max_depth", 999),
+        )
+        val params = request.getJSONObject("params")
+        assertTrue(params.getBoolean("onlyFocused"))
+        assertEquals(32, params.getInt("maxDepth"))
+    }
+
+    @Test
+    fun viewBuildsViewMetaQuery() {
+        val request = RuntimeInspectorProtocol.buildRequest(
+            "view",
+            "com.example.app",
+            JSONObject().put("text", "提交").put("only_focused", true),
+        )
+        assertEquals("query", request.getString("op"))
+        val params = request.getJSONObject("params")
+        assertEquals("view", params.getJSONObject("root").getString("kind"))
+        assertEquals("提交", params.getJSONObject("root").getString("text"))
+        assertEquals("view_meta", params.getJSONArray("steps").getJSONObject(0).getString("op"))
+        assertFalse(params.getBoolean("collection"))
+    }
+
+    @Test
+    fun strsearchAndInstancesRequireArguments() {
+        val search = RuntimeInspectorProtocol.buildRequest(
+            "strsearch",
+            "com.example.app",
+            JSONObject().put("needle", "flag{").put("limit", 500),
+        )
+        assertEquals("strsearch", search.getString("op"))
+        assertEquals(100, search.getJSONObject("params").getInt("limit"))
+        assertFalse(search.getJSONObject("params").getBoolean("includeOwnerPreview"))
+
+        val instances = RuntimeInspectorProtocol.buildRequest(
+            "instances",
+            "com.example.app",
+            JSONObject().put("type", "*Session"),
+        )
+        assertEquals("instances", instances.getString("op"))
+        assertEquals("*Session", instances.getJSONObject("params").getString("type"))
+
+        var failed = false
+        try {
+            RuntimeInspectorProtocol.buildRequest("strsearch", "com.example.app", JSONObject())
+        } catch (ignored: IllegalArgumentException) {
+            failed = true
+        }
+        assertTrue(failed)
+    }
+
+    @Test
+    fun invalidPackageAndActionAreRejected() {
+        var failed = 0
+        try {
+            RuntimeInspectorProtocol.buildRequest("texts", "bad package name", JSONObject())
+        } catch (ignored: IllegalArgumentException) {
+            failed++
+        }
+        try {
+            RuntimeInspectorProtocol.buildRequest("raw", "com.example.app", JSONObject())
+        } catch (ignored: IllegalArgumentException) {
+            failed++
+        }
+        assertEquals(2, failed)
+    }
+
+    @Test
+    fun flattenTextsKeepsOnlyVisibleTextOrActionableNodes() {
+        val data = JSONObject().put(
+            "roots",
+            JSONArray().put(
+                JSONObject()
+                    .put("rootAddr", "0x10")
+                    .put("activityClass", "com.example.MainActivity")
+                    .put("hasWindowFocus", true)
+                    .put(
+                        "tree",
+                        JSONObject()
+                            .put("className", "android.view.ViewGroup")
+                            .put("addr", "0x20")
+                            .put("effectiveVisible", true)
+                            .put("clickable", false)
+                            .put(
+                                "children",
+                                JSONArray()
+                                    .put(
+                                        JSONObject()
+                                            .put("className", "android.widget.TextView")
+                                            .put("addr", "0x30")
+                                            .put("text", "列表项 A")
+                                            .put("effectiveVisible", true)
+                                            .put("screenBounds", JSONObject().put("left", 0).put("top", 10).put("right", 100).put("bottom", 30)),
+                                    )
+                                    .put(
+                                        JSONObject()
+                                            .put("className", "android.view.View")
+                                            .put("addr", "0x40")
+                                            .put("clickable", true)
+                                            .put("effectiveVisible", true)
+                                            .put("visibleBounds", JSONObject().put("left", 0).put("top", 40).put("right", 100).put("bottom", 80)),
+                                    )
+                                    .put(
+                                        JSONObject()
+                                            .put("className", "android.view.View")
+                                            .put("addr", "0x50")
+                                            .put("effectiveVisible", false)
+                                            .put("text", "不可见"),
+                                    ),
+                            ),
+                    ),
+            ),
+        )
+        val flattened = RuntimeInspectorProtocol.flattenTexts(data, maxNodes = 10)
+        val nodes = flattened.getJSONArray("roots").getJSONObject(0).getJSONArray("nodes")
+        assertEquals(2, nodes.length())
+        assertEquals("列表项 A", nodes.getJSONObject(0).getString("text"))
+        assertEquals(50, nodes.getJSONObject(0).getInt("center_x"))
+        assertEquals(20, nodes.getJSONObject(0).getInt("center_y"))
+        assertEquals("0x40", nodes.getJSONObject(1).getString("addr"))
+        assertTrue(nodes.getJSONObject(1).getBoolean("clickable"))
+        assertFalse(flattened.getBoolean("truncated"))
+
+        val limited = RuntimeInspectorProtocol.flattenTexts(data, maxNodes = 1)
+        assertTrue(limited.getBoolean("truncated"))
+        assertEquals(1, limited.getInt("node_count"))
+    }
+
+    @Test
+    fun compactTreeCapsBudgetAndDropsRawArtseekFields() {
+        val data = JSONObject()
+            .put("transformSource", "rendernode")
+            .put(
+                "roots",
+                JSONArray().put(
+                    JSONObject()
+                        .put("rootAddr", "0x10")
+                        .put(
+                            "tree",
+                            JSONObject()
+                                .put("className", "android.view.ViewGroup")
+                                .put("addr", "0x20")
+                                .put("superClasses", JSONArray().put("android.view.View"))
+                                .put("text", "")
+                                .put(
+                                    "children",
+                                    JSONArray()
+                                        .put(JSONObject().put("className", "android.widget.TextView").put("addr", "0x30").put("text", "A"))
+                                        .put(JSONObject().put("className", "android.widget.TextView").put("addr", "0x40").put("text", "B")),
+                                ),
+                        ),
+                ),
+            )
+        val compacted = RuntimeInspectorProtocol.compactTree(data, maxNodes = 2)
+        assertTrue(compacted.getBoolean("truncated"))
+        assertEquals("rendernode", compacted.getString("transform_source"))
+        val tree = compacted.getJSONArray("roots").getJSONObject(0).getJSONObject("tree")
+        assertFalse(tree.has("superClasses"))
+        assertEquals(1, tree.getJSONArray("children").length())
+        assertEquals("A", tree.getJSONArray("children").getJSONObject(0).getString("text"))
+    }
+
+    @Test
+    fun shellQuoteHandlesSingleQuote() {
+        assertEquals("'/data/app/lib/libartseek.so'", RuntimeInspectorProtocol.shellQuote("/data/app/lib/libartseek.so"))
+        assertEquals("'a'\\''b'", RuntimeInspectorProtocol.shellQuote("a'b"))
+    }
+}

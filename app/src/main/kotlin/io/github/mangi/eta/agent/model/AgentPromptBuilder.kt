@@ -258,6 +258,13 @@ internal object AgentPromptBuilder {
         if (roleplayContext == null) {
             custom?.let { value -> customPersonaMessage(value) }?.let(messages::put)
         }
+        if (availableToolNames?.contains("runtime_inspect") == true) {
+            messages.put(systemMessage(
+                "应用运行时透视已开启：需要快速提取长列表文本，或 observe_screen 因无障碍受限而节点为空 / 不完整（自绘、WebView 等）时，" +
+                    "可调用 runtime_inspect 只读目标应用的 ART 内存与原生 View 树；它不产生 observation_id，" +
+                    "节点动作仍先用 observe_screen 获取 observation_id，或用坐标 tap / tap_area 并写明 coordinate_space；操作后重新 observe_screen 复核。"
+            ))
+        }
         if (config.terminalTools) {
             messages.put(systemMessage(
                 "Eta 内置文件与终端工具。文件和命令共用本次运行的默认身份与工作区；已知路径可直接读取或写入，不必先查目录。" +

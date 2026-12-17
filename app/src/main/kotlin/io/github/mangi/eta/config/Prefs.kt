@@ -137,6 +137,11 @@ internal object Prefs {
         const val AGENT_RESOURCE_GATE_ENABLED = "agent_resource_gate_enabled"
         const val AGENT_RUNTIME_CONFIG_JSON = "agent_runtime_config_json"
         const val AGENT_VIRTUAL_DISPLAY_ENABLED = "agent_virtual_display_enabled"
+        /**
+         * 应用运行时透视：需 Root，经内置 artseek 零注入只读目标应用 ART 堆与原生 View 树。
+         * 默认关闭；关闭时工具目录不暴露 runtime_inspect，执行侧也拒绝。
+         */
+        const val AGENT_RUNTIME_INSPECTOR_ENABLED = "agent_runtime_inspector_enabled"
 
         /**
          * 悬浮胶囊的窗口坐标（像素）；-1 表示还没拖动过，用默认的「状态栏下方居中」。
@@ -175,6 +180,8 @@ internal object Prefs {
             // 默认关：后台虚拟屏会把常规 launch_app 的画面搬到独立 display，属于改变用户所见的行为，
             // 必须由用户在设置页显式开启。坐标工具已按 activeDisplayId 跟随该屏，开启后 AI 可正常操作。
             AGENT_VIRTUAL_DISPLAY_ENABLED to false,
+            // 默认关：读取其他应用进程内存属于高权限能力，需用户在设置页显式开启并已授权 Root。
+            AGENT_RUNTIME_INSPECTOR_ENABLED to false,
             // 必须显式登记默认值：isEnabled 对未登记键回退 true，漏登记会让「降级」默认全开。
             OVERLAY_FLUID_DOWNGRADE to false,
         )
@@ -190,6 +197,7 @@ internal object Prefs {
             AGENT_AUTO_COMPACTION_ENABLED,
             AGENT_SUBAGENT_ENABLED,
             AGENT_VIRTUAL_DISPLAY_ENABLED,
+            AGENT_RUNTIME_INSPECTOR_ENABLED,
             // 「流体云通知降级」同口径：设置页写本地、reconcile 推送到 RemotePreferences，
             // hook 侧（vivo Copilot 进程）Prefs.fluidDowngradeEnabled 才读得到。
             OVERLAY_FLUID_DOWNGRADE,

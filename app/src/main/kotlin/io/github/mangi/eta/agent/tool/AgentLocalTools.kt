@@ -182,6 +182,7 @@ internal class AgentLocalTools(
         supportsImageInput = supportsImageInput,
     )
     private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
+    private val runtimeInspector = ArtseekRuntimeInspector(context, rootCommandExecutor)
     private val structuredDeviceTools = AgentStructuredDeviceTools(
         context = context,
         logger = logger,
@@ -433,6 +434,7 @@ internal class AgentLocalTools(
                     else textResult(webTools.execute(toolCall.name, args))
                 }
                 "observe_screen" -> observeScreen(args)
+                "runtime_inspect" -> textResult(runtimeInspector.execute(args))
                 "tap" -> afterAction(tap(args))
                 "tap_area" -> afterAction(tapArea(args))
                 "tap_smart" -> textResult(

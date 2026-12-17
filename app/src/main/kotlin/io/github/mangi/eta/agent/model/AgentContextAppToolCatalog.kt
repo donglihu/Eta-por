@@ -155,5 +155,102 @@ internal object AgentContextAppToolCatalog {
                         )
                 )
             )
+            .put(
+                AgentToolSchema.function(
+                    name = "runtime_inspect",
+                    description = "应用运行时透视（需 Root 且已在设置中开启；默认关闭）：零注入、只读地读取目标应用正在运行进程的 ART 堆与原生 View 树，不依赖无障碍服务；" +
+                        "适合快速提取长列表文本，或在无障碍节点为空、受限、WebView / 自绘界面时观察页面结构。" +
+                        "action：texts（默认，扁平文本与可点/可滚控件列表，推荐列表提取）；tree（原生 View 层级）；roots（活动与窗口根）；" +
+                        "view（按 text / desc / class_name / a11y_view_id 定位控件并返回布局元数据）；strsearch（搜索堆内字符串）；" +
+                        "instances（按类名扫描全部存活实例）。坐标为屏幕像素；结果为只读快照，不产生 observation_id；" +
+                        "需要节点动作时先用 observe_screen 获取 observation_id，或用坐标 tap / tap_area 并写明 coordinate_space；操作后重新 observe_screen 复核。目标应用必须正在运行。",
+                    parameters = JSONObject()
+                        .put("type", "object")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put(
+                                    "package_name",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("description", "目标应用包名，例如 com.tencent.mobileqq")
+                                )
+                                .put(
+                                    "action",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("enum", JSONArray().put("texts").put("tree").put("roots").put("view").put("strsearch").put("instances"))
+                                        .put("description", "读取类型，默认 texts")
+                                )
+                                .put(
+                                    "only_focused",
+                                    JSONObject()
+                                        .put("type", "boolean")
+                                        .put("description", "仅当前焦点窗口，默认 false（后台虚拟屏或目标不在前台时保持 false）")
+                                )
+                                .put(
+                                    "max_depth",
+                                    JSONObject()
+                                        .put("type", "integer")
+                                        .put("minimum", 1)
+                                        .put("maximum", 32)
+                                        .put("description", "tree / texts 的最大遍历深度，默认 8（texts 默认 12）")
+                                )
+                                .put(
+                                    "max_nodes",
+                                    JSONObject()
+                                        .put("type", "integer")
+                                        .put("minimum", 1)
+                                        .put("maximum", 400)
+                                        .put("description", "tree / texts 最多返回节点数，默认 120")
+                                )
+                                .put(
+                                    "text",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("description", "view 定位用：目标控件文本（可部分匹配）")
+                                )
+                                .put(
+                                    "desc",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("description", "view 定位用：目标控件 contentDescription")
+                                )
+                                .put(
+                                    "class_name",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("description", "view 定位用：类名（点号或 JNI 描述符）")
+                                )
+                                .put(
+                                    "a11y_view_id",
+                                    JSONObject()
+                                        .put("type", "integer")
+                                        .put("description", "view 定位用：a11yViewId（来自 tree / texts 输出）")
+                                )
+                                .put(
+                                    "needle",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("description", "strsearch 必填：要搜索的堆内字符串")
+                                )
+                                .put(
+                                    "type",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("description", "instances 必填：点号类名、JNI 描述符或 * 通配（如 *Session）")
+                                )
+                                .put(
+                                    "limit",
+                                    JSONObject()
+                                        .put("type", "integer")
+                                        .put("minimum", 1)
+                                        .put("maximum", 100)
+                                        .put("description", "strsearch / instances 最多返回条数，默认 20")
+                                )
+                        )
+                        .put("required", JSONArray().put("package_name"))
+                )
+            )
     }
 }
