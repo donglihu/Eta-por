@@ -629,6 +629,9 @@ internal class AgentRuntimeRunExecutor(
                     // 压缩会把历史里的记忆写入摘要掉，下一轮需要重新注入最新记忆。
                     ConversationMemoryPins.forget(conversationId)
                     val committed = snapshot.copy(operationId = request.runId)
+                    // 快照边界与同一时刻的 transcript 必须一起落库：saveTranscript 有 400K 字符节流，
+                    // 只写快照会让库里的 transcript 比边界短，恢复时发生边界越界崩溃。
+                    AgentRunCheckpointStore.saveTranscript(appContext, request.runId, session.transcript, force = true)
                     AgentRunCheckpointStore.saveContext(appContext, request.runId, committed)
                     session.updateContext(committed)
                 },

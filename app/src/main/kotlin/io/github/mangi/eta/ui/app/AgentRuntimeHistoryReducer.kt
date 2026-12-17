@@ -35,8 +35,10 @@ internal object AgentRuntimeHistoryReducer {
             val users = state.history.indices.filter { state.history[it].role == "user" }
             val laterHistory = if (extra > 0) state.history.drop(users.takeLast(extra).first()) else emptyList()
             // 快照与 transcript 独立落盘；崩溃时仍须接上快照之后已完成的批次。
-            val covered = validSnapshot.consumedTranscriptMessages ?: additions.size
-            require(covered in 0..additions.size || additions.isEmpty()) { "Invalid context transcript boundary" }
+            // 旧 checkpoint / 还原备份里 transcript 可能比快照边界短（落盘节流或旧数据），
+            // 此时 additions 全是快照之前的旧前缀，按边界夹紧即可，不能抛异常把启动恢复打崩。
+            val covered = (validSnapshot.consumedTranscriptMessages ?: additions.size)
+                .coerceIn(0, additions.size)
             validSnapshot.messages + additions.drop(covered) + laterHistory + pendingSupplements
         } else state.history + additions + pendingSupplements
         return Outcome(

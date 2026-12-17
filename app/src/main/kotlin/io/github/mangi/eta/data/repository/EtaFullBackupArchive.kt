@@ -205,6 +205,14 @@ internal object EtaFullBackupArchive {
     internal fun isSqliteSidecar(relativePath: String): Boolean =
         SQLITE_SIDECAR_SUFFIXES.any { relativePath.endsWith(it, ignoreCase = true) }
 
+    /** 被隔离的坏库/探测失败副本后缀：`eta.db.broken-<ts>`、`.probefail-<ts>`。 */
+    private val QUARANTINE_MARKERS = listOf(".broken-", ".probefail-")
+
+    /** 是否是 databases/ 下被隔离的旧库副本：既不进备份包，还原时也不铺回。 */
+    internal fun isQuarantinedDatabase(relativePath: String): Boolean =
+        relativePath.startsWith("databases/") &&
+            QUARANTINE_MARKERS.any { relativePath.contains(it, ignoreCase = true) }
+
     /**
      * 导出时是否收录这个相对路径（纯逻辑，可直接在 JVM 上断言）。
      *
@@ -216,6 +224,7 @@ internal object EtaFullBackupArchive {
         relative.isNotBlank() &&
             !relative.contains("..") &&
             !isSqliteSidecar(relative) &&
+            !isQuarantinedDatabase(relative) &&
             !excluded(relative, includeLinuxEnvironment)
 
     /** 还原时对单个归档条目的处置。 */
@@ -233,6 +242,7 @@ internal object EtaFullBackupArchive {
     /** 单个归档条目的处置（纯逻辑）。 */
     internal fun restoreDecision(relative: String, includeLinuxEnvironment: Boolean = false): RestoreDecision = when {
         relative.isBlank() || relative.contains("..") -> RestoreDecision.DROP_OTHER
+        isQuarantinedDatabase(relative) -> RestoreDecision.DROP_OTHER
         isSqliteSidecar(relative) -> RestoreDecision.DROP_SIDECAR
         excluded(relative, includeLinuxEnvironment) -> RestoreDecision.DROP_OTHER
         else -> RestoreDecision.KEEP

@@ -63,6 +63,25 @@ class EtaFullBackupWalConsistencyTest {
     }
 
     @Test
+    fun quarantinedDatabaseCopiesAreExcludedFromBackupAndRestore() {
+        listOf(
+            "databases/eta.db.broken-20261217-082445",
+            "databases/eta.db.probefail-20261217-082445",
+            "databases/eta.db.broken-20261217-082445-wal",
+        ).forEach { relative ->
+            assertTrue("$relative 应识别为隔离库副本", EtaFullBackupArchive.isQuarantinedDatabase(relative))
+            assertFalse("$relative 不能进备份包", EtaFullBackupArchive.shouldExport(relative))
+            assertEquals(
+                "$relative 还原时必须丢弃",
+                EtaFullBackupArchive.RestoreDecision.DROP_OTHER,
+                EtaFullBackupArchive.restoreDecision(relative),
+            )
+        }
+        assertTrue(EtaFullBackupArchive.shouldExport("databases/eta.db"))
+        assertEquals(EtaFullBackupArchive.RestoreDecision.KEEP, EtaFullBackupArchive.restoreDecision("databases/eta.db"))
+    }
+
+    @Test
     fun exportRejectsSidecarEvenWhenLinuxEnvironmentIncluded() {
         assertFalse(EtaFullBackupArchive.shouldExport("databases/eta.db-wal", includeLinuxEnvironment = true))
     }

@@ -72,6 +72,23 @@ class AgentRuntimeHistoryReducerTest {
     }
 
     @Test
+    fun shortStoredTranscriptClampsSnapshotBoundaryInsteadOfCrashing() {
+        val original = AgentModelClient.ConversationMessage("user", "旧约束")
+        val summary = AgentModelClient.ConversationMessage("assistant", "摘要", contextSummary = true, compactedUserTurns = 12)
+        val snapshot = io.github.mangi.eta.agent.model.AgentContextSnapshot(
+            operationId = "run-x", messages = listOf(summary), consumedUserTurns = 12,
+            coveredUserTurns = 12, consumedTranscriptMessages = 60,
+        )
+        val state = AgentChatUiState(emptyList(), history = listOf(original), journal = listOf(original),
+            input = "", isStreaming = true, thinkingEnabled = false)
+        val result = AgentRuntimeHistoryReducer.apply(
+            state, "run-x", listOf(AgentModelClient.ConversationMessage("assistant", "前序")), snapshot,
+        ).state
+        assertEquals(listOf(summary), result.history)
+        assertEquals(listOf(original, AgentModelClient.ConversationMessage("assistant", "前序")), result.journal)
+    }
+
+    @Test
     fun recoveryThenLiveDeliveryCommitsTranscriptOnlyOnce() {
         val initial = AgentChatUiState(
             messages = emptyList(),
