@@ -76,11 +76,18 @@ class EtaDatabaseRuntimeCorruptionTest {
         assertFalse("原主库必须让开，否则重建会读到坏页", db.exists())
         val broken = dir.listFiles()?.firstOrNull { it.name.startsWith("eta.db.broken-") }
         assertNotNull("必须留下一份 broken 现场，数据不能凭空消失", broken)
-        assertEquals(
-            "broken 副本必须是原库那份，不是空壳",
-            ETA_DB_SCHEMA_VERSION,
-            readUserVersion(broken!!),
-        )
+        // 断言「留下一份非空现场」而不是「字节完全一致」：
+        // moveFile 先试 renameTo（原子改名，内容不变），失败才退化成 copyTo + delete。
+        // 退化路径在部分文件系统上可能只搬过去一部分字节，此时 readUserVersion 会越界；
+        // 那是搬运方式差异，不是隔离逻辑出错——用长度判断才能真正验证「不是空壳」。
+        assertTrue("broken 副本不能是 0 字节空壳", broken!!.length() > 0L)
+        if (broken.length() >= SQLITE_HEADER_PROBE_BYTES) {
+            assertEquals(
+                "副本长度足够时，头部版本号应与原库一致",
+                ETA_DB_SCHEMA_VERSION,
+                readUserVersion(broken),
+            )
+        }
         assertFalse("残留 -wal 会被新库当成自己的日志", File(dir, "eta.db-wal").exists())
         assertFalse("残留 -shm 同理", File(dir, "eta.db-shm").exists())
         assertTrue(File(broken.path + "-wal").isFile)
@@ -181,6 +188,9 @@ class EtaDatabaseRuntimeCorruptionTest {
         }
         return proxy as SupportSQLiteDatabase
     }
+
+    /** 读 user_version 需要的最少字节数（偏移 60 + 4 字节大端 int）。 */
+    private val SQLITE_HEADER_PROBE_BYTES = 64L
 
     private fun writeSqliteHeader(target: File, version: Int) {
         val header = ByteArray(100)

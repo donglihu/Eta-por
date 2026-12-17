@@ -34,6 +34,8 @@ class PrefsDefaultsTest {
                 // 默认关是刻意的：坐标工具尚未消费 activeDisplayId，后台画布对用户不可见、对模型点不着，
                 // 只有用户在设置页显式开启后才走虚拟屏（第三轮复审必修 1）。
                 Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED to false,
+                // 运行时探针同样默认关：它是调试向能力，需用户在工具页显式开启。
+                Prefs.Keys.AGENT_RUNTIME_INSPECTOR_ENABLED to false,
             Prefs.Keys.OVERLAY_FLUID_DOWNGRADE to false,
             ),
             Prefs.Keys.BOOLEAN_DEFAULTS,
@@ -107,6 +109,7 @@ class PrefsDefaultsTest {
                 // 该键必须留在 LOCAL_AGENT_KEYS：设置页写本地、reconcile 推送到 RemotePreferences，
                 // hook 侧 Prefs.isEnabled 才读得到（见 Prefs.isEnabled 的 localAgent ?: remote 分支）。
                 Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED,
+                Prefs.Keys.AGENT_RUNTIME_INSPECTOR_ENABLED,
             Prefs.Keys.OVERLAY_FLUID_DOWNGRADE,
             ),
             Prefs.Keys.LOCAL_AGENT_KEYS,
