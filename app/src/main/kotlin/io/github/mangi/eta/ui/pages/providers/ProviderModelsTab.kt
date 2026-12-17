@@ -115,7 +115,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.rounded.DeleteOutline
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 
-private val editableReasoningEfforts = listOf(
+internal val editableReasoningEfforts = listOf(
     ReasoningEffort.OFF,
     ReasoningEffort.MINIMAL,
     ReasoningEffort.LOW,
@@ -130,31 +130,6 @@ private val editableReasoningEfforts = listOf(
  * 不会越过真实上限。
  */
 internal val contextWindowPresets = listOf(128_000, 200_000, 256_000, 1_000_000)
-
-private val modelDialogBodyMaxHeight = 520.dp
-private val modelDialogChromeHeight = 112.dp
-
-private fun Modifier.modelDialogScrollableBody(): Modifier = layout { measurable, constraints ->
-    // 从弹窗实际约束中为标题、间距和操作栏让出空间，避免横屏时底部按钮被内容挤出边界。
-    val fallbackMaxHeight = modelDialogBodyMaxHeight.roundToPx()
-    val reservedHeight = modelDialogChromeHeight.roundToPx()
-    val maxHeight = if (constraints.hasBoundedHeight) {
-        (constraints.maxHeight - reservedHeight)
-            .coerceAtLeast(1)
-            .coerceAtMost(fallbackMaxHeight)
-    } else {
-        fallbackMaxHeight
-    }
-    val placeable = measurable.measure(
-        constraints.copy(
-            minHeight = constraints.minHeight.coerceAtMost(maxHeight),
-            maxHeight = maxHeight,
-        ),
-    )
-    layout(placeable.width, placeable.height) {
-        placeable.place(0, 0)
-    }
-}
 
 internal fun contextWindowInputError(
     value: String,
@@ -181,6 +156,7 @@ internal fun ProviderModelsTab(
     scope: CoroutineScope,
     scrollBehavior: ScrollBehavior,
     contentSidePadding: Dp,
+    onOpenModelEditor: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val fetchScope = rememberCoroutineScope()
@@ -188,9 +164,6 @@ internal fun ProviderModelsTab(
     var isFetching by remember { mutableStateOf(false) }
     var isMutatingModel by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    var editingModel by remember { mutableStateOf<Model?>(null) }
-    var isCreatingModel by remember { mutableStateOf(false) }
-    var editorError by remember { mutableStateOf<String?>(null) }
     var modelPendingDelete by remember { mutableStateOf<Model?>(null) }
     var selectionMode by remember(provider.id) { mutableStateOf(false) }
     // 退出多选时不清空已选集合：编辑栏和删除按钮还在退场动画里，清空会让数量闪成 0。
@@ -337,15 +310,7 @@ internal fun ProviderModelsTab(
                                     tint = EtaPreferenceColors.Blue,
                                 )
                             },
-                            onClick = {
-                                editorError = null
-                                isCreatingModel = true
-                                editingModel = Model(
-                                    id = "",
-                                    modelId = "",
-                                    displayName = context.getString(R.string.page_custom_model_25be0f),
-                                )
-                            },
+                            onClick = { onOpenModelEditor(null) },
                         )
                         message?.let {
                             EtaPreferenceDivider(hasLeading = false)
@@ -437,11 +402,7 @@ internal fun ProviderModelsTab(
                                 selectionMode = true
                                 selectedModelIds = setOf(model.id)
                             },
-                            onEdit = {
-                                editorError = null
-                                isCreatingModel = false
-                                editingModel = model
-                            },
+                            onEdit = { onOpenModelEditor(model.id) },
                             onSetCurrent = {
                                 scope.launch {
                                     try {
@@ -492,44 +453,6 @@ internal fun ProviderModelsTab(
                 onDelete = { showBatchDeleteDialog = true },
             )
         }
-    }
-
-    editingModel?.let { model ->
-        ModelEditDialog(
-            nativeGemini = provider is GeminiProviderSetting,
-            model = model,
-            isNew = isCreatingModel,
-            isSaving = isMutatingModel,
-            error = editorError,
-            onDismiss = {
-                if (!isMutatingModel) editingModel = null
-            },
-            onSubmit = { updated ->
-                if (isMutatingModel) return@ModelEditDialog
-                scope.launch {
-                    isMutatingModel = true
-                    editorError = null
-                    try {
-                        val saved = ModelRepository.saveModel(provider.id, updated)
-                        RuntimeConfigRepository.syncToRemotePreferences(EtaApp.serviceInstance)
-                        editingModel = null
-                        message = context.getString(R.string.provider_model_saved, saved.displayName)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (throwable: Throwable) {
-                        editorError = throwable.message ?: context.getString(R.string.page_save_failed_40525a)
-                    } finally {
-                        isMutatingModel = false
-                    }
-                }
-            },
-            onDelete = if (isCreatingModel) null else {
-                {
-                    modelPendingDelete = model
-                    editingModel = null
-                }
-            },
-        )
     }
 
     modelPendingDelete?.let { model ->
@@ -869,333 +792,6 @@ private fun ModelListItem(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ModelEditDialog(
-    nativeGemini: Boolean,
-    model: Model,
-    isNew: Boolean,
-    isSaving: Boolean,
-    error: String?,
-    onDismiss: () -> Unit,
-    onSubmit: (Model) -> Unit,
-    onDelete: (() -> Unit)?,
-) {
-    val context = LocalContext.current
-    var displayName by remember(model.id, isNew) { mutableStateOf(model.displayName) }
-    var modelId by remember(model.id, isNew) { mutableStateOf(model.modelId) }
-    var contextWindowOverrideText by remember(model.id, isNew) {
-        // 早先拉取、未写入窗口的模型也带着远端标注，打开编辑时直接预填。
-        mutableStateOf((model.contextWindowOverride ?: model.contextWindow)?.toString().orEmpty())
-    }
-    // 最大输出长度覆写：留空回落目录值（目录值未落库时即不主动下发）。
-    var outputTokensOverrideText by remember(model.id, isNew) {
-        mutableStateOf(model.outputTokensOverride?.toString().orEmpty())
-    }
-    // 远端没给能力元数据时（自定义/第三方提供商），按模型家族推断一份，预填到编辑页。
-    // 只是预填：用户仍可逐项改，保存前能看到具体勾了哪些档位。
-    val inferredCapabilities = remember(model.id, isNew) {
-        if (model.effectiveReasoningCapabilities == null) {
-            io.github.mangi.eta.data.model.ModelReasoningInference.infer(model.modelId)
-        } else {
-            null
-        }
-    }
-    var reasoningOverrideActive by remember(model.id, isNew) {
-        mutableStateOf(
-            model.reasoningOverride != null ||
-                model.reasoningCapabilitiesOverride != null ||
-                inferredCapabilities != null
-        )
-    }
-    var reasoningEnabled by remember(model.id, isNew) {
-        mutableStateOf(model.supportsReasoning || inferredCapabilities != null)
-    }
-    var selectedReasoningEfforts by remember(model.id, isNew) {
-        val base = model.effectiveReasoningCapabilities ?: inferredCapabilities
-        mutableStateOf(
-            base?.selectableEfforts?.toSet().orEmpty() + ReasoningEffort.DEFAULT
-        )
-    }
-    val contextError = contextWindowInputError(contextWindowOverrideText)
-    val geminiCapabilities = if (nativeGemini) GeminiModelCapabilities.requestReasoningCapabilities(modelId) else null
-
-    fun resetAutomaticReasoning() {
-        reasoningOverrideActive = false
-        reasoningEnabled = model.reasoning == true
-        selectedReasoningEfforts = model.reasoningCapabilities
-            ?.selectableEfforts
-            ?.toSet()
-            .orEmpty() + ReasoningEffort.DEFAULT
-    }
-
-    fun updated(): Model = model.copy(
-        displayName = displayName.trim(),
-        modelId = modelId.trim(),
-        contextWindowOverride = contextWindowOverrideText.trim()
-            .takeIf(String::isNotEmpty)
-            ?.toInt(),
-        outputTokensOverride = outputTokensOverrideText.trim()
-            .takeIf(String::isNotEmpty)
-            ?.toInt(),
-        reasoningOverride = reasoningEnabled.takeIf { reasoningOverrideActive && geminiCapabilities == null },
-        reasoningCapabilitiesOverride = if (reasoningOverrideActive && reasoningEnabled && geminiCapabilities == null) {
-            val canDisable = ReasoningEffort.OFF in selectedReasoningEfforts
-            (model.effectiveReasoningCapabilities ?: ModelReasoningCapabilities()).copy(
-                supportedEfforts = editableReasoningEfforts.filter { effort ->
-                    effort != ReasoningEffort.OFF && effort in selectedReasoningEfforts
-                },
-                defaultEffort = model.effectiveReasoningCapabilities
-                    ?.defaultEffort
-                    ?.takeIf { it in selectedReasoningEfforts },
-                defaultEnabled = true,
-                mandatory = !canDisable,
-                canDisable = canDisable,
-            )
-        } else {
-            null
-        },
-    )
-
-    EtaOverlayDialog(
-        show = true,
-        title = if (isNew) context.getString(R.string.page_add_model_532a64) else context.getString(R.string.page_edit_model_29e31e),
-        onDismissRequest = { if (!isSaving) onDismiss() },
-    ) {
-        Column {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .modelDialogScrollableBody()
-                    .scrollEndHaptic()
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                TextField(
-                    value = displayName,
-                    onValueChange = { displayName = it },
-                    label = stringResource(R.string.ui_display_name_ed16be),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                TextField(
-                    value = modelId,
-                    onValueChange = { modelId = it },
-                    label = "Model ID",
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Ascii,
-                        imeAction = ImeAction.Next,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                TextField(
-                    value = contextWindowOverrideText,
-                    onValueChange = { value -> contextWindowOverrideText = value.filter(Char::isDigit) },
-                    label = stringResource(R.string.ui_context_length_tokens_227860),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Done,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                val contextValue = contextWindowOverrideText.toIntOrNull()
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 10.dp),
-                ) {
-                    contextWindowPresets.forEach { preset ->
-                        EtaChoiceChip(
-                            text = formatCompactTokenCount(preset),
-                            selected = contextValue == preset,
-                            onClick = { contextWindowOverrideText = preset.toString() },
-                            enabled = !isSaving,
-                        )
-                    }
-                }
-                Text(
-                    text = when {
-                        contextWindowOverrideText.isBlank() ->
-                            stringResource(R.string.provider_context_window_hint)
-                        contextError != null ->
-                            stringResource(R.string.provider_context_window_invalid)
-                        contextValue != null && contextValue !in contextWindowPresets ->
-                            stringResource(R.string.provider_context_window_value, formatCompactTokenCount(contextValue))
-                        else -> stringResource(R.string.provider_context_window_usage)
-                    },
-                    style = MiuixTheme.textStyles.footnote2,
-                    color = if (contextError != null && contextWindowOverrideText.isNotBlank()) {
-                        StatusError
-                    } else {
-                        MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    },
-                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                TextField(
-                    value = outputTokensOverrideText,
-                    onValueChange = { value -> outputTokensOverrideText = value.filter(Char::isDigit) },
-                    label = "最大输出长度（token，可选）",
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Done,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = "留空沿用目录默认；运行时按上下文窗口余量自动收紧，避免长对话超窗 400。",
-                    style = MiuixTheme.textStyles.footnote2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                // 弹窗内不再套卡片：卡片与弹窗同色看不出边界，内边距只会让这一段错开左缘。
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = !isSaving && geminiCapabilities == null) {
-                            reasoningOverrideActive = true
-                            reasoningEnabled = !reasoningEnabled
-                        }
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (geminiCapabilities != null && !geminiCapabilities.mandatory) "思考档位使用 Default"
-                                else stringResource(R.string.ui_support_thinking_5b9e4c),
-                            style = MiuixTheme.textStyles.body1,
-                            color = MiuixTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = if (geminiCapabilities != null) {
-                                if (geminiCapabilities.mandatory) "该模型必须思考，不支持 Off；Default 使用模型默认档位。"
-                                else "尚未确认该模型的思考档位；仅使用 Default，不发送自定义思考档位。"
-                            } else if (reasoningOverrideActive) {
-                                if (inferredCapabilities != null) {
-                                    "档位按模型名推断（非官方元数据）；请按网关实际能力核对后再保存。"
-                                } else {
-                                    stringResource(R.string.page_covered_model_automatic_capabilities_3fa7d4)
-                                }
-                            } else {
-                                stringResource(
-                                    if (model.reasoning == true) {
-                                        R.string.provider_auto_reasoning_detected
-                                    } else {
-                                        R.string.provider_auto_reasoning_unknown
-                                    },
-                                )
-                            },
-                            style = MiuixTheme.textStyles.footnote2,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    EtaSwitch(
-                        checked = geminiCapabilities != null || reasoningEnabled,
-                        onCheckedChange = { enabled ->
-                            reasoningOverrideActive = true
-                            reasoningEnabled = enabled
-                        },
-                        enabled = !isSaving && geminiCapabilities == null,
-                    )
-                }
-                if (geminiCapabilities != null || reasoningEnabled) {
-                    // Default 始终可用（交给模型或 Provider 决定），不作为可选项展示。
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 10.dp),
-                    ) {
-                        (geminiCapabilities?.supportedEfforts ?: editableReasoningEfforts).forEach { effort ->
-                            val checked = geminiCapabilities != null || effort in selectedReasoningEfforts
-                            EtaChoiceChip(
-                                text = effort.displayName,
-                                selected = checked,
-                                onClick = {
-                                    reasoningOverrideActive = true
-                                    selectedReasoningEfforts = if (checked) {
-                                        selectedReasoningEfforts - effort
-                                    } else {
-                                        selectedReasoningEfforts + effort
-                                    }
-                                },
-                                enabled = !isSaving && geminiCapabilities == null,
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = if (nativeGemini) "Gemini 原生连接只发送已确认支持的思考档位。"
-                        else stringResource(R.string.ui_only_check_the_ranges_actually_supported_by_the_mode_2c343d),
-                    style = MiuixTheme.textStyles.footnote2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
-                )
-                error?.let { message ->
-                    Text(
-                        text = message,
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = StatusError,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-                if (reasoningOverrideActive || onDelete != null) {
-                    // 文字链接保持轻量外观，但点击区扩展到 40dp 高，避免在弹窗底部误触。
-                    Row(
-                        modifier = Modifier.padding(top = 4.dp).offset(x = (-4).dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (reasoningOverrideActive) {
-                            Text(
-                                text = stringResource(R.string.ui_restore_automatic_8d4e1e),
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(
-                                        enabled = !isSaving,
-                                        onClick = ::resetAutomaticReasoning,
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                            )
-                        }
-                        onDelete?.let { delete ->
-                            Text(
-                                text = stringResource(R.string.ui_delete_model_cf24da),
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.error,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = !isSaving, onClick = delete)
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        MiuixDialogActions(
-            confirmText = if (isSaving) context.getString(R.string.page_saving_d70d42) else context.getString(R.string.page_save_fadf24),
-            confirmEnabled = !isSaving &&
-                displayName.isNotBlank() &&
-                modelId.isNotBlank() &&
-                contextError == null,
-            cancelEnabled = !isSaving,
-            onCancel = onDismiss,
-            onConfirm = { onSubmit(updated()) },
-            modifier = Modifier.padding(top = 16.dp),
-        )
     }
 }
 

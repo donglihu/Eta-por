@@ -59,6 +59,7 @@ import io.github.mangi.eta.ui.components.MiuixScaffoldPage
 import io.github.mangi.eta.ui.components.StatusError
 import io.github.mangi.eta.ui.components.StatusSuccess
 import io.github.mangi.eta.ui.layout.horizontalCutoutPadding
+import io.github.mangi.eta.ui.navigation.AppRoute
 import io.github.mangi.eta.ui.navigation.NewProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -76,6 +77,7 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 internal fun ModelProviderDetailScreen(
     providerId: String? = null,
     newType: NewProviderType? = null,
+    onNavigate: (AppRoute) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -179,6 +181,9 @@ internal fun ModelProviderDetailScreen(
                             scope = scope,
                             scrollBehavior = scrollBehavior,
                             contentSidePadding = sidePadding,
+                            onOpenModelEditor = { modelId ->
+                                onNavigate(AppRoute.ModelEditor(initial.id, modelId))
+                            },
                         )
                     }
                 }

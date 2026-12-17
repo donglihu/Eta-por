@@ -114,6 +114,51 @@ internal fun ContextUsagePanelContent(
                 )
             }
         }
+        // 全会话累计统计投影（移植上游 72a08c84b 的统计口径切片）：窗口内消息折叠，逐项按有数据才展示。
+        usage.sessionStats?.let { stats ->
+            if (stats.hasTokenUsage || stats.hasPerformanceStats || stats.compactionCount > 0) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "会话累计",
+                    style = MiuixTheme.textStyles.body1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Spacer(Modifier.height(8.dp))
+                if (stats.turns > 0 || stats.steps > 0) {
+                    SessionStatRow("轮次 / 步骤", "${stats.turns} 轮 · ${stats.steps} 步")
+                }
+                if (stats.hasTokenUsage) {
+                    SessionStatRow("累计 Token", "~${compactLongTokens(stats.totalTokens)}")
+                    if (stats.promptTokens > 0L && stats.cachedTokens > 0L) {
+                        val hit = stats.cachedTokens.toDouble() / stats.promptTokens.toDouble() * 100.0
+                        SessionStatRow("缓存命中率", String.format(Locale.US, "%.0f%%", hit))
+                    }
+                    if (stats.uncachedInputTokens > 0L) {
+                        SessionStatRow("未缓存输入", "~${compactLongTokens(stats.uncachedInputTokens)}")
+                    }
+                    if (stats.cachedTokens > 0L) {
+                        SessionStatRow("缓存读取", "~${compactLongTokens(stats.cachedTokens)}")
+                    }
+                    if (stats.outputTokens > 0L) {
+                        SessionStatRow("输出", "~${compactLongTokens(stats.outputTokens)}")
+                    }
+                }
+                if (stats.hasPerformanceStats) {
+                    if (stats.llmMs > 0L) SessionStatRow("模型用时", formatDuration(stats.llmMs))
+                    if (stats.toolMs > 0L) SessionStatRow("工具用时", formatDuration(stats.toolMs))
+                    if (stats.ttftSteps > 0) {
+                        SessionStatRow("首 token 平均", formatDuration(stats.ttftMs / stats.ttftSteps))
+                    }
+                    if (stats.decodeMs > 0L && stats.decodeTokens > 0L) {
+                        val tps = stats.decodeTokens.toDouble() / (stats.decodeMs.toDouble() / 1_000.0)
+                        SessionStatRow("输出速度", "${roundToInt(tps)} tok/s")
+                    }
+                }
+                if (stats.compactionCount > 0) {
+                    SessionStatRow("上下文压缩", "${stats.compactionCount} 次")
+                }
+            }
+        }
         if (canCompact) {
             Spacer(Modifier.height(12.dp))
             TextButton(
@@ -385,6 +430,32 @@ private fun LegendRow(color: Color, label: String, value: String) {
             color = MiuixTheme.colorScheme.onSurface,
         )
     }
+}
+
+@Composable
+private fun SessionStatRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = value,
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+/** 长整型 token 合计的紧凑写法：超过 Int 范围直接走 M 档，避免溢出。 */
+private fun compactLongTokens(value: Long): String = when {
+    value <= Int.MAX_VALUE -> compactTokens(value.toInt())
+    else -> trimZero(value / 1_000_000.0) + "M"
 }
 
 /** 构成条上工具定义与对话消息的固定色：与系统提示词的灰形成三档区分。 */

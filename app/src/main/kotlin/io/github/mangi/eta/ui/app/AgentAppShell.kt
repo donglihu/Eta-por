@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,8 @@ import io.github.mangi.eta.agent.model.LocalToolProfileStore
 import io.github.mangi.eta.ui.components.WorkspaceShiftHost
 import io.github.mangi.eta.ui.components.AdaptiveTopAppBar
 import io.github.mangi.eta.ui.components.CharacterAvatar
+import io.github.mangi.eta.ui.components.ConversationPaneAnchor
+import io.github.mangi.eta.ui.components.ConversationPaneState
 import io.github.mangi.eta.ui.components.ConversationSidePaneScaffold
 import io.github.mangi.eta.ui.components.MiuixBackButton
 import io.github.mangi.eta.ui.components.RoleplayChatUi
@@ -60,6 +63,7 @@ import io.github.mangi.eta.ui.components.rememberTopBarBackdrop
 import io.github.mangi.eta.ui.components.topBarContainerColor
 import io.github.mangi.eta.ui.model.ConversationPaneUiState
 import io.github.mangi.eta.ui.model.ConversationSummaryUi
+import kotlinx.coroutines.launch
 import io.github.mangi.eta.ui.navigation.AppRoute
 import io.github.mangi.eta.ui.onboarding.OnboardingHost
 import io.github.mangi.eta.ui.onboarding.SurfaceKey
@@ -91,10 +95,8 @@ internal fun AgentAppShell(
     currentRoute: AppRoute?,
     isCurrentRoute: Boolean,
     conversationPaneState: ConversationPaneUiState?,
-    isConversationPaneOpen: Boolean,
+    conversationPaneController: ConversationPaneState,
     onBack: () -> Unit,
-    onOpenConversationPane: () -> Unit,
-    onDismissConversationPane: () -> Unit,
     onSearchConversations: (String) -> Unit,
     onNewConversation: () -> Unit,
     onNewConversationInCategory: (String?) -> Unit = { _ -> onNewConversation() },
@@ -129,10 +131,6 @@ internal fun AgentAppShell(
     /** 工作区面板打开时，只把顶栏以下的内容左移，顶栏那一行保持原样。 */
     workspaceShifted: Boolean = false,
     onDropConversationToCategory: ((io.github.mangi.eta.ui.model.ConversationSummaryUi, String?) -> Unit)? = null,
-    /** 侧滑目标面（会话列表/文件）：替代旧 workspaceVisible 布尔，三锚点高亮与动画共用；Git 走全屏页。 */
-    pane: io.github.mangi.eta.ui.components.ConversationPaneAnchor = io.github.mangi.eta.ui.components.ConversationPaneAnchor.Closed,
-    onWorkspaceOpen: () -> Unit = {},
-    onWorkspaceDismiss: () -> Unit = {},
     workspaceContent: (@Composable () -> Unit)? = null,
     /** 顶栏放不下的低频状态提示，改在 ⋯ 菜单里以文字列出。 */
     conversationTrimmed: Pair<Int, Int>? = null,
@@ -145,6 +143,11 @@ internal fun AgentAppShell(
 ) {
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberTopBarBackdrop()
+    val paneScope = rememberCoroutineScope()
+    // 抽屉开关统一交给单源控制器（移植上游 7be2cc5a9）：顶栏历史按钮只负责拉起会话列表。
+    val openConversationPane: () -> Unit = {
+        paneScope.launch { conversationPaneController.open() }
+    }
     val topBarColor = topBarContainerColor(backdrop)
     val pageContent: @Composable () -> Unit = {
         Scaffold(
@@ -160,7 +163,7 @@ internal fun AgentAppShell(
                             scrollBehavior = scrollBehavior,
                             color = topBarColor,
                             onBack = onBack,
-                            onOpenConversationPane = onOpenConversationPane,
+                            onOpenConversationPane = openConversationPane,
                             onNewConversation = onNewConversation,
                             onOpenTerminal = onOpenTerminal,
                             onLaunchKimiWeb = onLaunchKimiWeb,
@@ -208,10 +211,8 @@ internal fun AgentAppShell(
         if (conversationPaneState != null && currentRoute is AppRoute.Home) {
             ConversationSidePaneScaffold(
                 state = conversationPaneState,
-                visible = isConversationPaneOpen,
+                paneState = conversationPaneController,
                 backHandlerEnabled = isCurrentRoute,
-                onOpen = onOpenConversationPane,
-                onDismiss = onDismissConversationPane,
                 onSearchChange = onSearchConversations,
                 onNewConversation = onNewConversation,
                 onConversationSelected = onSelectConversation,
@@ -236,9 +237,6 @@ internal fun AgentAppShell(
                 onMoveCategory = onMoveCategory,
                 onDeleteCategoryConfirmed = onDeleteCategoryConfirmed,
                 onDropConversationToCategory = onDropConversationToCategory,
-                pane = pane,
-                onWorkspaceOpen = onWorkspaceOpen,
-                onWorkspaceDismiss = onWorkspaceDismiss,
                 workspaceContent = workspaceContent,
             ) {
                 pageContent()
@@ -252,8 +250,8 @@ internal fun AgentAppShell(
         OnboardingHost(
             currentRoute = currentRoute,
             surface = when {
-                isConversationPaneOpen -> SurfaceKey.Sidebar
-                pane == io.github.mangi.eta.ui.components.ConversationPaneAnchor.Workspace -> SurfaceKey.Workspace
+                conversationPaneController.isOpen -> SurfaceKey.Sidebar
+                conversationPaneController.targetAnchor == ConversationPaneAnchor.Workspace -> SurfaceKey.Workspace
                 else -> null
             },
             navigatorOpen = navigatorOpen,
@@ -571,6 +569,9 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.McpServerCalls -> stringResource(R.string.mcp_host_calls)
     is AppRoute.ModelProviderDetail -> stringResource(R.string.route_provider_details)
     is AppRoute.ModelProviderNew -> stringResource(R.string.route_new_provider)
+    is AppRoute.ModelEditor -> stringResource(
+        if (route.modelId.isNullOrBlank()) R.string.page_add_model_532a64 else R.string.page_edit_model_29e31e,
+    )
     is AppRoute.ExpertCenter -> "专家"
     is AppRoute.ExpertDetail -> "专家详情"
     is AppRoute.SkillStore -> "技能商店"

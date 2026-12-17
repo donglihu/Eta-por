@@ -67,6 +67,7 @@ import io.github.mangi.eta.ui.AppearanceSettingsScreen
 import io.github.mangi.eta.ui.SettingsScreen
 import io.github.mangi.eta.ui.components.ConversationNavigatorSheet
 import io.github.mangi.eta.ui.components.ConversationPaneAnchor
+import io.github.mangi.eta.ui.components.rememberConversationPaneState
 import io.github.mangi.eta.ui.screens.settings.ConversationTitleSettingsScreen
 import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.model.AgentHomeAction
@@ -84,6 +85,7 @@ import io.github.mangi.eta.ui.navigation.AppRoute
 import io.github.mangi.eta.ui.pages.providers.CommunityCatalogProviderScreen
 import io.github.mangi.eta.ui.pages.providers.CommunityCatalogScreen
 import io.github.mangi.eta.ui.pages.providers.ModelProviderDetailScreen
+import io.github.mangi.eta.ui.pages.providers.ProviderModelEditScreen
 import io.github.mangi.eta.ui.pages.providers.ModelProviderListScreen
 import io.github.mangi.eta.ui.screens.backup.DataBackupScreen
 import io.github.mangi.eta.ui.screens.browser.AgentBrowserScreen
@@ -251,10 +253,13 @@ fun AgentAppRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var conversationPaneOpen by remember { mutableStateOf(false) }
+    // 会话列表 / 工作区滑层单源状态机（移植上游 7be2cc5a9）：抽屉、工作区与吸附动画共用一份状态，
+    // 取代原来 conversationPaneOpen / workspaceSheetOpen 两个外部布尔值与内部拖拽状态的双向同步。
+    val conversationPaneController = rememberConversationPaneState()
+    val conversationPaneOpen = conversationPaneController.isOpen
     // 工作区文件面板：顶栏以下的内容左移、面板从右滑入，顶栏那一行保持原样。
     // Git 不再是第四锚点层：顶栏胶囊第四段直接推 AppRoute.Git 全屏页（2026-11-28）。
-    var workspaceSheetOpen by remember { mutableStateOf(false) }
+    val workspaceSheetOpen = conversationPaneController.targetAnchor == ConversationPaneAnchor.Workspace
     var conversationNavigatorOpen by remember { mutableStateOf(false) }
     // 工具与技能面板的数据：改成「打开时主动读一次」，不依赖 Flow 的首次发射，
     // 也不怕读取失败时静默为空——面板每次打开都会重新拉。
@@ -363,10 +368,26 @@ fun AgentAppRoot(
         RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance)
     }
 
+    // 会话列表 / 工作区滑层的统一入口：显隐一律经控制器收敛锚点，调用方不再直接改状态。
+    fun closeConversationPane(animate: Boolean = true) {
+        uiScope.launch {
+            if (animate) conversationPaneController.close()
+            else conversationPaneController.snapTo(ConversationPaneAnchor.Closed)
+        }
+    }
+
+    fun openConversationPane() {
+        uiScope.launch { conversationPaneController.open() }
+    }
+
+    fun openWorkspaceSheet() {
+        uiScope.launch { conversationPaneController.showWorkspace() }
+    }
+
     LaunchedEffect(requestedConversationId) {
         val conversationId = requestedConversationId ?: return@LaunchedEffect
         agentState.selectConversation(conversationId)
-        conversationPaneOpen = false
+        closeConversationPane(animate = false)
         navigator.popToHome()
         onRequestedConversationOpened()
     }
@@ -375,7 +396,7 @@ fun AgentAppRoot(
         val request = requestedArchivedConversation ?: return@LaunchedEffect
         // 外部入口的结果要先导入归档才有会话；找不到时停在当前界面，不切到无关的会话。
         if (agentState.openArchivedConversation(request.source, request.conversationKey)) {
-            conversationPaneOpen = false
+            closeConversationPane(animate = false)
             navigator.popToHome()
         }
         onArchivedConversationOpened()
@@ -385,7 +406,7 @@ fun AgentAppRoot(
         val conversationKey = assistantConversationKey ?: return@LaunchedEffect
         val opened = agentState.openAssistantConversation(conversationKey, assistantConversationSource)
         if (opened) {
-            conversationPaneOpen = false
+            closeConversationPane(animate = false)
             // 接管落到主聊天舞台：与主界面同一页面、同一侧边对话列表，不再开独立对话页。
             navigator.popToHome()
         } else if (assistantConversationSource == "automation") {
@@ -395,11 +416,7 @@ fun AgentAppRoot(
         onAssistantConversationOpened(opened)
     }
 
-    fun pushRoute(
-        route: AppRoute,
-        restoreConversationPaneOnBack: Boolean = conversationPaneOpen,
-    ) {
-        conversationPaneOpen = restoreConversationPaneOnBack
+    fun pushRoute(route: AppRoute) {
         navigator.push(route)
     }
 
@@ -415,23 +432,26 @@ fun AgentAppRoot(
     }
 
     fun selectConversation(conversationId: String) {
+        val onHome = backStack.lastOrNull() == AppRoute.Home
         focusManager.clearFocus()
         agentState.selectConversation(conversationId)
-        conversationPaneOpen = false
+        closeConversationPane(animate = onHome)
         conversationNavigatorOpen = false
     }
 
     fun createConversation() {
+        val onHome = backStack.lastOrNull() == AppRoute.Home
         focusManager.clearFocus()
         agentState.createConversation()
-        conversationPaneOpen = false
+        closeConversationPane(animate = onHome)
         conversationNavigatorOpen = false
     }
 
     fun createConversationInCategory(categoryId: String?) {
+        val onHome = backStack.lastOrNull() == AppRoute.Home
         focusManager.clearFocus()
         agentState.createConversationInCategory(categoryId)
-        conversationPaneOpen = false
+        closeConversationPane(animate = onHome)
         conversationNavigatorOpen = false
     }
 
@@ -457,18 +477,13 @@ fun AgentAppRoot(
             isCurrentRoute = backStack.lastOrNull() == route,
             navigatorOpen = conversationNavigatorOpen,
             conversationPaneState = agentState.conversationPaneState,
-            isConversationPaneOpen = conversationPaneOpen,
+            conversationPaneController = conversationPaneController,
             conversationStatus = {
                 io.github.mangi.eta.ui.components.ConversationStatusCapsules(
                     model = agentState.modelPickerState.selectedModel,
-                    onOpenWorkspace = {
-                        // 会话列表和工作区都浮在对话页之上，同时开会重叠；
-                        // 按「左列表 / 中对话 / 右工作区」的层次，开右边的先把左边的收起。
-                        conversationPaneOpen = false
-                        workspaceSheetOpen = true
-                    },
+                    onOpenWorkspace = { openWorkspaceSheet() },
                     workspaceActive = workspaceSheetOpen,
-                    onCloseWorkspace = { workspaceSheetOpen = false },
+                    onCloseWorkspace = { closeConversationPane() },
                     // Git 已改为全屏页路由：胶囊第四段推 AppRoute.Git；gitActive 恒为 false，
                     // onCloseGit 仅为胶囊级联收起 API 保留（见 LocalProfileTopBarCapsule KDoc）。
                     gitActive = false,
@@ -477,17 +492,11 @@ fun AgentAppRoot(
                 )
             },
             workspaceShifted = workspaceSheetOpen,
-            pane = if (workspaceSheetOpen) ConversationPaneAnchor.Workspace else ConversationPaneAnchor.Closed,
-            onWorkspaceOpen = {
-                conversationPaneOpen = false
-                workspaceSheetOpen = true
-            },
-            onWorkspaceDismiss = { workspaceSheetOpen = false },
             workspaceContent = {
                 WorkspaceBrowserSheet(
                     visible = true,
                     topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 56.dp,
-                    onDismiss = { workspaceSheetOpen = false },
+                    onDismiss = { closeConversationPane() },
                     onOpenMarkdown = { path, text -> workspaceMarkdown = path to text },
                     // 文件区长按 → 文件操作菜单；菜单内保留「加入当前会话引用」。
                     onAttachReference = { absolutePath -> agentState.attachWorkspaceReference(absolutePath) },
@@ -497,12 +506,6 @@ fun AgentAppRoot(
             },
             conversationTrimmed = agentState.historyTrimNotice,
             onBack = { popRoute() },
-            onOpenConversationPane = {
-                // 反向同理：开左侧列表时把右侧工作区收起，避免两层叠在一起。
-                workspaceSheetOpen = false
-                conversationPaneOpen = true
-            },
-            onDismissConversationPane = { conversationPaneOpen = false },
             onSearchConversations = { query -> agentState.updateSearchQuery(query) },
             onNewConversation = { createConversation() },
             onNewConversationInCategory = { categoryId -> createConversationInCategory(categoryId) },
@@ -926,7 +929,7 @@ fun AgentAppRoot(
                 CharacterDetailScreen(route.characterId, characterStore, { if (navigator.current() == route) pushRoute(it) }, ::popRoute) { binding, greeting ->
                     if (navigator.current() == route) {
                         agentState.startCharacterConversation(binding, greeting)
-                        conversationPaneOpen = false
+                        closeConversationPane(animate = false)
                         navigator.popToHome()
                         // 开始新故事直接呈现首页；重置导航呈现态，避免多层退栈扫过角色列表。
                         navigationResetKey++
@@ -1345,13 +1348,22 @@ fun AgentAppRoot(
             entry<AppRoute.ModelProviderDetail>(swipeDismiss = swipeDismiss) { route ->
                 ModelProviderDetailScreen(
                     providerId = route.providerId,
+                    onNavigate = { target -> pushRoute(target) },
                     onBack = ::popRoute
                 )
             }
             entry<AppRoute.ModelProviderNew>(swipeDismiss = swipeDismiss) { route ->
                 ModelProviderDetailScreen(
                     newType = route.providerType,
+                    onNavigate = { target -> pushRoute(target) },
                     onBack = ::popRoute
+                )
+            }
+            entry<AppRoute.ModelEditor>(swipeDismiss = swipeDismiss) { route ->
+                ProviderModelEditScreen(
+                    providerId = route.providerId,
+                    modelId = route.modelId,
+                    onBack = ::popRoute,
                 )
             }
         }
