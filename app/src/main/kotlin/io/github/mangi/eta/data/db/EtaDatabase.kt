@@ -275,21 +275,39 @@ internal abstract class EtaDatabase : RoomDatabase() {
             val parent = file.parentFile
                 ?: throw quarantineFailure(file, "$reason；库文件没有父目录，无法改名")
             val broken = uniqueBrokenTarget(file, parent)
-            if (!moveFile(file, broken)) {
-                throw quarantineFailure(file, "$reason；改名到 ${broken.name} 失败（磁盘满/权限/目录只读）")
-            }
+            // 先搬 sidecar，再搬主库。
+            //
+            // 顺序不能反：若先搬主库、sidecar 又搬不动，磁盘上就剩一份孤立的
+            // eta.db-wal 指着已不存在的原库。下一次 Room 建新库时会把这个 -wal
+            // 当成自己的日志回放，新库立刻被污染——比不隔离更糟。
+            //
+            // 先搬 sidecar 还有个好处：任一步失败时主库还在原位，回滚只需把已搬走的
+            // sidecar 挪回去，状态回到「什么都没发生」，调用方按原样重试即可。
+            val sidecarSuffixes = listOf("-wal", "-shm", "-journal")
+            val movedSidecars = mutableListOf<Pair<File, File>>()
             val sidecarFailures = mutableListOf<String>()
-            listOf("-wal", "-shm", "-journal").forEach { suffix ->
+            for (suffix in sidecarSuffixes) {
                 val sidecar = File(parent, file.name + suffix)
-                if (!sidecar.exists()) return@forEach
-                if (!moveFile(sidecar, File(broken.path + suffix))) sidecarFailures += suffix
+                if (!sidecar.exists()) continue
+                val target = File(broken.path + suffix)
+                if (moveFile(sidecar, target)) {
+                    movedSidecars += sidecar to target
+                } else {
+                    sidecarFailures += suffix
+                }
             }
             if (sidecarFailures.isNotEmpty()) {
-                // 残留的 -wal 会被新库当成自己的日志，直接损坏新库，所以必须失败可见。
+                // 回滚已搬走的 sidecar：主库没动，放回去就是完整还原。
+                movedSidecars.forEach { (from, to) -> runCatching { moveFile(to, from) } }
                 throw quarantineFailure(
                     file,
-                    "$reason；主库已隔离为 ${broken.name}，但日志文件移动失败：${sidecarFailures.joinToString()}",
+                    "$reason；日志文件移动失败（${sidecarFailures.joinToString()}），已回滚，主库保持原位",
                 )
+            }
+            if (!moveFile(file, broken)) {
+                // 主库搬不动：sidecar 也还原，绝不留半成品状态。
+                movedSidecars.forEach { (from, to) -> runCatching { moveFile(to, from) } }
+                throw quarantineFailure(file, "$reason；改名到 ${broken.name} 失败（磁盘满/权限/目录只读）")
             }
             quarantined[key] = broken
             emitQuarantineLog(

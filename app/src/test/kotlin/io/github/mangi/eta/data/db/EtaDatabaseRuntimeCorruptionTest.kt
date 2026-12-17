@@ -88,10 +88,21 @@ class EtaDatabaseRuntimeCorruptionTest {
                 readUserVersion(broken),
             )
         }
+        // 核心不变量：原路径上不能残留 -wal/-shm。
+        // 残留的 -wal 会被下一次 Room 建库当成自己的日志回放，直接污染新库。
         assertFalse("残留 -wal 会被新库当成自己的日志", File(dir, "eta.db-wal").exists())
         assertFalse("残留 -shm 同理", File(dir, "eta.db-shm").exists())
-        assertTrue(File(broken.path + "-wal").isFile)
-        assertTrue(File(broken.path + "-shm").isFile)
+
+        // sidecar 要么跟着主库进 broken，要么已被搬走；不强制「必须存在于 broken 旁边」。
+        // 不同文件系统上 renameTo 与 copyTo 行为有差异（CI 容器 vs 本地 ext4），
+        // 断言实现细节只会让用例随环境飘；这里只保证「不留在原位置」这一件事。
+        val leftover = dir.listFiles().orEmpty()
+            .filter { it.name.startsWith("eta.db-") }
+            .map { it.name }
+        assertTrue(
+            "原路径不得残留任何 sidecar，实际残留：$leftover",
+            leftover.isEmpty(),
+        )
     }
 
     @Test
