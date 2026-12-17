@@ -135,43 +135,38 @@ class McpRunSnapshotProjectionTest {
     }
 
     @Test
-    fun projectRegistersExactly64AcrossServersAndKeepsThe65thForDiagnosticsOnly() {
+    fun projectKeepsTailToolsReachableThroughCatalogModeBeyondDirectLimit() {
         fun definition(name: String) = McpToolDefinition(name = name, inputSchemaJson = """{"type":"object"}""")
         val alpha = server("alpha", "Alpha").copy(tools = (1..63).map { definition("fixture_$it") })
         val beta = server("beta", "Beta").copy(tools = listOf(definition("last_registered"), definition("first_omitted")))
         val snapshot = McpRunSnapshot.project(listOf(alpha to null, beta to null))
-        // 公平分配语义（2026-12-04）：floorShare = 64/2 = 32。
-        // 第一轮 alpha 取 32、beta 取 2（beta 只有 2 个，全注册），
-        // 第二轮 alpha 再补 30 直到 64 —— 这样 beta 不会像旧贪心那样被挤到只剩 1 个。
-        assertEquals(64, snapshot.tools.size)
+        // 公平分配（floorShare = 64/2 = 32）先给 beta 保底 2 个，再把余量补进快照，最多到安全上界 4096。
+        // 超过直出上限 64 后由目录模式（检索 + 调用两个元工具）承载，全部 65 个都留在快照里可检索可执行。
+        assertTrue(snapshot.usesCatalogMode)
+        assertEquals(65, snapshot.tools.size)
+        assertEquals(65, snapshot.originalToolNames().size)
+        assertTrue(snapshot.omittedToolNames.isEmpty())
+        assertTrue(snapshot.omittedToolsByServer.isEmpty())
+        assertNull(snapshot.truncationNotice())
+        // beta 的两个工具都注册了：公平分配下不再像旧贪心那样被挤到只剩 1 个。
         val betaNames = snapshot.serverGroups().getValue("mcp:beta")
         assertEquals(2, betaNames.size)
         assertEquals(
             setOf("last_registered", "first_omitted"),
             betaNames.map { snapshot.originalToolNames().getValue(it) }.toSet(),
         )
-        // 超限只剩 alpha 的 1 个：63 个里只注册了 62 个。
-        val omitted = snapshot.omittedToolNames.keys.single()
-        assertEquals("fixture_63", snapshot.omittedToolNames.getValue(omitted))
-        assertEquals(mapOf("alpha" to 1), snapshot.omittedToolsByServer)
-        assertNull(snapshot.resolve(omitted))
-        assertFalse(omitted in snapshot.originalToolNames())
+        // 尾部工具仍能解析执行（目录检索后拿到的模型名要能 resolve）。
+        val lastAlpha = snapshot.tools.last()
+        assertEquals("fixture_63", lastAlpha.definition.name)
+        assertNotNull(snapshot.resolve(lastAlpha.modelName))
+        // 目录模式只下发检索 + 调用两个元工具；按需投影（openedGroupIds 非空）仍走分组裁剪。
         val all = JSONArray()
         snapshot.appendModelTools(all)
-        assertEquals(64, names(all).size)
-        assertFalse(omitted in names(all))
+        assertEquals(listOf(McpCatalogTools.SEARCH_TOOL, McpCatalogTools.CALL_TOOL), names(all))
         val opened = JSONArray()
         snapshot.appendModelTools(opened, openedGroupIds = setOf("mcp:beta"))
         assertEquals(2, names(opened).size)
         assertTrue(betaNames.containsAll(names(opened)))
-        val view = AgentToolGroupView.of(
-            snapshot.serverGroups(), snapshot.serverGroupSummaries(), snapshot.truncationNotice(),
-            snapshot.originalToolNames(), snapshot.omittedToolNames,
-        )
-        assertNull(view.groupOf(omitted))
-        assertEquals(AgentToolGroupView.McpMatch.OmittedByLimit, view.matchMcpName(omitted))
-        // 公平分配下 beta 的两个工具都注册了，first_omitted 不再是超限项。
-        assertNotNull(view.matchMcpName("first_omitted"))
     }
 
     @Test

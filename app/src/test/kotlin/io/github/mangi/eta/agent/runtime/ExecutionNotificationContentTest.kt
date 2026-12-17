@@ -26,9 +26,11 @@ class ExecutionNotificationContentTest {
             taskTitle = TASK_TITLE,
         )
         assertEquals(TASK_TITLE, content.title)
-        assertEquals(resources.getString(R.string.overlay_generating_answer), content.text)
-        assertEquals(resources.getString(R.string.execution_title), content.publicTitle)
-        assertEquals(resources.getString(R.string.execution_chip_answering), content.publicText)
+        val expectedText = resources.getString(R.string.overlay_generating_answer)
+        assertEquals(expectedText, content.text)
+        // 对齐上游 fdd71fe81：Agent run 卡片不含用户原文，public* 与亮屏同源。
+        assertEquals(TASK_TITLE, content.publicTitle)
+        assertEquals(expectedText, content.publicText)
         assertEquals(resources.getString(R.string.execution_chip_answering), content.chipText)
     }
 

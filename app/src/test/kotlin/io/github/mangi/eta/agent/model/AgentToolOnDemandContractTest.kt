@@ -26,9 +26,10 @@ class AgentToolOnDemandContractTest {
     // —— 1. 顺序敏感：防将来有人给 project() 加 sortedBy ——
 
     @Test
-    fun projectKeepsInputOrderSoOmittedToolsStayStable() {
+    fun projectKeepsInputOrderWhenCatalogModeRetainsAllTools() {
         fun definition(name: String) = McpToolDefinition(name = name, inputSchemaJson = """{"type":"object"}""")
-        // alpha 63 个、beta 2 个：顺序决定「谁先吃满额度」，一旦排序，省略名单就会换人。
+        // alpha 63 个、beta 2 个：公平分配先按输入顺序取保底（各 32 名额，beta 只有 2 个全取），
+        // 第二轮再按原顺序把 alpha 剩余工具补进快照；超过直出上限 64 后走目录模式，全部保留。
         val alpha = McpServerSetting(
             id = "alpha", name = "Alpha", url = "http://localhost/mcp",
             tools = (1..63).map { definition("fixture_$it") },
@@ -39,11 +40,24 @@ class AgentToolOnDemandContractTest {
         )
         val snapshot = McpRunSnapshot.project(listOf(alpha to null, beta to null))
 
-        assertEquals(64, snapshot.tools.size)
-        // 断言的是「被省略的那一个是谁」，而不是「省略了几个」：
-        // 加了 sortedBy 之后数量仍是 1，但会换成另一个工具，只有钉住名字才能发现。
-        assertEquals(setOf("fixture_63"), snapshot.omittedToolNames.values.toSet())
-        assertEquals(mapOf("alpha" to 1), snapshot.omittedToolsByServer)
+        assertTrue(snapshot.usesCatalogMode)
+        assertEquals(65, snapshot.tools.size)
+        assertTrue(snapshot.omittedToolNames.isEmpty())
+        // 输入顺序决定投影顺序：alpha 保底在前、beta 两个紧随其后、alpha 余量收尾。
+        // 一旦有人给 project() 加 sortedBy，这几条断言就会换人。
+        assertEquals("fixture_1", snapshot.tools.first().definition.name)
+        assertEquals(
+            listOf("last_registered", "first_omitted"),
+            snapshot.tools.subList(32, 34).map { it.definition.name },
+        )
+        assertEquals("fixture_63", snapshot.tools.last().definition.name)
+
+        val reversed = McpRunSnapshot.project(listOf(beta to null, alpha to null))
+        assertEquals(65, reversed.tools.size)
+        assertEquals(
+            listOf("last_registered", "first_omitted"),
+            reversed.tools.take(2).map { it.definition.name },
+        )
     }
 
     // —— 2. 路径一致：holdDeferredGroups 与 appendOpenedMcpTools 必须同口径 ——

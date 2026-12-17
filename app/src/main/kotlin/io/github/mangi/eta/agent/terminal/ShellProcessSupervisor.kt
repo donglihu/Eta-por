@@ -472,8 +472,8 @@ internal class ShellProcessSupervisor(
             if [ -d /storage/emulated/0 ]; then
               eta_mount_optional /storage/emulated/0 "${'$'}eta_rootfs/storage/emulated/0" bind
             fi
-            [ -d /data/local/tmp ] || exit 125
-            eta_mount_required /data/local/tmp "${'$'}eta_rootfs/data/local/tmp" bind
+            [ -d /data/local/tmp ] || eta_fail_mount ${LinuxLaunchDiagnostics.STAGE_LOCAL_TMP_MKDIR}
+            eta_mount_required /data/local/tmp "${'$'}eta_rootfs/data/local/tmp" bind local_tmp
             [ -d $hostWorkspaceRoot ] || eta_fail_mount ${LinuxLaunchDiagnostics.STAGE_WORKSPACE_MKDIR}
             eta_mount_required $hostWorkspaceRoot "${'$'}eta_rootfs${SharedFolderMounts.LINUX_WORKSPACE_ROOT}" bind workspace
         """.trimIndent()
