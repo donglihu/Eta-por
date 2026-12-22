@@ -51,6 +51,7 @@ internal object EtaBackupValidation {
                 messageCount = messageCount,
                 memoryBytes = header.memoryMd.toByteArray(Charsets.UTF_8).size,
                 characterCount = header.roleplay?.characters?.size ?: 0,
+                mcpServerCount = header.mcpServers?.size ?: 0,
             )
         } catch (failure: IllegalArgumentException) {
             if (failure is EtaBackupException) throw failure
@@ -98,5 +99,25 @@ internal object EtaBackupValidation {
             throw EtaBackupException("备份中的会话状态无效")
         }
         if (document.memoryMd.toByteArray(Charsets.UTF_8).size > 1024 * 1024) throw EtaBackupException("MEMORY.md 超过 1 MiB 限制")
+        val mcpServers = document.mcpServers.orEmpty()
+        val mcpIds = mcpServers.map { it.id }
+        if (mcpIds.size != mcpIds.toSet().size || mcpIds.any(String::isBlank)) {
+            throw EtaBackupException("备份中的 MCP 服务器存在重复或无效 ID")
+        }
+        mcpServers.forEach { server ->
+            if (server.name.isBlank() || server.url.isBlank()) {
+                throw EtaBackupException("备份中的 MCP 服务器缺少名称或地址")
+            }
+        }
+        val mcpSecrets = document.mcpSecrets.orEmpty()
+        if (mcpSecrets.size > 256) throw EtaBackupException("备份中的 MCP 凭据条目过多")
+        mcpSecrets.forEach { (key, value) ->
+            if (!MCP_SECRET_KEY.matches(key) || value.length > 64 * 1024) {
+                throw EtaBackupException("备份中的 MCP 凭据格式无效")
+            }
+        }
     }
+
+    /** 只允许 McpSecretStore 使用的三类键：bearer_/headers_/oauth_ + 服务器 id。 */
+    private val MCP_SECRET_KEY = Regex("^(bearer|headers|oauth)_[A-Za-z0-9_.:-]{1,128}$")
 }

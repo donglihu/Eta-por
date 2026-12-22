@@ -75,8 +75,10 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
         if (!AppProcessPolicy.shouldInitializeFullRuntime(Application.getProcessName(), packageName)) {
             return
         }
-        // 文本库体量：升级后第一次起动把超上限的历史字段按写入侧规则保尾截断（只跑一次）。
         applicationScope.launch {
+            // 先关 auto_vacuum：平台默认 FULL 每次提交都搬页改写 ptrmap，是三次页级损坏的共同前提。
+            runCatching { io.github.mangi.eta.data.db.DatabaseMaintenance.disableAutoVacuumOnce(this@EtaApp) }
+            // 文本库体量：升级后第一次起动把超上限的历史字段按写入侧规则保尾截断（只跑一次）。
             runCatching { io.github.mangi.eta.data.db.TextStoreMaintenance.runOnceIfNeeded(this@EtaApp) }
         }
         TerminalRuntime.initialize(this)

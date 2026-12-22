@@ -101,6 +101,37 @@ internal class McpSecretStore(context: Context) {
         remove(oauthKey(serverId))
     }
 
+    /**
+     * 备份用：偏好里所有凭据键值的只读快照（密文原样，不解密）。
+     *
+     * 明文 token 不落备份文件；密文由 Android Keystore 的 `eta_mcp_credentials_v1` 加密，
+     * 同设备还原可解密，换设备/重装后密钥丢失会按「未配置」处理，不会把坏密文当明文用。
+     */
+    @Synchronized
+    fun snapshotEncrypted(): Map<String, String> =
+        preferences.all.mapNotNull { (key, value) -> (value as? String)?.let { key to it } }.toMap()
+
+    /**
+     * 还原时写回备份里的凭据键值，并清掉被替换掉的旧服务器 id 对应的凭据。
+     *
+     * 只接受 bearer_/headers_/oauth_ 前缀的键，避免备份文件塞进任意偏好项。
+     */
+    @Synchronized
+    fun restoreEncrypted(entries: Map<String, String>, replacedServerIds: Collection<String>) {
+        val editor = preferences.edit()
+        replacedServerIds.forEach { id ->
+            editor.remove(tokenKey(id))
+            editor.remove(headersKey(id))
+            editor.remove(oauthKey(id))
+        }
+        entries.forEach { (key, value) ->
+            if (key.startsWith(PREFIX_BEARER) || key.startsWith(PREFIX_HEADERS) || key.startsWith(PREFIX_OAUTH)) {
+                editor.putString(key, value)
+            }
+        }
+        check(editor.commit()) { "MCP 凭据还原失败" }
+    }
+
     private fun read(key: String): String? {
         val encoded = preferences.getString(key, null) ?: return null
         return runCatching {
@@ -152,13 +183,16 @@ internal class McpSecretStore(context: Context) {
         }
     }
 
-    private fun tokenKey(serverId: String): String = "bearer_$serverId"
+    private fun tokenKey(serverId: String): String = "$PREFIX_BEARER$serverId"
 
-    private fun headersKey(serverId: String): String = "headers_$serverId"
+    private fun headersKey(serverId: String): String = "$PREFIX_HEADERS$serverId"
 
-    private fun oauthKey(serverId: String): String = "oauth_$serverId"
+    private fun oauthKey(serverId: String): String = "$PREFIX_OAUTH$serverId"
 
     private companion object {
+        const val PREFIX_BEARER = "bearer_"
+        const val PREFIX_HEADERS = "headers_"
+        const val PREFIX_OAUTH = "oauth_"
         const val PREFERENCES_NAME = "eta_mcp_secrets"
         const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         const val KEY_ALIAS = "eta_mcp_credentials_v1"

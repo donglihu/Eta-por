@@ -8,6 +8,7 @@ import io.github.mangi.eta.data.db.ConversationEntity
 import io.github.mangi.eta.data.db.ConversationMessageEntity
 import io.github.mangi.eta.data.db.ConversationStateEntity
 import io.github.mangi.eta.data.db.EtaDatabase
+import io.github.mangi.eta.data.db.McpServerEntity
 import io.github.mangi.eta.data.db.ProviderEntity
 import io.github.mangi.eta.data.db.ProviderModelEntity
 import io.github.mangi.eta.data.db.ProviderWithModelsSeed
@@ -24,6 +25,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
 import java.io.InputStream
@@ -47,11 +49,23 @@ internal data class EtaBackupDocument(
     val conversationState: ConversationStateEntity? = null,
     val memoryMd: String = "",
     val roleplay: CharacterBackupData? = null,
+    /**
+     * MCP 服务器配置（schema 5 起）。
+     *
+     * 以前逻辑备份只含会话/消息/Provider，`mcp_servers` 与凭据完全不在 JSON 里，
+     * 导入一份旧备份后 MCP 列表看起来就是被清空。这里把表行与密文凭据一起带上。
+     *
+     * 可空是为了区分「备份里没有 MCP 字段」（旧备份）与「备份里就是 0 条 MCP」：
+     * null 时导入保留设备现有 MCP，不清空。
+     */
+    val mcpServers: List<McpServerEntity>? = null,
+    val mcpSecrets: Map<String, String>? = null,
 ) {
     companion object {
         const val FORMAT = "eta-backup"
         // 旧版会把未知原生 Provider 当作 OpenAI-compatible，必须通过备份版本阻止错误恢复。
-        const val SCHEMA_VERSION = 4
+        // 5：新增 mcpServers / mcpSecrets。
+        const val SCHEMA_VERSION = 5
     }
 }
 
@@ -68,6 +82,7 @@ internal data class EtaBackupSummary(
     val messageCount: Int,
     val memoryBytes: Int,
     val characterCount: Int = 0,
+    val mcpServerCount: Int = 0,
 )
 
 internal class EtaBackupException(message: String, cause: Throwable? = null) :
@@ -84,6 +99,8 @@ internal object EtaBackupRepository {
             val database = EtaDatabase.get(appContext)
             val settings = SettingsDataStore.settings()
             val catalogRevision = SettingsDataStore.officialModelCatalogRevision()
+            // 凭据快照读的是 SharedPreferences，放事务外取，缩短 DB 事务持锁时间。
+            val mcpSecrets = McpSecretStore(appContext).snapshotEncrypted()
             EtaBackupJsonStreams.export(appContext, output, onPhase = { phase = it }) { writer ->
                 database.withTransaction {
                     val dao = database.conversationDao()
@@ -100,6 +117,14 @@ internal object EtaBackupRepository {
                     writer.value("selectedModelId", String.serializer().nullable, settings.selectedModelId)
                     writer.value("conversationState", ConversationStateEntity.serializer().nullable, dao.state())
                     writer.value("memoryMd", String.serializer(), memory)
+                    // MCP：表行含完整 tools_json（导出时从分块还原），凭据只带 Keystore 密文快照。
+                    val mcpServers = database.mcpServerDao().servers()
+                    writer.value("mcpServers", ListSerializer(McpServerEntity.serializer()), mcpServers)
+                    writer.value(
+                        "mcpSecrets",
+                        MapSerializer(String.serializer(), String.serializer()),
+                        mcpSecrets,
+                    )
                     // #002：分类数量很小，直接放 header，不进记录流。
                     writer.value(
                         "conversationCategories",
@@ -137,7 +162,8 @@ internal object EtaBackupRepository {
                     val roleplay = CharacterBackupTransfer.snapshot(appContext, boundAvatars)
                     writer.value("roleplay", CharacterBackupData.serializer().nullable, roleplay)
                     EtaBackupSummary(providers.size, providers.sumOf { it.models.size }, conversationCount,
-                        messageCount, memory.toByteArray(Charsets.UTF_8).size, roleplay.characters.size)
+                        messageCount, memory.toByteArray(Charsets.UTF_8).size, roleplay.characters.size,
+                        mcpServers.size)
                 }
             }
         } catch (failure: Throwable) {
@@ -170,6 +196,10 @@ internal object EtaBackupRepository {
                 val oauthProviders = document.providers.map { it.provider }
                     .filter { ProviderAuthModes.isOAuth(it.authMode) }
                 val credentialIds = document.providers.mapTo(linkedSetOf()) { it.provider.id }
+                // 旧文档没有 mcpServers 字段（null）时不碰 MCP；有字段时按「整表还原」处理，
+                // 先记下旧 id 供清理对应凭据。
+                val restoredMcpServers = document.mcpServers
+                val previousMcpServerIds = linkedSetOf<String>()
                 // 显式检查原任务取消，使 Room 提交到凭据清理之间不留下被取消打断的空隙。
                 withContext(NonCancellable) {
                     var memoryWriteStarted = false
@@ -218,6 +248,21 @@ internal object EtaBackupRepository {
                                     roleplay.characters.map { it.copy(avatarPath = avatarPaths[it.id]) }, roleplay.persona,
                                 )
                             }
+                            phase = "restore_mcp"
+                            if (restoredMcpServers != null) {
+                                val mcpDao = database.mcpServerDao()
+                                previousMcpServerIds += mcpDao.serverRows().map { it.id }
+                                // 删除行时 mcp_servers_text_cleanup 触发器会级联清掉它的 agent_text_chunks。
+                                previousMcpServerIds.forEach { id ->
+                                    cancellation.ensureActive()
+                                    mcpDao.delete(id)
+                                }
+                                restoredMcpServers.forEach { server ->
+                                    cancellation.ensureActive()
+                                    // insert 会走 storeServer，把完整 tools_json 重新切回 agent_text_chunks。
+                                    mcpDao.insert(server)
+                                }
+                            }
                             phase = "restore_memory"
                             cancellation.ensureActive()
                             memoryWriteStarted = true
@@ -238,6 +283,19 @@ internal object EtaBackupRepository {
                         }
                         CharacterBackupTransfer.discardAssets(avatarPaths, failure)
                         throw failure
+                    }
+                    // 凭据还原失败不能中断后续清理：此时 MCP 服务器配置已在库里，用户最多重填 token；
+                    // 若这里抛出，onCommitted 之后的凭据/OAuth 清理会被整段跳过。
+                    document.mcpSecrets?.let { secrets ->
+                        phase = "restore_mcp_secrets"
+                        runCatching {
+                            McpSecretStore(appContext).restoreEncrypted(secrets, previousMcpServerIds)
+                        }.onFailure { error ->
+                            AndroidAgentLogger.warn(
+                                "MCP secrets restore failed: type=${error.safeLogType()}，" +
+                                    "服务器配置已恢复，凭据需重新填写",
+                            )
+                        }
                     }
                     onCommitted()
                     try {

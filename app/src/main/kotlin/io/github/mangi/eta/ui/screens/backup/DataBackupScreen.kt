@@ -746,10 +746,13 @@ internal fun DataBackupScreen(
                                 val cache = File(File(context.cacheDir, "fullbackup"), "incoming.zip")
                                 cache.parentFile?.mkdirs()
                                 input.use { source -> cache.outputStream().use { target -> source.copyTo(target) } }
-                                val jsonFile = EtaFullBackupArchive.extractDocument(context, cache.inputStream())
-                                val restored = jsonFile.inputStream().use { onImport(it) }
+                                // 先把 private/ 解到暂存区并校验数据库，再导入 JSON。
+                                // 顺序反了的话：库文件校验失败时逻辑数据已经被替换，用户会停在
+                                // 「JSON 是新备份、库还是旧库」的混合态且没有任何提示。
                                 // 含 Linux 环境：把 private/ 下的 Linux 容器（files/terminal*）也一并铺到暂存区等重启。
                                 EtaFullBackupArchive.stage(context, cache.inputStream(), includeLinuxEnvironment = true)
+                                val jsonFile = EtaFullBackupArchive.extractDocument(context, cache.inputStream())
+                                val restored = jsonFile.inputStream().use { onImport(it) }
                                 cache.delete()
                                 jsonFile.delete()
                                 Toast.makeText(

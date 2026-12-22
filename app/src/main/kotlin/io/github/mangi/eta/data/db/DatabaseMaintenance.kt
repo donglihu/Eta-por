@@ -65,6 +65,58 @@ internal object DatabaseMaintenance {
     }
 
     /**
+     * 关闭 SQLite 的 auto_vacuum（FULL）。
+     *
+     * 本机三次损坏（12-17 / 12-18 / 12-22）全部是 pointer-map 错乱
+     * （`Bad ptr map entry` / `2nd reference to page`），而 ptrmap 只在 auto_vacuum != NONE
+     * 时存在：FULL 模式每次提交都可能搬页并改写 ptrmap，遇到外部 root shell 或不同版本
+     * sqlite3 同时写 WAL 时最先被打坏。PRAGMA 改完必须 VACUUM 才落盘，所以只在检测到
+     * 非 NONE 时执行一次；之后启动只做一次 PRAGMA 查询，无额外开销。
+     *
+     * 同一连接上 PRAGMA + VACUUM 才会改写文件头：实测（sqlite3 3.50.1 + 本机 83MB 真实库副本）
+     * 分两个连接调用时 auto_vacuum 仍是 1，同一连接里才降到 0。所以执行后必须回读校验，
+     * 没生效就重试一次并报错，不能「跑完就当成功」。
+     *
+     * 返回 true 表示本次确实完成了迁移；失败只记日志，不影响启动。
+     */
+    suspend fun disableAutoVacuumOnce(context: Context): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val database = EtaDatabase.get(context.applicationContext).openHelper.writableDatabase
+            val current = readAutoVacuum(database)
+            if (current == 0) return@runCatching false
+            if (current < 0) error("无法读取 auto_vacuum")
+            // VACUUM 要排他锁：启动期其它协程可能正开着读写连接，先等锁再动手。
+            database.execSQL("PRAGMA busy_timeout = 5000")
+            repeat(2) {
+                database.execSQL("PRAGMA auto_vacuum = NONE")
+                database.execSQL("VACUUM")
+                if (readAutoVacuum(database) == 0) {
+                    EtaTrace.log(
+                        "db.repair",
+                        "auto_vacuum=$current 已关闭为 NONE 并完成 VACUUM，消除页搬移导致的 ptrmap 损坏风险",
+                        AppLogLevel.WARN,
+                    )
+                    return@runCatching true
+                }
+            }
+            error("VACUUM 后 auto_vacuum 仍为 ${readAutoVacuum(database)}")
+        }.getOrElse { error ->
+            EtaTrace.log(
+                "db.repair",
+                "关闭 auto_vacuum 失败：type=${error.javaClass.simpleName} message=${error.message.orEmpty()}",
+                AppLogLevel.WARN,
+            )
+            false
+        }
+    }
+
+    /** 读当前 auto_vacuum 模式；读不出返回 -1。 */
+    private fun readAutoVacuum(database: SupportSQLiteDatabase): Int =
+        database.query("PRAGMA auto_vacuum").use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else -1
+        }
+
+    /**
      * 取 integrity_check 的异常行。
      *
      * `Page N: never used` 是空闲页残留，SQLite 自己也只当提示（后续 VACUUM 才回收），

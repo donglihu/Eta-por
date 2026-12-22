@@ -6,6 +6,7 @@ import android.system.Os
 import android.system.OsConstants
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
+import io.github.mangi.eta.data.db.ETA_DB_SCHEMA_VERSION
 import io.github.mangi.eta.data.db.EtaDatabase
 import java.io.File
 import java.io.InputStream
@@ -56,6 +57,11 @@ internal object EtaFullBackupArchive {
 
     /** 顶层只收这三类，其余（app_*、code_cache、cache 等）不进包。 */
     private val includeTop = listOf("databases", "shared_prefs", "files")
+
+    /** 还原暂存区里的校验/兜底标记：避免每次启动在主线程重复 quick_check 与整库复制。 */
+    private const val DB_OK_MARKER = ".db-ok"
+    private const val DB_BAD_MARKER = ".db-bad"
+    private const val PRERESTORE_MARKER = ".db-backed-up"
 
     /** 相对 dataDir 需要跳过的目录。 */
     private val excludedRelative = setOf(
@@ -335,6 +341,134 @@ internal object EtaFullBackupArchive {
     }
 
     /**
+     * 用 `VACUUM INTO` 生成一份独立、一致的数据库快照。
+     *
+     * 为什么不直接进 zip 拷 `eta.db`：拷贝期间 App 仍在写库，裸拷主库文件可能拿到正在提交的
+     * 半页；SQLite 的 WAL 只对走连接 API 的读写原子，不保护外部文件复制。VACUUM INTO 在
+     * 一个读事务里产出完整副本，不依赖 checkpoint 是否追平。失败由调用方决定是否回退旧路径。
+     */
+    private fun snapshotDatabase(context: Context): File {
+        val directory = File(context.cacheDir, "fullbackup-db")
+        val target = File(directory, "eta.db")
+        try {
+            directory.mkdirs()
+            if (target.exists() && !target.delete()) {
+                throw IllegalStateException("无法清理上一次的全量备份数据库快照")
+            }
+            val database = EtaDatabase.get(context.applicationContext).openHelper.writableDatabase
+            val quoted = target.absolutePath.replace("'", "''")
+            database.execSQL("VACUUM INTO '$quoted'")
+            check(target.isFile && target.length() > 0L) { "数据库快照为空" }
+            return target
+        } catch (error: Throwable) {
+            // 失败不留半成品在 cache。
+            runCatching { directory.deleteRecursively() }
+            throw error
+        }
+    }
+
+    /** 只读 SQLite 文件头 16 字节；便宜，可以用在启动主线程。 */
+    private fun hasSqliteHeader(file: File): Boolean {
+        if (!file.isFile || file.length() < 1024L) return false
+        return runCatching {
+            file.inputStream().use { input ->
+                val magic = ByteArray(16)
+                var read = 0
+                while (read < magic.size) {
+                    val count = input.read(magic, read, magic.size - read)
+                    if (count < 0) break
+                    read += count
+                }
+                read == magic.size && String(magic, Charsets.US_ASCII) == "SQLite format 3\u0000"
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 校验暂存库：SQLite 头 + user_version 落在迁移链区间 + `PRAGMA quick_check` 通过。
+     *
+     * 只允许在 IO 线程调用（stage 阶段）；坏备份/来自更高版本的库不许覆盖现有好库。
+     */
+    private fun isUsableDatabase(file: File): Boolean {
+        if (!hasSqliteHeader(file)) return false
+        return runCatching {
+            val database = android.database.sqlite.SQLiteDatabase.openDatabase(
+                file.absolutePath,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+            )
+            try {
+                val version = database.rawQuery("PRAGMA user_version", null).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getInt(0) else -1
+                }
+                if (version !in EtaDatabase.MIN_MIGRATABLE_VERSION..ETA_DB_SCHEMA_VERSION) {
+                    return@runCatching false
+                }
+                database.rawQuery("PRAGMA quick_check", null).use { cursor ->
+                    cursor.moveToFirst() && "ok".equals(cursor.getString(0), ignoreCase = true)
+                }
+            } finally {
+                database.close()
+            }
+        }.getOrDefault(false)
+    }
+
+    /** 覆盖前把当前活库留一份手动兜底副本（放 cache，不进备份；按库文件成组保留 3 组）。 */
+    private fun backupCurrentDatabase(context: Context, liveDb: File) {
+        if (!liveDb.isFile || liveDb.length() == 0L) return
+        runCatching {
+            val directory = File(context.cacheDir, "db-prerestore").apply { mkdirs() }
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                .format(java.util.Date())
+            val copy = File(directory, "eta.db.$stamp")
+            liveDb.copyTo(copy, overwrite = true)
+            listOf("-wal", "-shm").forEach { suffix ->
+                val sidecar = File(liveDb.path + suffix)
+                if (sidecar.isFile) {
+                    runCatching { sidecar.copyTo(File(directory, copy.name + suffix), overwrite = true) }
+                }
+            }
+            val groups = directory.listFiles().orEmpty()
+                .filter { it.isFile }
+                .map { it.name.removeSuffix("-wal").removeSuffix("-shm") }
+                .distinct()
+                .sortedDescending()
+            groups.drop(3).forEach { base ->
+                directory.listFiles().orEmpty()
+                    .filter { it.name == base || it.name == "$base-wal" || it.name == "$base-shm" }
+                    .forEach { runCatching { it.delete() } }
+            }
+        }.onFailure { error ->
+            AndroidAgentLogger.warn("Pre-restore database backup failed: type=${error.safeLogType()}")
+        }
+    }
+
+    /** 先写同目录临时文件并 fsync，再 rename，避免复制中途被杀或掉电留下截断的库。 */
+    private fun replaceFileAtomically(source: File, target: File) {
+        val temp = File(target.parentFile, target.name + ".restore-tmp")
+        if (temp.exists()) temp.delete()
+        source.inputStream().use { input ->
+            java.io.FileOutputStream(temp).use { output ->
+                input.copyTo(output)
+                output.fd.sync()
+            }
+        }
+        try {
+            java.nio.file.Files.move(
+                temp.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (error: Throwable) {
+            if (!temp.renameTo(target)) {
+                runCatching { temp.delete() }
+                throw error
+            }
+        }
+    }
+
+    /**
      * 估算一次导出会打包多少字节（只统计文件大小，不读内容）。
      *
      * 给 [AutoBackupSizeGate] 用：自动备份必须在动手之前就知道会不会超预算，
@@ -398,12 +532,21 @@ internal object EtaFullBackupArchive {
         // （output 由调用方 use{} 关闭，这里只 finish）。缓冲层没人 flush 时，最后 8KB
         // ——恰好是中央目录尾部与 EOCD——会留在内存里被丢弃，产物变成「没有 PK\x05\x06」的残包。
         val zip = ZipOutputStream(output, Charsets.UTF_8)
+        var dbSnapshot: File? = null
         try {
             onPhase("full_json")
             zip.putNextEntry(ZipEntry(JSON_ENTRY).apply { time = System.currentTimeMillis() })
             val summary = EtaBackupRepository.export(appContext, zip)
             conversations = summary.conversationCount
             zip.closeEntry()
+
+            // 直接拷运行中的主库可能拿到写到一半的页（WAL 只保护 SQLite 自己的读写，不保护裸文件拷贝）。
+            // 用 VACUUM INTO 生成一致快照；失败才退回已 checkpoint 的主库文件（旧行为，至少不更差）。
+            dbSnapshot = runCatching { snapshotDatabase(appContext) }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                AndroidAgentLogger.warn("Full backup db snapshot failed: type=${error.safeLogType()}")
+                null
+            }
 
             onPhase("full_private")
             includeTop.forEach { top ->
@@ -418,8 +561,9 @@ internal object EtaFullBackupArchive {
                     // 跳过 -wal/-shm/-journal：主库内容已 checkpoint，日志进包只会污染还原。
                     if (!shouldExport(relative, includeLinuxEnvironment)) continue
                     try {
+                        val sourceFile = if (relative == "databases/eta.db" && dbSnapshot != null) dbSnapshot else file
                         zip.putNextEntry(ZipEntry("$PRIVATE_DIR/$relative").apply { time = file.lastModified() })
-                        file.inputStream().use { input ->
+                        sourceFile.inputStream().use { input ->
                             val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 4)
                             while (true) {
                                 val count = input.read(buffer)
@@ -458,6 +602,7 @@ internal object EtaFullBackupArchive {
             // finish 只负责写 zip 结构与 EOCD，不保证把数据推到底层流；显式 flush 才算落盘完成。
             runCatching { zip.finish() }
             runCatching { zip.flush() }
+            runCatching { dbSnapshot?.parentFile?.deleteRecursively() }
         }
         EtaFullBackupSummary(
             conversationCount = conversations,
@@ -530,6 +675,16 @@ internal object EtaFullBackupArchive {
                     " names=" + droppedSidecars.joinToString(","),
             )
         }
+        // 数据库校验（quick_check 全库扫描）在 stage 的 IO 线程里完成，通过后写标记；
+        // applyPendingRestore 跑在 Application.onCreate 主线程，只查标记和 16 字节文件头。
+        val stagedDb = File(privateRoot, "databases/eta.db")
+        if (stagedDb.isFile) {
+            if (!isUsableDatabase(stagedDb)) {
+                deleteRecursively(staging)
+                throw IllegalStateException("备份包里的数据库校验失败（损坏或版本不兼容），已放弃还原")
+            }
+            File(staging, DB_OK_MARKER).writeText("1")
+        }
         EtaFullBackupSummary(privateFiles = fileCount, privateBytes = byteCount, totalBytes = byteCount)
     }
 
@@ -555,10 +710,42 @@ internal object EtaFullBackupArchive {
         var restored = 0
         var droppedSidecars = 0
         var failure: Throwable? = null
+        val stagedFiles = privateRoot.walkTopDown().filter { it.isFile }.toList()
+        // 启动主线程只做便宜检查：16 字节 SQLite 头 + stage 阶段写下的校验标记。
+        // 坏的/空库若直接铺回去，会把当前还能用的库和最新 MCP 一起盖掉。
+        val stagedDatabase = stagedFiles.firstOrNull {
+            it.relativeTo(privateRoot).invariantSeparatorsPath == "databases/eta.db"
+        }
+        if (stagedDatabase != null) {
+            val markedOk = File(staging, DB_OK_MARKER).isFile
+            val markedBad = File(staging, DB_BAD_MARKER).isFile
+            val usable = hasSqliteHeader(stagedDatabase) && when {
+                markedOk -> true
+                markedBad -> false
+                else -> isUsableDatabase(stagedDatabase).also { ok ->
+                    // 旧版本 stage 留下的暂存区没有标记：校验一次后落标记，后续启动不再重复扫描。
+                    runCatching {
+                        File(staging, if (ok) DB_OK_MARKER else DB_BAD_MARKER).writeText("1")
+                    }
+                }
+            }
+            if (!usable) {
+                AndroidAgentLogger.warn(
+                    "Full backup restore rejected: staged eta.db failed validation, current data kept, " +
+                        "staging kept for inspection",
+                )
+                return false
+            }
+            val backedUp = File(staging, PRERESTORE_MARKER)
+            if (!backedUp.isFile) {
+                backupCurrentDatabase(appContext, File(dataDir, "databases/eta.db"))
+                runCatching { backedUp.writeText("1") }
+            }
+        }
         try {
-            privateRoot.walkTopDown().filter { it.isFile }.forEach { source ->
+            stagedFiles.forEach { source ->
                 val relative = source.relativeTo(privateRoot).invariantSeparatorsPath
-                if (relative.isBlank() || relative.contains("..")) return@forEach
+                if (relative.isBlank() || relative.split('/').any { it == ".." }) return@forEach
                 // 暂存区里残留的伴生文件（旧版本 stage 会铺进来）直接丢掉，不参与覆盖。
                 if (isSqliteSidecar(relative)) {
                     droppedSidecars++
@@ -571,7 +758,7 @@ internal object EtaFullBackupArchive {
                     // 回放新库，出现回滚甚至判定损坏。
                     deleteSqliteSidecars(target)
                 }
-                source.copyTo(target, overwrite = true)
+                replaceFileAtomically(source, target)
                 restored++
             }
         } catch (error: Throwable) {
@@ -580,14 +767,14 @@ internal object EtaFullBackupArchive {
             failure = error
         }
         if (failure != null) {
-            io.github.mangi.eta.core.AndroidAgentLogger.warn(
+            AndroidAgentLogger.warn(
                 "Full backup restore incomplete: files=$restored type=${failure.safeLogType()}" +
                     "，暂存区已保留以便重试",
             )
             return false
         }
         deleteRecursively(staging)
-        io.github.mangi.eta.core.AndroidAgentLogger.info(
+        AndroidAgentLogger.info(
             "Full backup restore applied: files=$restored droppedSidecars=$droppedSidecars",
         )
         return true
