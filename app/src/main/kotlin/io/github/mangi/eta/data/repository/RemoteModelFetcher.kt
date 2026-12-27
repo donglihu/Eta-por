@@ -369,11 +369,12 @@ internal object RemoteModelFetcher {
         val supportsToggle = "enable_thinking" in supportedParameters
         val hasTopLevelLevels = !topLevelLevels.isNullOrEmpty()
         if (metadata == null && !supportsBudget && !supportsToggle && !hasTopLevelLevels) return null
-        val supportedEfforts = metadata
+        val metadataEfforts: List<String> = metadata
             ?.stringList("supported_efforts", "supportedEfforts", "effort", "efforts", "levels")
             .orEmpty()
-            .ifEmpty { topLevelLevels.orEmpty() }
-            .mapNotNull(ReasoningEffort::fromWireValue)
+        val supportedEfforts: List<ReasoningEffort> = (metadataEfforts
+            .mapNotNull(ReasoningEffort::fromWireValue) + topLevelLevels.orEmpty())
+            .distinct()
             .filter { it != ReasoningEffort.DEFAULT }
             .ifEmpty {
                 if (supportsBudget) {

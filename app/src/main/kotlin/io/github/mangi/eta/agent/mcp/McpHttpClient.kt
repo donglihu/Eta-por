@@ -402,7 +402,8 @@ internal class McpHttpClient(
     ): WireResponse {
         // mcpClient 带 callTimeout：到点由 OkHttp 主动 cancel，阻塞中的 execute 也会被打断，
         // activeCall 因此一定能在 finally 里释放，不会把后续请求永久堵死。
-        val call = AgentHttpClient.mcpClient.newCall(request)
+        val client = AgentHttpClient.mcpClient
+        val call = client.newCall(request)
         synchronized(lifecycleLock) {
             check(!closed) { "MCP 客户端已关闭" }
             // 用专用异常而不是 IllegalStateException：上层才能把「暂时忙」与「真的坏了」分开报。

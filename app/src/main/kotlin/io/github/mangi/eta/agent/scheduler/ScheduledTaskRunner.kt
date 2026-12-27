@@ -409,11 +409,18 @@ internal object ScheduledTaskRunner {
                 AgentRuntimeClient(context, AndroidAgentLogger).cancelRun(runId)
             }
         }
-        val runResult = try {
+        val runOutcome = try {
             AgentRuntimeClient(context, AndroidAgentLogger).run(request) { _ -> }
         } finally {
             watchdog.cancel()
         }
+        if (runOutcome is AgentRuntimeClient.RunOutcome.Detached) {
+            ScheduledTaskRunReportRegistry.clear(runId)
+            activeByTaskId.remove(task.id)
+            publishActiveTasks()
+            return
+        }
+        val runResult = (runOutcome as AgentRuntimeClient.RunOutcome.Completed).result
 
         val finishedAt = System.currentTimeMillis()
         val reported = ScheduledTaskRunReportRegistry.consume(runId)

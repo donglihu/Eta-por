@@ -275,7 +275,7 @@ internal fun AgentChatInputBar(
         val at = referenceTrigger?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }?.start ?: -1
         if (at >= 0) {
             textFieldState.edit {
-                replace(at, referenceTrigger.end, "")
+                replace(at, referenceTrigger?.end ?: at, "")
                 selection = TextRange(at)
             }
         }
@@ -496,7 +496,7 @@ internal fun AgentChatInputBar(
                     val at = referenceTrigger?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }?.start ?: -1
                     if (at >= 0) {
                         textFieldState.edit {
-                            replace(at + 1, referenceTrigger.end, next)
+                            replace(at + 1, referenceTrigger?.end ?: at + 1, next)
                             selection = TextRange(at + 1 + next.length)
                         }
                     }
@@ -509,7 +509,7 @@ internal fun AgentChatInputBar(
                     val at = referenceTrigger?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }?.start ?: -1
                     if (at >= 0) {
                         textFieldState.edit {
-                            replace(at, referenceTrigger.end, "")
+                            replace(at, referenceTrigger?.end ?: at, "")
                             selection = TextRange(at)
                         }
                     }
