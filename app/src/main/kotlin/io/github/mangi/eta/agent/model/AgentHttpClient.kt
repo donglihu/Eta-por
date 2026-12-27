@@ -39,6 +39,12 @@ internal object AgentHttpClient {
         createModelClient(baseClient = client)
     }
 
+    val mcpClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .callTimeout(60_000L, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     private val compactionClient: OkHttpClient by lazy {
         modelClient.newBuilder()
             .callTimeout(MODEL_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
