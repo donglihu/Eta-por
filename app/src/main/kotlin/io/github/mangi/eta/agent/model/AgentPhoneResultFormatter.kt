@@ -40,7 +40,7 @@ internal object AgentPhoneResultFormatter {
 
     private fun itemCount(json: JSONObject, unit: String): String? {
         val items = json.optJSONArray("items") ?: return null
-        return "返回 ${items.length()} $unit" + if (json.opt("has_more") == true) " · 还有更多" else ""
+        return "返回 ${items.length()} $unit" + if (json.opt("has_more") == true) " · 可继续读取" else ""
     }
 
     private fun alarmTime(json: JSONObject?): String? {

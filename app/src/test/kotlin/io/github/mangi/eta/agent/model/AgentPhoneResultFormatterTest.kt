@@ -74,7 +74,7 @@ class AgentPhoneResultFormatterTest {
         assertEquals("已创建便签", summarize("create_note", """
             {"ok":true,"verified":true,"note":{"title":"private-title","content":"private-body"}}
         """))
-        assertEquals("返回 2 个闹钟 · 还有更多", summarize("list_alarms", """
+        assertEquals("返回 2 个闹钟 · 可继续读取", summarize("list_alarms", """
             {"ok":true,"items":[{"label":"private-one"},{"label":"private-two"}],"has_more":true}
         """))
     }
