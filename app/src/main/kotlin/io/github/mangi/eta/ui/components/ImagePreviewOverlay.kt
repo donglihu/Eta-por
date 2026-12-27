@@ -59,6 +59,36 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 import java.io.File
 
+internal enum class PreviewMenuState { CLOSED, OPEN }
+
+internal enum class PreviewMenuEvent { LONG_PRESS, BACK, TAP, DISMISS_MENU }
+
+internal data class PreviewMenuTransition(
+    val state: PreviewMenuState,
+    val dismissOverlay: Boolean = false,
+)
+
+internal fun reducePreviewMenuState(
+    state: PreviewMenuState,
+    event: PreviewMenuEvent,
+): PreviewMenuTransition = when (event) {
+    PreviewMenuEvent.LONG_PRESS -> PreviewMenuTransition(
+        if (state == PreviewMenuState.CLOSED) PreviewMenuState.OPEN else state,
+    )
+    PreviewMenuEvent.TAP -> if (state == PreviewMenuState.OPEN) {
+        PreviewMenuTransition(PreviewMenuState.CLOSED)
+    } else {
+        PreviewMenuTransition(state, dismissOverlay = true)
+    }
+    PreviewMenuEvent.DISMISS_MENU -> PreviewMenuTransition(PreviewMenuState.CLOSED)
+    PreviewMenuEvent.BACK -> if (state == PreviewMenuState.OPEN) {
+        PreviewMenuTransition(PreviewMenuState.CLOSED)
+    } else {
+        PreviewMenuTransition(state, dismissOverlay = true)
+    }
+}
+
+
 /**
  * 全屏看图，手感对齐微信：
  * - 单击图片、左上角「✕」、返回键均可退出
@@ -77,7 +107,13 @@ internal fun ImagePreviewOverlay(
     val pagerState = rememberPagerState(initialPage = initialIndex.coerceIn(0, images.lastIndex)) { images.size }
     var scale by remember { mutableStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    var menuVisible by remember { mutableStateOf(false) }
+    var menuState by remember { mutableStateOf(PreviewMenuState.CLOSED) }
+    val menuVisible = menuState == PreviewMenuState.OPEN
+    fun dispatchMenuEvent(event: PreviewMenuEvent) {
+        val transition = reducePreviewMenuState(menuState, event)
+        menuState = transition.state
+        if (transition.dismissOverlay) onDismiss()
+    }
     var hint by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(hint) {
@@ -107,9 +143,9 @@ internal fun ImagePreviewOverlay(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(page) {
+                            .pointerInput(page, menuVisible) {
                                 detectTapGestures(
-                                    onTap = { if (menuVisible) menuVisible = false else onDismiss() },
+                                    onTap = { dispatchMenuEvent(PreviewMenuEvent.TAP) },
                                     onDoubleTap = {
                                         if (scale > 1f) {
                                             scale = 1f
@@ -118,7 +154,7 @@ internal fun ImagePreviewOverlay(
                                             scale = 2f
                                         }
                                     },
-                                    onLongPress = { menuVisible = true },
+                                    onLongPress = { dispatchMenuEvent(PreviewMenuEvent.LONG_PRESS) },
                                 )
                             }
                             .pointerInput(page) {
@@ -184,7 +220,7 @@ internal fun ImagePreviewOverlay(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable { menuVisible = false },
+                        .clickable { dispatchMenuEvent(PreviewMenuEvent.DISMISS_MENU) },
                 )
                 Column(
                     modifier = Modifier
@@ -196,7 +232,7 @@ internal fun ImagePreviewOverlay(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     PreviewMenuRow("保存到相册") {
-                        menuVisible = false
+                        dispatchMenuEvent(PreviewMenuEvent.DISMISS_MENU)
                         val source = images[pagerState.currentPage]
                         hint = if (!source.startsWith("data:image")) {
                             // 文件/相册来源的图本来就在本地，不需要再存一份。
@@ -208,11 +244,11 @@ internal fun ImagePreviewOverlay(
                         }
                     }
                     PreviewMenuRow("分享") {
-                        menuVisible = false
+                        dispatchMenuEvent(PreviewMenuEvent.DISMISS_MENU)
                         shareDataUrlImage(context, images[pagerState.currentPage])
                     }
                     Spacer(Modifier.height(2.dp))
-                    PreviewMenuRow("取消") { menuVisible = false }
+                    PreviewMenuRow("取消") { dispatchMenuEvent(PreviewMenuEvent.DISMISS_MENU) }
                 }
             }
         }
