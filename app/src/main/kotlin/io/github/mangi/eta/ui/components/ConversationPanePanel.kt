@@ -289,8 +289,13 @@ internal fun ConversationPanePanel(
                     )
                 }
             }
-            if (selectedPosition != null) listState.scrollToItem(selectedPosition)
-            autoPositionedOnFirstReveal = true
+            if (selectedPosition != null) {
+                listState.scrollToItem(selectedPosition)
+                autoPositionedOnFirstReveal = true
+            } else if (selectedId == null || state.conversations.isNotEmpty()) {
+                // 先等异步会话清单到达；空列表但已有当前会话 ID 时不能消费首开定位机会。
+                autoPositionedOnFirstReveal = true
+            }
         }
     }
 
