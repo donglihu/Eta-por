@@ -12,7 +12,9 @@ internal object GeminiModelCapabilities {
 
     private val lowToHigh = listOf(ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH)
     private val minimalToHigh = listOf(ReasoningEffort.MINIMAL) + lowToHigh
+    private val minimalToXHigh = minimalToHigh + ReasoningEffort.XHIGH
     private val knownModels = mapOf(
+        "gemini-helium" to capabilities(minimalToXHigh, ReasoningEffort.HIGH, hostedSearch = true),
         "gemini-4-argon" to capabilities(lowToHigh, ReasoningEffort.MEDIUM, hostedSearch = true),
         "gemini-3.8-flash" to capabilities(lowToHigh, ReasoningEffort.MEDIUM, hostedSearch = true),
         "gemini-3.6-flash" to capabilities(minimalToHigh, ReasoningEffort.MEDIUM, hostedSearch = true),
@@ -32,7 +34,8 @@ internal object GeminiModelCapabilities {
 
     fun supportsHostedSearch(modelId: String): Boolean = knownModels[normalize(modelId)]?.hostedSearch == true
 
-    fun normalize(modelId: String): String = modelId.trim().removePrefix("models/").lowercase()
+    fun normalize(modelId: String): String = modelId.trim().lowercase()
+        .removePrefix("publishers/google/models/").removePrefix("models/")
 
     private fun capabilities(
         efforts: List<ReasoningEffort>,

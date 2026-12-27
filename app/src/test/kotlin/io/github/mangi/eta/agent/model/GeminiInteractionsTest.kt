@@ -301,6 +301,42 @@ class GeminiInteractionsTest {
     }
 
     @Test
+    fun heliumXhighPassesTheProtocolWhitelistOnlyWhenModelAdvertisesIt() {
+        val capabilities = ModelReasoningCapabilities(
+            supportedEfforts = listOf(
+                ReasoningEffort.MINIMAL, ReasoningEffort.LOW, ReasoningEffort.MEDIUM,
+                ReasoningEffort.HIGH, ReasoningEffort.XHIGH,
+            ),
+            defaultEffort = ReasoningEffort.HIGH,
+            mandatory = true,
+        )
+        val cfg = config().copy(
+            model = "gemini-helium",
+            reasoningEffort = ReasoningEffort.XHIGH,
+            reasoningCapabilities = capabilities,
+        )
+        val generation = GeminiInteractionsRequest.build(cfg, JSONArray(), JSONArray())
+            .getJSONObject("generation_config")
+        assertEquals("xhigh", generation.getString("thinking_level"))
+
+        try {
+            GeminiInteractionsRequest.build(
+                cfg.copy(reasoningCapabilities = capabilities.copy(supportedEfforts = listOf(ReasoningEffort.HIGH))),
+                JSONArray(), JSONArray(),
+            )
+            fail("模型未声明的档位必须在发出请求前拦截")
+        } catch (_: IllegalArgumentException) {
+            // Per-model capability filtering is independent of the protocol-level whitelist.
+        }
+        try {
+            GeminiInteractionsRequest.build(cfg.copy(reasoningEffort = ReasoningEffort.MAX), JSONArray(), JSONArray())
+            fail("协议不支持的档位必须在发出请求前拦截")
+        } catch (_: IllegalArgumentException) {
+            // MAX is not a Gemini Interactions wire level.
+        }
+    }
+
+    @Test
     fun cancellationClosesStreamingReader() {
         val controller = AgentRunController()
         var closed = false

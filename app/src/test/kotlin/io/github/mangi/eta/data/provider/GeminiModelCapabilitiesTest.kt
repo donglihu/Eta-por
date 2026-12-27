@@ -28,7 +28,7 @@ class GeminiModelCapabilitiesTest {
         assertTrue(provider is GeminiProviderSetting)
         assertFalse(provider.hostedWebSearchEnabled)
         val presets = OfficialModelCatalog.modelsForProvider(provider)
-        assertEquals(listOf("gemini-3.8-flash", "gemini-4-argon", "gemini-3.5-flash-lite"), presets.map { it.modelId })
+        assertEquals(listOf("gemini-helium", "gemini-3.8-flash", "gemini-4-argon", "gemini-3.5-flash-lite"), presets.map { it.modelId })
         for (model in presets) {
             assertEquals(1_048_576, model.effectiveContextWindow)
             assertTrue(model.supportsVision && model.supportsTools)
@@ -38,8 +38,9 @@ class GeminiModelCapabilitiesTest {
             assertFalse(ReasoningEffort.OFF in capabilities.selectableEfforts)
             assertEquals(ReasoningEffort.DEFAULT, capabilities.normalize(ReasoningEffort.OFF))
         }
-        assertEquals(listOf(ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH),
+        assertEquals(listOf(ReasoningEffort.MINIMAL, ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH, ReasoningEffort.XHIGH),
             presets.first().reasoningCapabilities!!.supportedEfforts)
+        assertEquals(ReasoningEffort.HIGH, presets.first().reasoningCapabilities!!.defaultEffort)
         assertEquals(ReasoningEffort.MINIMAL, presets.last().reasoningCapabilities!!.defaultEffort)
         assertEquals(ReasoningEffort.MINIMAL, presets.last().reasoningCapabilities!!.supportedEfforts.first())
     }
@@ -47,7 +48,7 @@ class GeminiModelCapabilitiesTest {
     @Test
     fun searchCapabilitiesRequireConfirmedModelIdentity() {
         for (id in listOf(
-            "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
+            "gemini-helium", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
             "gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3-pro-preview",
         )) {
             assertTrue(GeminiModelCapabilities.supportsHostedSearch(" models/$id "))

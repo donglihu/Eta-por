@@ -8,6 +8,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object GeminiInteractionsRequest {
+    // Protocol-level whitelist, independent of model discovery: model capabilities decide which
+    // of these discrete levels may be sent for a particular model.
+    private val supportedThinkingLevels = setOf(
+        ReasoningEffort.MINIMAL, ReasoningEffort.LOW, ReasoningEffort.MEDIUM,
+        ReasoningEffort.HIGH, ReasoningEffort.XHIGH,
+    )
     private val protectedFields = setOf(
         "model", "input", "system_instruction", "tools", "stream", "store", "previous_interaction_id",
         "background", "agent", "agent_config", "environment", "environment_id", "webhook_config",
@@ -70,7 +76,7 @@ internal object GeminiInteractionsRequest {
         val effort = config.effectiveReasoningEffort
         if (effort != ReasoningEffort.DEFAULT) {
             require(effort != ReasoningEffort.OFF) { "当前 Gemini 模型不支持关闭思考，请选择 Default 或支持的思考档位。" }
-            require(effort.wireValue in setOf("minimal", "low", "medium", "high") &&
+            require(effort in supportedThinkingLevels &&
                 effort in config.reasoningCapabilities?.supportedEfforts.orEmpty()) {
                 "当前 Gemini 模型不支持所选思考档位。"
             }
