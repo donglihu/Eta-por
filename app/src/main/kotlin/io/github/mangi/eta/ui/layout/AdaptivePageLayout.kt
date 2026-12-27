@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.ui.app.LocalPlatformDensity
 
 private val WideScreenMinWidth = 600.dp
-private val MaxPageContentWidth = 800.dp
+internal val MaxPageContentWidth = 800.dp
 
 @Composable
 fun rememberIsWideScreen(): Boolean {
@@ -29,6 +29,17 @@ fun rememberIsWideScreen(): Boolean {
 
 internal fun isWideScreen(containerWidthPx: Int, density: androidx.compose.ui.unit.Density): Boolean =
     with(density) { containerWidthPx.toDp() >= WideScreenMinWidth }
+
+internal fun adaptiveGridColumnCount(
+    availableWidth: Dp,
+    minColumnWidth: Dp = 180.dp,
+    minColumns: Int = 2,
+    maxColumns: Int = 4,
+): Int {
+    if (availableWidth <= 0.dp) return minColumns
+    val raw = (availableWidth / minColumnWidth).toInt()
+    return raw.coerceIn(minColumns, maxColumns)
+}
 
 /**
  * 列表本身保持全宽，只把内容限制在居中的最大宽度内，避免宽屏两侧形成滚动死区。

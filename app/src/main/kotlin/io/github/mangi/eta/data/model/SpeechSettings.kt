@@ -17,6 +17,10 @@ enum class AsrProvider { SYSTEM, MIMO }
 @Serializable
 enum class TtsProvider { NONE, SYSTEM, MIMO }
 
+/** 区域端点选择：北京 / 新加坡（供生图等 Qwen 兼容服务复用）。 */
+@Serializable
+enum class SpeechRegion { BEIJING, SINGAPORE }
+
 @Serializable
 enum class MimoAsrLanguage(val apiId: String) {
     AUTO("auto"),

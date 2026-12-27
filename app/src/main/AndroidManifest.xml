@@ -48,6 +48,12 @@
 
     <uses-permission android:name="${applicationId}.permission.CONTROL_ACCESSIBILITY_PROTECTION" />
 
+    <permission
+        android:name="io.github.mangi.eta.permission.CONTROL_ASSISTANT_SELECTION"
+        android:protectionLevel="signature" />
+
+    <uses-permission android:name="io.github.mangi.eta.permission.CONTROL_ASSISTANT_SELECTION" />
+
     <!-- 再补一道 signature 级权限：注释一直声称「provider 带 signature 级权限，普通应用调不到」，
          但早先清单里并没有声明，实际只靠 token 一个静态随机串把门（2026-11-26 审核）。
          root helper 以 uid 0 调用，signature 权限对 uid 0 不构成阻断。
@@ -87,7 +93,7 @@
         android:roundIcon="@mipmap/ic_launcher_round">
 
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name=".agent.imagegen.EtaFileProvider"
             android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">

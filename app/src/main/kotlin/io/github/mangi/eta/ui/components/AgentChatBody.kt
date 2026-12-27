@@ -866,6 +866,7 @@ private fun AgentChatScaffold(
                         onDeleteMessage = onDeleteMessage,
                         onRegenerateMessage = onRegenerateMessage,
                         onSelectReplyCandidate = onSelectReplyCandidate,
+                        onEditGeneratedImage = onAttachImage,
                         onForkMessage = onForkMessage,
                         messageActionsEnabled = !isStreaming && messageEdit == null,
                         editTargetMessageId = messageEdit?.targetMessageId,
@@ -909,6 +910,7 @@ internal fun AgentConversationMessages(
     onDeleteMessage: (String) -> Unit = {},
     onRegenerateMessage: (String) -> Unit = {},
     onSelectReplyCandidate: (String, Int) -> Unit = { _, _ -> },
+    onEditGeneratedImage: ((String) -> Unit)? = null,
     onForkMessage: ((String) -> Unit)? = null,
     messageActionsEnabled: Boolean = false,
     editTargetMessageId: String? = null,
@@ -1248,6 +1250,7 @@ internal fun AgentConversationMessages(
                             onDeleteMessage = onDeleteMessage,
                             onRegenerateMessage = onRegenerateMessage,
                             onSelectReplyCandidate = onSelectReplyCandidate,
+                            onEditGeneratedImage = if (!assistantOverlay) onEditGeneratedImage else null,
                             onForkMessage = onForkMessage,
                             modifier = entryModifier,
                         )

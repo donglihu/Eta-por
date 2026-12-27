@@ -13,6 +13,8 @@ import io.github.mangi.eta.agent.model.AgentResourceGate
 import io.github.mangi.eta.agent.display.VirtualScreenSession
 import io.github.mangi.eta.agent.model.AgentModelFailure
 import io.github.mangi.eta.agent.model.AgentHttpClient
+import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
+import io.github.mangi.eta.agent.imagegen.ImageGenToolExecutor
 import io.github.mangi.eta.agent.memory.AgentMemoryContext
 import io.github.mangi.eta.agent.memory.AgentMemoryContextBuilder
 import io.github.mangi.eta.agent.memory.ConversationMemoryPins
@@ -42,6 +44,7 @@ import io.github.mangi.eta.agent.voice.EtaAssistantOverlayService
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
+import io.github.mangi.eta.data.repository.ImageGenSettingsRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -496,6 +499,19 @@ internal class AgentRuntimeRunExecutor(
                 } else {
                     null
                 }
+            val imageGenEnabled = runBlocking {
+                runCatching { ImageGenSettingsRepository.settings().enabled }.getOrDefault(false)
+            } && request.operation == AgentRuntimeWire.OP_CHAT
+            val isVoiceOverlay = request.handoff?.source == AgentRuntimeWire.ETA_VOICE_HANDOFF_SOURCE
+            val imageGenToolExecutor = ImageGenToolExecutor(
+                context = appContext,
+                conversationId = conversationId,
+                sessionKey = conversationId ?: request.effectiveModelSessionId,
+                currentTurnUserImages = {
+                    if (isVoiceOverlay) emptyList() else request.images.filterNot { it.preserveOriginal }
+                },
+                runController = runController,
+            )
             val runTools = JSONArray(mcpTools.toString()).also { tools ->
                 if (subagentAllowed()) {
                     // 把用户勾选的授权模型写进工具描述，否则主 Agent 根本不知道有哪些可选。
@@ -533,6 +549,7 @@ internal class AgentRuntimeRunExecutor(
                     AgentSubagentToolCatalog.appendSchemas(tools, authorizedModels = authorized)
                 }
                 if (historyTool != null) tools.put(AgentConversationToolCatalog.schema())
+                if (imageGenEnabled) ImageGenToolCatalog.appendTo(tools)
                 if (characterMemoryTools != null && memoryEnabled) CharacterMemoryTools.appendSchemas(tools)
                 // 管理工具 scheduled_tasks 由 AgentToolCatalog 在常规对话里统一注入（这里再加会重复声明），
                 // 定时任务执行期只补自作用域工具：改记事本、上报结论。
@@ -544,7 +561,19 @@ internal class AgentRuntimeRunExecutor(
                 // Runtime 包装的三个前置分支（subagent / history / character_memory）不经过 routingExecutor，
                 // 分发前统一过一次逐工具开关守卫；拒绝码与文案复用 AgentToolGuard 单一定义。
                 AgentToolGuard.rejectionOrNull(call.name)?.let { return@ToolExecutor it }
-                if (call.name in io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.manageNames) {
+                if (call.name in ImageGenToolCatalog.names) {
+                    if (!imageGenEnabled) {
+                        AgentModelClient.ToolResult(
+                            JSONObject()
+                                .put("ok", false)
+                                .put("code", "TOOL_DISABLED")
+                                .put("message", "AI 生图已关闭或工具未启用，本次未执行")
+                                .toString(),
+                        )
+                    } else {
+                        imageGenToolExecutor.execute(call)
+                    }
+                } else if (call.name in io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.manageNames) {
                     scheduledToolExecutor.executeManage(call)
                 } else if (call.name in io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.selfRunNames) {
                     scheduledToolExecutor.executeSelfRun(call)

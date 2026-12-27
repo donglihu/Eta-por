@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="diagnostics" path="diagnostics/" />
+    <files-path name="generated_images" path="generated_images/" />
+    <cache-path name="generated_shared" path="shared_images/" />
     <cache-path name="shared_images" path="images/" />
     <cache-path name="shared_docs" path="shared_docs/" />
     <!-- 工作区文件直接由 FileProvider 供给，不再先复制进 cache：

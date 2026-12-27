@@ -118,6 +118,7 @@ internal object AgentToolRequirements {
             "character_memory_get",
             "skills_list", "skills_read", "skills_read_resource", "skills_list_curated",
             "skills_inspect_github",
+            "generate_image",
             // 定时任务的两个自作用域工具：只改本次任务的记事本、只上报本次结论，不碰别的任务。
             "scheduled_task_update_memo", "scheduled_task_report",
             // 子智能体派发：跑在应用内，不碰设备也不碰 Root，只用模型与本地文件。
