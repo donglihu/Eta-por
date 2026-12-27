@@ -106,11 +106,28 @@ internal object RemoteModelFetcher {
             ProviderCredentialRepository.accessToken(providerId, authMode, controller, rejected)
     }
 
-    internal fun parseOpenAiModels(body: String): List<Model> =
-        modelArray(body, "data").map { element ->
-            element.jsonObjectOrNull()?.toModel(defaultOwnedBy = null)
+    internal fun parseOpenAiModels(body: String): List<Model> {
+        val root = json.parseToJsonElement(body).jsonObjectOrNull()
+            ?: error("服务商模型目录格式无效")
+        val defaultEfforts = root.topLevelReasoningEffortLevels().orEmpty()
+        return modelArray(body, "data").map { element ->
+            val model = element.jsonObjectOrNull()?.toModel(defaultOwnedBy = null)
                 ?: error("服务商模型目录包含无效模型项")
+            if (model.reasoning != false && model.reasoningCapabilities == null && defaultEfforts.isNotEmpty()) {
+                model.copy(
+                    reasoning = true,
+                    reasoningCapabilities = ModelReasoningCapabilities(
+                        supportedEfforts = defaultEfforts,
+                        defaultEffort = ReasoningEffort.HIGH.takeIf { it in defaultEfforts },
+                        defaultEnabled = true,
+                        canDisable = true,
+                    ),
+                )
+            } else {
+                model
+            }
         }
+    }
 
     internal fun parseCodexModels(body: String): List<Model> = CodexModelCatalog.parse(modelArray(body, "models"))
 

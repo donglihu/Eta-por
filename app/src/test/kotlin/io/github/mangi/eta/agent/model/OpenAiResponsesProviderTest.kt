@@ -417,7 +417,7 @@ class OpenAiResponsesProviderTest {
             .put("type", "reasoning")
             .put("summary", JSONArray().put(JSONObject().put("type", "summary_text").put("text", "完整思考")))
         val body = buildString {
-            append(responseTextEvent("response.reasoning_summary_text.delta", "stream_id", 3, "delta", "完整思考"))
+            append(responseTextEvent("response.reasoning_summary_text.delta", "stream_id", 0, "delta", "完整思考"))
             append(event("response.completed", JSONObject().put("response", JSONObject()
                 .put("status", "completed").put("output", JSONArray().put(terminalReasoning)))))
         }
