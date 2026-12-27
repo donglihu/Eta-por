@@ -518,18 +518,28 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 ),
                 onEvent = { event -> handleRuntimeEvent(runId, event) },
             )
+            if (result is AgentRuntimeClient.RunOutcome.Detached) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (activeRunId == runId) {
+                        activeRunId = null
+                        runJob = null
+                    }
+                }
+                return@launch
+            }
+            val completedResult = (result as AgentRuntimeClient.RunOutcome.Completed).result
             val shouldStopAfterResult = withContext(Dispatchers.Main.immediate) {
                 if (activeRunId != runId) return@withContext false
                 flushPendingDelta(runId)
                 activeRunId = null
                 runJob = null
-                if (result.contextSnapshot != null) {
-                    conversationHistory = result.contextSnapshot.messages
-                } else if (result.ok) {
+                if (completedResult.contextSnapshot != null) {
+                    conversationHistory = completedResult.contextSnapshot.messages
+                } else if (completedResult.ok) {
                     conversationHistory = conversationHistory +
-                        AgentModelClient.buildUserHistoryMessage(normalized, runImages) + result.transcript
+                        AgentModelClient.buildUserHistoryMessage(normalized, runImages) + completedResult.transcript
                 }
-                if (result.ok) {
+                if (completedResult.ok) {
                     uiState = uiState.copy(
                         phase = EtaVoicePhase.READY,
                         status = EtaVoiceStatus.Completed,
@@ -538,15 +548,15 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 } else {
                     uiState = uiState.copy(
                         phase = EtaVoicePhase.ERROR,
-                        status = EtaVoiceStatus.Failed(result.error),
+                        status = EtaVoiceStatus.Failed(completedResult.error),
                         messages = finishRunMessages(runId, result),
                     )
                 }
                 // 熄屏不再拦掉自动播报：配合"熄屏继续朗读"，耳机里也能听完这一轮回答。
-                if (!hiddenForForegroundOperation && windowView?.isShown == true && result.ok &&
+                if (!hiddenForForegroundOperation && windowView?.isShown == true && completedResult.ok &&
                     speechConfig?.autoSpeak == true && speechConfig.tts != TtsProvider.NONE) {
                     val messageId = uiState.messages.filterIsInstance<AgentMessageUi>().lastOrNull()?.id ?: runId
-                    playback.speak(messageId, result.content, settings = speechConfig)
+                    playback.speak(messageId, completedResult.content, settings = speechConfig)
                 }
                 if (!hiddenForForegroundOperation) {
                     updateSoftInput(visible = false)
