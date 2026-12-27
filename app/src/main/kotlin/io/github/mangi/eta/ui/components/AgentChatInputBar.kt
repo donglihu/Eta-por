@@ -238,7 +238,10 @@ internal fun AgentChatInputBar(
         if (inputResetToken > 0) textFieldState.clearText()
     }
     val typedText by remember { derivedStateOf { textFieldState.text.toString() } }
-    val commandTrigger = remember(typedText) { ComposerTriggerDetector.detect(typedText) }
+    val cursorPosition by remember { derivedStateOf { textFieldState.selection.end } }
+    val commandTrigger = remember(typedText, cursorPosition) {
+        ComposerTriggerDetector.detect(typedText, cursor = cursorPosition)
+    }
     val commandMatches = remember(typedText, commands, commandTrigger) {
         if (commandTrigger?.kind == ComposerTriggerDetector.Kind.COMMAND && commandTrigger.leading) {
             filterAgentCommands(typedText, commands)
@@ -261,7 +264,9 @@ internal fun AgentChatInputBar(
         }
     }
     // 行首或空格后的 @ 才当引用触发，避免邮箱、@用户名 之类误伤。
-    val referenceTrigger = remember(typedText) { ComposerTriggerDetector.detect(typedText) }
+    val referenceTrigger = remember(typedText, cursorPosition) {
+        ComposerTriggerDetector.detect(typedText, cursor = cursorPosition)
+    }
     val mentionQuery = referenceTrigger
         ?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }
         ?.query
@@ -270,7 +275,7 @@ internal fun AgentChatInputBar(
         val at = referenceTrigger?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }?.start ?: -1
         if (at >= 0) {
             textFieldState.edit {
-                replace(at, length, "")
+                replace(at, referenceTrigger.end, "")
                 selection = TextRange(at)
             }
         }
@@ -491,7 +496,7 @@ internal fun AgentChatInputBar(
                     val at = referenceTrigger?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }?.start ?: -1
                     if (at >= 0) {
                         textFieldState.edit {
-                            replace(at + 1, current.length, next)
+                            replace(at + 1, referenceTrigger.end, next)
                             selection = TextRange(at + 1 + next.length)
                         }
                     }
@@ -504,7 +509,7 @@ internal fun AgentChatInputBar(
                     val at = referenceTrigger?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }?.start ?: -1
                     if (at >= 0) {
                         textFieldState.edit {
-                            replace(0, length, current.substring(0, at))
+                            replace(at, referenceTrigger.end, "")
                             selection = TextRange(at)
                         }
                     }

@@ -36,6 +36,30 @@ class ComposerTriggerDetectorTest {
         assertNull(ComposerTriggerDetector.detect("@note "))
     }
 
+    @Test fun detectsAndReplacesOnlyTokenBeforeMidTextCursor() {
+        val text = "before @history after"
+        val cursor = text.indexOf(" after")
+        val hit = ComposerTriggerDetector.detect(text, cursor = cursor)!!
+
+        assertEquals(ComposerTriggerDetector.Kind.REFERENCE, hit.kind)
+        assertEquals(text.indexOf('@'), hit.start)
+        assertEquals(cursor, hit.end)
+        assertEquals("history", hit.query)
+        assertEquals("before [引用] after", ComposerTriggerDetector.apply(text, hit, "[引用]"))
+    }
+
+    @Test fun doesNotDetectTriggerWhenCursorIsAfterWhitespaceOrInsideAnotherToken() {
+        val text = "before @history after"
+
+        assertNull(ComposerTriggerDetector.detect(text, cursor = text.length))
+
+        val cursor = text.indexOf("history") + 3
+        val hit = ComposerTriggerDetector.detect(text, cursor = cursor)!!
+        assertEquals("his", hit.query)
+        assertEquals(cursor, hit.end)
+        assertEquals("before [引用]tory after", ComposerTriggerDetector.apply(text, hit, "[引用]"))
+    }
+
     @Test fun separatesTokensAtWhitespaceAndRejectsDoubleSlash() {
         assertNull(ComposerTriggerDetector.detect("//comment"))
         assertNull(ComposerTriggerDetector.detect("say /help now"))

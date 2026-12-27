@@ -7,7 +7,7 @@ import android.os.Process
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
 import kotlin.system.exitProcess
 import org.json.JSONObject
 
@@ -59,36 +59,46 @@ internal object DmpSqliteQueryMain {
             return DmpQueryResult.Failure("DMP_OUTPUT_LIMIT")
         }
         val header = ByteArray(16)
-        val readCount = sourceFile.inputStream().use { it.read(header) }
-        if (readCount < 16 || !DmpSqliteProtocol.isPlaintextSqliteHeader(header)) {
+        val headerComplete = runCatching {
+            sourceFile.inputStream().use { input ->
+                var offset = 0
+                while (offset < header.size) {
+                    val count = input.read(header, offset, header.size - offset)
+                    if (count < 0) break
+                    offset += count
+                }
+                offset == header.size
+            }
+        }.getOrDefault(false)
+        if (!headerComplete || !DmpSqliteProtocol.isPlaintextSqliteHeader(header)) {
             return DmpQueryResult.Failure("DMP_DATABASE_ENCRYPTED")
         }
         val snapshotDir = createSnapshotDir(request.userId)
             ?: return DmpQueryResult.Failure("DMP_PROVIDER_ERROR")
         return try {
             val snapshotDb = File(snapshotDir, "snapshot.db")
-            Files.copy(sourceNio, snapshotDb.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            for (suffix in DmpSqliteProtocol.SIDECARS) {
-                val sidecarFile = File(sourcePath + suffix)
-                val sidecarNio = sidecarFile.toPath()
-                if (!Files.exists(sidecarNio, LinkOption.NOFOLLOW_LINKS)) continue
-                if (Files.isSymbolicLink(sidecarNio) ||
-                    !Files.isRegularFile(sidecarNio, LinkOption.NOFOLLOW_LINKS)
-                ) {
-                    return DmpQueryResult.Failure("DMP_PROVIDER_ERROR")
-                }
-                if (Files.size(sidecarNio) > DmpSqliteProtocol.MAX_SIDECAR_BYTES) {
-                    return DmpQueryResult.Failure("DMP_OUTPUT_LIMIT")
-                }
-                Files.copy(
-                    sidecarNio,
-                    File(snapshotDir, "snapshot.db$suffix").toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            }
+            createConsistentSnapshot(sourceFile, snapshotDb)
             openAndQuery(snapshotDb, request.query)
         } finally {
-            deleteRecursively(snapshotDir)
+            if (!deleteRecursively(snapshotDir)) {
+                System.err.println("DMP_SNAPSHOT_CLEANUP_FAILED:${snapshotDir.absolutePath}")
+            }
+        }
+    }
+
+    /** VACUUM INTO runs a SQLite read transaction and produces a self-contained, WAL-consistent DB. */
+    private fun createConsistentSnapshot(source: File, destination: File) {
+        val db = SQLiteDatabase.openDatabase(
+            source.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+        )
+        db.use { database ->
+            val escapedPath = destination.absolutePath.replace("'", "''")
+            database.execSQL("VACUUM INTO '$escapedPath'")
+        }
+        if (!destination.isFile || destination.length() <= 0L) {
+            throw SQLiteException("SQLite snapshot was not created")
         }
     }
 
@@ -100,16 +110,7 @@ internal object DmpSqliteQueryMain {
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             )
         } catch (_: SQLiteException) {
-            // 部分未 checkpoint 的 WAL 快照在只读句柄上无法恢复共享内存；仅对私有副本允许恢复，再立刻开启 query_only。
-            try {
-                SQLiteDatabase.openDatabase(
-                    snapshotDb.absolutePath,
-                    null,
-                    SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
-                )
-            } catch (_: SQLiteException) {
-                return DmpQueryResult.Failure("DMP_PROVIDER_ERROR")
-            }
+            return DmpQueryResult.Failure("DMP_PROVIDER_ERROR")
         }
         return db.use { database ->
             database.rawQuery("PRAGMA query_only = ON", null).use { it.moveToFirst() }
@@ -131,7 +132,7 @@ internal object DmpSqliteQueryMain {
     }
 
     private fun executeQuery(database: SQLiteDatabase, query: DmpQuery): DmpQueryResult {
-        val sql = DmpSqliteProtocol.buildSql(query)
+        val sql = DmpSqliteProtocol.buildSql(query.copy(limit = query.limit + 1))
         val rows = ArrayList<Map<String, String?>>()
         val truncatedFields = linkedSetOf<String>()
         database.rawQuery(sql, null).use { cursor ->
@@ -170,15 +171,22 @@ internal object DmpSqliteQueryMain {
             Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(path)
         } ?: return null
         return runCatching {
-            Files.createTempDirectory(base.toPath(), DmpSqliteProtocol.SNAPSHOT_PREFIX).toFile()
+            val dir = Files.createTempDirectory(base.toPath(), DmpSqliteProtocol.SNAPSHOT_PREFIX)
+            Files.setPosixFilePermissions(dir, setOf(
+                PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE,
+                PosixFilePermission.OWNER_EXECUTE,
+            ))
+            dir.toFile()
         }.getOrNull()
     }
 
-    private fun deleteRecursively(dir: File) {
-        try {
-            dir.listFiles()?.forEach { child -> child.delete() }
-            dir.delete()
+    private fun deleteRecursively(dir: File): Boolean {
+        return try {
+            val children = dir.listFiles() ?: return !dir.exists()
+            children.all { child -> !child.exists() || child.delete() } && (!dir.exists() || dir.delete())
         } catch (_: Exception) {
+            false
         }
     }
 }

@@ -8,6 +8,7 @@ import android.os.Environment
 import android.net.Uri
 import android.provider.MediaStore
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -114,6 +115,7 @@ internal fun ImagePreviewOverlay(
         menuState = transition.state
         if (transition.dismissOverlay) onDismiss()
     }
+    BackHandler(enabled = true) { dispatchMenuEvent(PreviewMenuEvent.BACK) }
     var hint by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(hint) {
