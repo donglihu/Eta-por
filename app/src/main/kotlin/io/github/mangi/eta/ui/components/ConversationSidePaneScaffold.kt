@@ -187,6 +187,7 @@ internal fun ConversationSidePaneScaffold(
                         state = state,
                         width = paneWidth,
                         listState = panelListState,
+                        shouldAutoPosition = isRevealed,
                         onSearchChange = onSearchChange,
                         onNewConversation = onNewConversation,
                         onNewConversationInCategory = onNewConversationInCategory,

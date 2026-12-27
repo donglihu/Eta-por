@@ -155,6 +155,7 @@ internal fun ConversationPanePanel(
     state: ConversationPaneUiState,
     width: androidx.compose.ui.unit.Dp,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    shouldAutoPosition: Boolean,
     onSearchChange: (String) -> Unit,
     onNewConversation: () -> Unit,
     /** 在指定分类下新建会话（null 表示未分类）。 */
@@ -189,6 +190,7 @@ internal fun ConversationPanePanel(
     val recentOpened = state.recentOpenedIds
         .mapNotNull { id -> state.conversations.firstOrNull { it.id == id } }
     var batchMode by remember { mutableStateOf(false) }
+    var autoPositionedOnFirstReveal by rememberSaveable { mutableStateOf(false) }
     // 侧栏内联分类：新建/重命名共用一个输入对话框，不再跳分类页。
     var categoryEditing by remember { mutableStateOf<CategoryEditTarget?>(null) }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
@@ -270,6 +272,26 @@ internal fun ConversationPanePanel(
     }
     val groups = remember(visibleConversations, state.categories) {
         visibleConversations.groupForDrawer(state.categories)
+    }
+    LaunchedEffect(shouldAutoPosition, state.selectedConversationId, groups, recentOpened, query, batchMode) {
+        if (shouldAutoPosition && !autoPositionedOnFirstReveal && query.isBlank() && !batchMode) {
+            val selectedId = state.selectedConversationId
+            val selectedPosition = selectedId?.let { id ->
+                val targetGroup = groups.indexOfFirst { group -> group.items.any { it.id == id } }
+                if (targetGroup < 0) null else {
+                    val sectionKey = groups[targetGroup].section.storageKey()
+                    collapsedSections = collapsedSections - sectionKey
+                    conversationListItemIndex(
+                        groupSizes = groups.map { it.items.size },
+                        groupIndex = targetGroup,
+                        itemIndex = groups[targetGroup].items.indexOfFirst { it.id == id },
+                        hasRecentSection = recentOpened.isNotEmpty(),
+                    )
+                }
+            }
+            if (selectedPosition != null) listState.scrollToItem(selectedPosition)
+            autoPositionedOnFirstReveal = true
+        }
     }
 
     Surface(
@@ -445,6 +467,15 @@ internal fun ConversationPanePanel(
                             highlighted = hoverCategoryKey != null &&
                                 hoverCategoryKey == (group.section as? ConversationDrawerSection.Category)?.let { it.id ?: "" },
                                 isCategorySection = group.section is ConversationDrawerSection.Category,
+                                batchMode = batchMode,
+                                groupSelected = group.items.filterNot { it.isPinned }.isNotEmpty() &&
+                                    group.items.filterNot { it.isPinned }.all { it.id in selectedIds },
+                                onSelectGroup = {
+                                    selectedIds = toggleConversationGroupSelection(
+                                        selectedIds,
+                                        group.items.filterNot { it.isPinned }.map { it.id }.toSet(),
+                                    )
+                                },
                                 onNewConversationInCategory = onNewConversationInCategory,
                                 anchorId = if (group == groups.first()) "sidebar.header" else null,
                                 onEditCategory = { id, currentName ->
@@ -673,6 +704,9 @@ private fun ConversationSectionHeader(
     onMoveCategory: (String, Int) -> Unit,
     onDeleteCategory: (String) -> Unit,
     isCategorySection: Boolean = false,
+    batchMode: Boolean = false,
+    groupSelected: Boolean = false,
+    onSelectGroup: () -> Unit = {},
     onNewConversationInCategory: (String?) -> Unit = {},
     /** 只有第一个分组标题挂锚点，避免每个分组都覆盖同一个 id。 */
     anchorId: String? = null,
@@ -720,6 +754,14 @@ private fun ConversationSectionHeader(
         Text(headerLabel, color = MiuixTheme.colorScheme.onSurface,
             style = MiuixTheme.textStyles.body1, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f).semantics { heading() })
+        if (batchMode && group.items.any { !it.isPinned }) {
+            Text(
+                if (groupSelected) "取消本类" else "选本类",
+                color = MiuixTheme.colorScheme.primary,
+                style = MiuixTheme.textStyles.footnote1,
+                modifier = Modifier.padding(horizontal = 6.dp).clickable(onClick = onSelectGroup),
+            )
+        }
         if (categoryId != null && collapsed) {
             Box {
                 IconButton(onClick = { showMenu = true }, modifier = Modifier.size(32.dp)) {
@@ -1167,6 +1209,22 @@ private fun ConversationDragGhost(
         )
     }
 }
+
+
+internal fun conversationListItemIndex(
+    groupSizes: List<Int>,
+    groupIndex: Int,
+    itemIndex: Int,
+    hasRecentSection: Boolean,
+): Int {
+    require(groupIndex in groupSizes.indices)
+    require(itemIndex in 0 until groupSizes[groupIndex])
+    return (if (hasRecentSection) 1 else 0) + 2 +
+        groupSizes.take(groupIndex).sumOf { it + 1 } + itemIndex + 1
+}
+
+internal fun toggleConversationGroupSelection(selectedIds: Set<String>, groupIds: Set<String>): Set<String> =
+    if (groupIds.isNotEmpty() && groupIds.all { it in selectedIds }) selectedIds - groupIds else selectedIds + groupIds
 
 private data class ConversationDrawerGroup(
     val section: ConversationDrawerSection,

@@ -32,6 +32,7 @@ import io.github.mangi.eta.agent.model.ModelTestDetail
 import io.github.mangi.eta.agent.model.ModelTestResult
 import io.github.mangi.eta.agent.model.ModelTestRunner
 import io.github.mangi.eta.agent.model.ModelTestState
+import io.github.mangi.eta.agent.model.withModelTestState
 import io.github.mangi.eta.agent.roleplay.RoleplayBinding
 import io.github.mangi.eta.agent.roleplay.CharacterMacros
 import io.github.mangi.eta.agent.roleplay.CharacterCardCodec
@@ -311,8 +312,8 @@ internal class AgentAppState(
     /**
      * 每个模型各自的测速状态（key = AgentModelOptionUi.id）。
      *
-     * miniAI 把结果直接回写在模型行上，因此这里按模型分桶：一次只允许一条在跑，
-     * 结果留在行上直到用户重测或换掉模型列表。
+     * miniAI 把结果直接回写在模型行上，因此这里按模型分桶：不同模型可以同时测速，
+     * 每个结果留在对应行上直到用户重测或换掉模型列表。
      */
     var modelTestStates by mutableStateOf<Map<String, ModelTestState>>(emptyMap())
         private set
@@ -1192,12 +1193,12 @@ internal class AgentAppState(
      * 以前 isStreaming 直接 return，用户只能干等任务结束才能换模型，表现就是「选不了」。
      */
     fun testModel(model: AgentModelOptionUi) {
-        if (modelTestStates.values.any { it.running }) return
-        modelTestStates = modelTestStates + (model.id to ModelTestState(running = true))
+        modelTestStates = modelTestStates.withModelTestState(model.id, ModelTestState(running = true))
         val provider = providers.firstOrNull { it.id == model.providerId }
         if (provider == null) {
-            modelTestStates = modelTestStates + (
-                model.id to ModelTestState(
+            modelTestStates = modelTestStates.withModelTestState(
+                model.id,
+                ModelTestState(
                     running = false,
                     result = ModelTestResult(
                         success = false,
@@ -1205,14 +1206,17 @@ internal class AgentAppState(
                         message = "未找到模型供应商配置",
                         errorDetail = "providerId=${model.providerId}",
                     ),
-                )
-                )
+                ),
+            )
             return
         }
         scope.launch(Dispatchers.IO) {
             val result = ModelTestRunner.run(provider, model.modelId)
             withContext(Dispatchers.Main) {
-                modelTestStates = modelTestStates + (model.id to ModelTestState(running = false, result = result))
+                modelTestStates = modelTestStates.withModelTestState(
+                    model.id,
+                    ModelTestState(running = false, result = result),
+                )
             }
         }
     }

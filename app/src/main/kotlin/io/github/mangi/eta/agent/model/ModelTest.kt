@@ -54,6 +54,12 @@ data class ModelTestState(
     val failed: Boolean get() = result != null && !result.success
 }
 
+/** Replace one model's state without affecting any other in-flight test. */
+internal fun Map<String, ModelTestState>.withModelTestState(
+    modelId: String,
+    state: ModelTestState,
+): Map<String, ModelTestState> = this + (modelId to state)
+
 /** 失败详情弹窗需要的内容：哪个模型 + 这次测速的完整结果。 */
 @Immutable
 data class ModelTestDetail(

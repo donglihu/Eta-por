@@ -25,6 +25,18 @@ class ModelTestStateTest {
     )
 
     @Test
+    fun `different model tests keep independent running and completed states`() {
+        val first = emptyMap<String, ModelTestState>()
+            .withModelTestState("model-a", ModelTestState(running = true))
+            .withModelTestState("model-b", ModelTestState(running = true))
+            .withModelTestState("model-a", ok(120L))
+
+        assertEquals(ok(120L), first["model-a"])
+        assertEquals(true, first["model-b"]?.running)
+        assertNull(first["model-b"]?.result)
+    }
+
+    @Test
     fun `running state reports neither success nor failure`() {
         val running = ModelTestState(running = true)
         assertNull(running.successLatencyMs)
