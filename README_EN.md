@@ -104,11 +104,11 @@ I also respect the extra note in the upstream README: **without the author's wri
 
 ## Upstream docs
 
-Everything under `docs/` is synced with upstream and still applies to this fork's base, for example:
+The docs under `docs/` that still apply to this fork's base are kept, for example:
 
-- [Agent Runtime](docs/AGENT_RUNTIME.md), [automatic memory and experience learning](docs/EXPERIENCE_LEARNING.md), [scheduled and event tasks](docs/AUTOMATION.md)
-- [Root virtual display](docs/VIRTUAL_SCREEN.md), [device support and permission boundaries](docs/ROOTLESS_SUPPORT.md), [technical notes](docs/TECHNICAL.md)
-- [Voice configuration](docs/VOICE.md), [character features](docs/CHARACTERS.md)
+- [automatic memory and experience learning](docs/EXPERIENCE_LEARNING.md), [scheduled and event tasks](docs/AUTOMATION.md)
+- [Root virtual display](docs/VIRTUAL_SCREEN.md)
+- [Native Terminal Components](docs/TERMINAL_NATIVE.md), [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md)
 
 For the full description of upstream features, see the [Mangi-11/Eta README](https://github.com/Mangi-11/Eta).
 

@@ -36,7 +36,7 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Layers
+import top.yukonga.miuix.kmp.icon.symbol.Layers
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -213,7 +213,7 @@ internal fun TokenUsagePanelContent(usage: TokenUsageUi?) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                imageVector = MiuixIcons.Layers,
+                imageVector = rememberSymbolVector(MiuixIcons.Symbol.Layers),
                 contentDescription = null,
                 tint = MiuixTheme.colorScheme.onSurface,
                 modifier = Modifier.size(18.dp),

@@ -1,14 +1,8 @@
 package io.github.mangi.eta.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -34,8 +28,8 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +59,8 @@ import io.github.mangi.eta.agent.overlay.toolDisplayName
 import io.github.mangi.eta.agent.terminal.FileActivityPayload
 import io.github.mangi.eta.ui.markdown.StreamingMarkdownState
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
+import io.github.mangi.eta.ui.model.SystemNoticeCode
+import io.github.mangi.eta.ui.model.SystemNoticeMessageUi
 import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
@@ -90,7 +86,8 @@ internal fun AgentWorkProcess(
 ) {
     val running = messages.any { message ->
         (message is ThinkingMessageUi && message.isStreaming) ||
-            (message is ToolActivityMessageUi && message.status == ToolActivityStatusUi.Running)
+            (message is ToolActivityMessageUi && message.status == ToolActivityStatusUi.Running) ||
+            (message is SystemNoticeMessageUi && message.code == SystemNoticeCode.ModelRetry && message.running)
     }
     val steps = remember(messages) { messages.toWorkSteps() }
     // null 表示自动模式；用户点过之后只认手动选择。
@@ -156,6 +153,9 @@ private fun AgentWorkHeader(
     val step = remember(messages) { messages.runningStepSummary() }
     val runningTool = step.running
     val runningStepOrdinal = step.ordinal
+    val activeRetry = messages.lastOrNull { message ->
+        message is SystemNoticeMessageUi && message.code == SystemNoticeCode.ModelRetry && message.running
+    } as? SystemNoticeMessageUi
     val summary = remember(messages) { messages.workSummary() }
     val text = when {
         runningTool != null -> {
@@ -183,6 +183,7 @@ private fun AgentWorkHeader(
                 runningStepOrdinal,
             ) + " · " + actionLabel
         }
+        activeRetry != null -> rememberModelRetryStatusText(activeRetry)
         working -> stringResource(R.string.work_analyzing)
         else -> workSummaryText(summary)
     }
@@ -198,6 +199,7 @@ private fun AgentWorkHeader(
             Icon(
                 imageVector = when {
                     runningTool != null -> iconForTool(runningTool.toolName)
+                    activeRetry != null -> Icons.Rounded.Refresh
                     working -> Icons.Rounded.Lightbulb
                     else -> Icons.Rounded.Checklist
                 },
@@ -305,6 +307,16 @@ private fun AgentWorkStepNode(
                 )
             }
 
+            is SystemNoticeMessageUi -> if (message.code == SystemNoticeCode.ModelRetry) {
+                WorkTimelineNode(
+                    icon = Icons.Rounded.Refresh,
+                    tone = if (message.running) WorkNodeTone.Running else WorkNodeTone.Done,
+                    isLast = isLast,
+                ) {
+                    ModelRetryInlineRow(message = message)
+                }
+            }
+
             else -> Unit
         }
     }
@@ -390,22 +402,6 @@ private fun WorkNodeBadge(icon: ImageVector, tone: WorkNodeTone) {
     }
 }
 
-/** 呼吸动画只返回 State，由调用方在 graphicsLayer 中读取，帧间不触发重组。 */
-@Composable
-internal fun rememberDrawPhasePulse(active: Boolean): State<Float>? {
-    if (!active) return null
-    val transition = rememberInfiniteTransition(label = "work_node_pulse")
-    return transition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(820, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "work_node_pulse_alpha",
-    )
-}
-
 /**
  * 进行中的标题用一道扫过的高光提示“正在发生”。高光在绘制阶段以 SrcAtop 叠在字形上，
  * 动画只使绘制失效；离屏层限定在这一行文字范围内。
@@ -420,21 +416,15 @@ internal fun ShimmerText(
 ) {
     val shimmerModifier = if (active) {
         val highlight = MiuixTheme.colorScheme.onSurface
-        val transition = rememberInfiniteTransition(label = "work_shimmer")
-        val progress = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1_600, easing = LinearEasing),
-            ),
-            label = "work_shimmer_progress",
-        )
+        val progress = rememberSteppedPhase(1_600)
         Modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
+                // 系统关闭动画时只显示静态文字
+                val phase = progress.value ?: return@drawWithContent
                 val band = maxOf(size.width * 0.35f, 72.dp.toPx())
-                val center = -band + (size.width + band * 2f) * progress.value
+                val center = -band + (size.width + band * 2f) * phase
                 drawRect(
                     brush = Brush.horizontalGradient(
                         colors = listOf(Color.Transparent, highlight, Color.Transparent),

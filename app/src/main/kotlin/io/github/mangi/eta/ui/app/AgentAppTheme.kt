@@ -12,6 +12,8 @@ import io.github.mangi.eta.data.model.AppearanceAccentColor
 import io.github.mangi.eta.data.model.AppearancePaletteStyle
 import io.github.mangi.eta.data.model.AppearanceSettings
 import io.github.mangi.eta.data.model.AppearanceThemeMode
+import io.github.mangi.eta.ui.components.LocalSteppedAnimationClock
+import io.github.mangi.eta.ui.components.rememberSteppedAnimationClock
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeColorSpec
@@ -93,6 +95,7 @@ fun AgentAppTheme(
             LocalTopBarBlurStyle provides appearance.topBarBlurStyle,
             LocalPlatformDensity provides platformDensity,
             LocalDensity provides appDensity,
+            LocalSteppedAnimationClock provides rememberSteppedAnimationClock(),
         ) {
             content()
         }

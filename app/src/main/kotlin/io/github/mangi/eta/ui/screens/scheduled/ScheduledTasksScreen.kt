@@ -1,5 +1,6 @@
 package io.github.mangi.eta.ui.screens.scheduled
 
+import io.github.mangi.eta.ui.components.rememberSymbolVector
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -62,7 +63,7 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
+import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -132,7 +133,7 @@ internal fun ScheduledTasksScreen(
         onBack = onBack,
         actions = {
             MiuixTopBarActionButton(
-                icon = MiuixIcons.Add,
+                icon = rememberSymbolVector(MiuixIcons.Symbol.Add),
                 contentDescription = createLabel,
                 onClick = { showPresetPicker = true },
             )

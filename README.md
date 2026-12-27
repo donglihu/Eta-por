@@ -110,11 +110,11 @@ cd Eta-por
 
 ## 上游文档
 
-`docs/` 下的文档随上游同步，仍然适用于本分支的基座能力，例如：
+`docs/` 下保留仍适用于本分支基座能力的文档，例如：
 
-- [Agent Runtime](docs/AGENT_RUNTIME.md)、[自动记忆与操作经验](docs/EXPERIENCE_LEARNING.md)、[定时与事件任务](docs/AUTOMATION.md)
-- [Root 虚拟屏](docs/VIRTUAL_SCREEN.md)、[设备支持与权限边界](docs/ROOTLESS_SUPPORT.md)、[技术实现](docs/TECHNICAL.md)
-- [语音配置](docs/VOICE.md)、[角色功能](docs/CHARACTERS.md)
+- [自动记忆与操作经验](docs/EXPERIENCE_LEARNING.md)、[定时与事件任务](docs/AUTOMATION.md)
+- [Root 虚拟屏](docs/VIRTUAL_SCREEN.md)
+- [终端原生组件](docs/TERMINAL_NATIVE.md)、[第三方声明](docs/THIRD_PARTY_NOTICES.md)
 
 上游功能的完整说明见 [Mangi-11/Eta 的 README](https://github.com/Mangi-11/Eta)。
 

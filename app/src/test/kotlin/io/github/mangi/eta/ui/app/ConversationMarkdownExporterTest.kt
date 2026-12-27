@@ -7,6 +7,7 @@ import io.github.mangi.eta.agent.terminal.DiffLine
 import io.github.mangi.eta.agent.terminal.DiffLineKind
 import io.github.mangi.eta.agent.terminal.FileActivityPayload
 import io.github.mangi.eta.ui.model.AgentMessageUi
+import io.github.mangi.eta.ui.model.ModelRetryInfoUi
 import io.github.mangi.eta.ui.model.RunTraceMessageUi
 import io.github.mangi.eta.ui.model.SuggestionChipsMessageUi
 import io.github.mangi.eta.ui.model.SystemNoticeCode
@@ -258,4 +259,24 @@ class ConversationMarkdownExporterTest {
         assertTrue(exported.contains("+ val x = 2"))
         assertFalse(exported.contains(FileActivityPayload.SCHEMA_V1))
     }
+    @Test
+    fun exportOmitsRecoveredModelRetryNotice() {
+        val messages = listOf(
+            UserMessageUi(id = "u1", content = "你好"),
+            SystemNoticeMessageUi(
+                id = "retry-1",
+                code = SystemNoticeCode.ModelRetry,
+                detail = "模型请求暂时中断",
+                retryInfo = ModelRetryInfoUi(attempt = 2, maxAttempts = 8, delayMs = 4_000, recovered = true),
+            ),
+            AgentMessageUi(id = "a1", content = "最终回答"),
+        )
+
+        val exported = ConversationMarkdownExporter.export("t", messages, labels)
+
+        assertFalse(exported.contains("Retrying"))
+        assertFalse(exported.contains("模型请求暂时中断"))
+        assertTrue(exported.contains("最终回答"))
+    }
+
 }

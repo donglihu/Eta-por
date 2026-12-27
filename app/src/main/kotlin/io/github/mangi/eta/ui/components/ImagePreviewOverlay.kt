@@ -132,8 +132,13 @@ internal fun ImagePreviewOverlay(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+        onDismissRequest = { dispatchMenuEvent(PreviewMenuEvent.BACK) },
+        // 交由外层 BackHandler 统一分发：菜单展开时 BACK 只关菜单，避免 Dialog 先行关闭整层预览。
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            dismissOnBackPress = false,
+        ),
     ) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.96f))) {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->

@@ -156,6 +156,7 @@ internal fun AgentChatInputBar(
     isCompacting: Boolean,
     contextUsage: AgentContextUsageUi,
     showContextUsage: Boolean,
+    hasMessages: Boolean = showContextUsage,
     isStreaming: Boolean,
     reasoningEffort: ReasoningEffort,
     availableReasoningEfforts: List<ReasoningEffort>,
@@ -744,6 +745,7 @@ internal fun AgentChatInputBar(
                                 character != null -> stringResource(R.string.chat_character_input_hint, character.characterName)
                                 isStreaming && isPaused -> stringResource(R.string.chat_eta_paused)
                                 isStreaming -> stringResource(R.string.chat_eta_working)
+                                hasMessages -> stringResource(R.string.chat_input_reply_hint)
                                 else -> stringResource(R.string.chat_input_hint)
                             },
                             style = inputTextStyle,

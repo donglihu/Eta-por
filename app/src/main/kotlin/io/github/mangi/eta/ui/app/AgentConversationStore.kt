@@ -27,6 +27,7 @@ import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_PLAN
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
 import io.github.mangi.eta.ui.model.AgentMessageUi
+import io.github.mangi.eta.ui.model.ModelRetryInfoUi
 import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.SystemNoticeCode
 import io.github.mangi.eta.ui.model.SystemNoticeMessageUi
@@ -44,6 +45,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.json.JSONArray
+import org.json.JSONObject
 
 internal object AgentConversationStore {
     private val json = Json {
@@ -695,6 +697,7 @@ internal object AgentConversationStore {
                 cachedTokens = usage?.cachedTokens,
                 cacheWriteTokens = usage?.cacheWriteTokens,
                 compactionArchiveId = archiveId.takeIf { it.isNotBlank() },
+                argumentsSummary = encodeRetryPayload(retryInfo),
                 renderMarkdown = false,
             )
 
@@ -781,6 +784,11 @@ internal object AgentConversationStore {
                 val storedBefore = if (code == SystemNoticeCode.ContextCompaction && noticeUsage != null) {
                     contextTokens
                 } else null
+                val retryInfo = if (code == SystemNoticeCode.ModelRetry) {
+                    decodeRetryPayload(argumentsSummary)
+                } else {
+                    null
+                }
                 SystemNoticeMessageUi(
                     id = id,
                     code = code,
@@ -789,6 +797,7 @@ internal object AgentConversationStore {
                     usage = noticeUsage,
                     archiveId = compactionArchiveId.orEmpty(),
                     tokensBefore = storedBefore,
+                    retryInfo = retryInfo,
                 )
             }
 
@@ -880,6 +889,39 @@ internal object AgentConversationStore {
         root
     }
 
+    private fun encodeRetryPayload(info: ModelRetryInfoUi?): String? {
+        info ?: return null
+        if (info.attempt <= 0 && info.maxAttempts <= 0) return null
+        return JSONObject().apply {
+            put("schema", MODEL_RETRY_PAYLOAD_SCHEMA_V1)
+            put("attempt", info.attempt)
+            put("max_attempts", info.maxAttempts)
+            put("delay_ms", info.delayMs)
+            if (info.reasonCode.isNotBlank()) put("reason_code", info.reasonCode)
+            put("recovered", info.recovered)
+        }.toString()
+    }
+
+    private fun decodeRetryPayload(raw: String?): ModelRetryInfoUi? {
+        val text = raw?.trim().orEmpty()
+        if (!text.startsWith("{") || !text.contains("\"$MODEL_RETRY_PAYLOAD_SCHEMA_V1\"")) return null
+        val parsed = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        if (parsed.optString("schema") != MODEL_RETRY_PAYLOAD_SCHEMA_V1) return null
+        val attempt = parsed.optInt("attempt", 0).takeIf { it > 0 } ?: return null
+        val maxAttempts = parsed.optInt("max_attempts", 0).coerceAtLeast(0)
+        val delayMs = parsed.optInt("delay_ms", 0).coerceAtLeast(0)
+        val reasonCode = parsed.optString("reason_code").orEmpty()
+        val recovered = parsed.optBoolean("recovered", false)
+        return ModelRetryInfoUi(
+            attempt = attempt,
+            maxAttempts = maxAttempts,
+            delayMs = delayMs,
+            reasonCode = reasonCode,
+            recovered = recovered,
+        )
+    }
+
+    private const val MODEL_RETRY_PAYLOAD_SCHEMA_V1 = "eta_model_retry_v1"
     private const val TYPE_USER = "user"
     private const val TYPE_ASSISTANT = "assistant"
     private const val TYPE_SYSTEM_NOTICE = "system_notice"

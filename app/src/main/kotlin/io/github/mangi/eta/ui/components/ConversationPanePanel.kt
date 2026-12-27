@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
@@ -63,6 +64,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -103,19 +105,15 @@ import top.yukonga.miuix.kmp.basic.SearchBar
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Download
-import top.yukonga.miuix.kmp.icon.extended.ExpandLess
-import top.yukonga.miuix.kmp.icon.extended.ExpandMore
-import top.yukonga.miuix.kmp.icon.extended.GridView
-import top.yukonga.miuix.kmp.icon.extended.Layers
-import top.yukonga.miuix.kmp.icon.extended.Lock
-import top.yukonga.miuix.kmp.icon.extended.Messages
-import top.yukonga.miuix.kmp.icon.extended.Notes
-import top.yukonga.miuix.kmp.icon.extended.Pin
-import top.yukonga.miuix.kmp.icon.extended.Rename
-import top.yukonga.miuix.kmp.icon.extended.Settings
-import top.yukonga.miuix.kmp.icon.extended.Unpin
+import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
+import top.yukonga.miuix.kmp.glass.GlassPopupItem
+import top.yukonga.miuix.kmp.icon.symbol.Delete
+import top.yukonga.miuix.kmp.icon.symbol.Download
+import top.yukonga.miuix.kmp.icon.symbol.Notes
+import top.yukonga.miuix.kmp.icon.symbol.Pin
+import top.yukonga.miuix.kmp.icon.symbol.Rename
+import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.icon.symbol.Unpin
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -655,7 +653,7 @@ private fun PaneSearchAndSettings(
             modifier = Modifier.size(48.dp).clip(CircleShape)
                 .background(MiuixTheme.colorScheme.surfaceContainerHighest),
         ) {
-            Icon(MiuixIcons.Settings, contentDescription = stringResource(R.string.sidebar_settings), modifier = Modifier.size(22.dp))
+            Icon(rememberSymbolVector(MiuixIcons.Symbol.Settings), contentDescription = stringResource(R.string.sidebar_settings), modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -717,6 +715,7 @@ private fun ConversationSectionHeader(
     anchorId: String? = null,
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    var headerAnchorBounds by remember { mutableStateOf(Rect.Zero) }
     val headerLabel = group.localizedLabel()
     // 外层只负责左右留白，内层负责圆角与点击：这样按压/悬停色块是和会话行一致的圆角块，
     // 而不是通栏直角带（之前 clickable 直接贴在全宽 Row 上，涟漪是方的）。
@@ -768,7 +767,7 @@ private fun ConversationSectionHeader(
             )
         }
         if (categoryId != null && collapsed) {
-            Box {
+            Box(modifier = Modifier.onGloballyPositioned { headerAnchorBounds = it.boundsInWindow() }) {
                 IconButton(onClick = { showMenu = true }, modifier = Modifier.size(32.dp)) {
                     Icon(
                         Icons.Outlined.MoreHoriz,
@@ -776,51 +775,46 @@ private fun ConversationSectionHeader(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-                WindowListPopup(
-                    show = showMenu,
-                    alignment = PopupPositionProvider.Align.End,
-                    onDismissRequest = { showMenu = false },
-                ) {
-                    // 与会话菜单一致：带图标，删除用红色强调。
-                    val iconSize = ConversationPanelMetrics.ActionIconSize
-                    val items = listOf(
-                        DropdownItem(text = stringResource(R.string.conversation_category_rename), icon = { modifier ->
-                            Icon(MiuixIcons.Rename, null, modifier.size(iconSize), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        }),
-                        DropdownItem(text = stringResource(R.string.conversation_category_move_up), icon = { modifier ->
-                            Icon(Icons.Rounded.KeyboardArrowUp, null, modifier.size(iconSize), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        }),
-                        DropdownItem(text = stringResource(R.string.conversation_category_move_down), icon = { modifier ->
-                            Icon(Icons.Rounded.KeyboardArrowDown, null, modifier.size(iconSize), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        }),
-                        DropdownItem(text = stringResource(R.string.conversation_category_delete), icon = { modifier ->
-                            Icon(MiuixIcons.Delete, null, modifier.size(iconSize), tint = MiuixTheme.colorScheme.error)
-                        }),
-                    )
-                    val deleteColors = DropdownDefaults.dropdownColors(
-                        contentColor = MiuixTheme.colorScheme.error,
-                        selectedContentColor = MiuixTheme.colorScheme.error,
-                        selectedIndicatorColor = MiuixTheme.colorScheme.error,
-                    )
-                    ListPopupColumn {
-                        items.forEachIndexed { index, item ->
-                            DropdownImpl(
-                                item = item,
-                                optionSize = items.size,
-                                isSelected = false,
-                                index = index,
-                                dropdownColors = if (index == 3) deleteColors else DropdownDefaults.dropdownColors(),
-                                onSelectedIndexChange = {
-                                    showMenu = false
-                                    when (index) {
-                                        0 -> onEditCategory(categoryId, headerLabel)
-                                        1 -> onMoveCategory(categoryId, -1)
-                                        2 -> onMoveCategory(categoryId, 1)
-                                        else -> onDeleteCategory(categoryId)
-                                    }
-                                },
-                            )
-                        }
+                TopLayer {
+                    GlassDropdownPopup(
+                        show = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        anchorBounds = headerAnchorBounds,
+                        backdrop = currentGlassOverlayBackdrop(),
+                    ) {
+                        GlassPopupItem(
+                            text = stringResource(R.string.conversation_category_rename),
+                            icon = rememberSymbolVector(MiuixIcons.Symbol.Rename),
+                            onClick = {
+                                showMenu = false
+                                onEditCategory(categoryId, headerLabel)
+                            },
+                        )
+                        GlassPopupItem(
+                            text = stringResource(R.string.conversation_category_move_up),
+                            icon = Icons.Rounded.KeyboardArrowUp,
+                            onClick = {
+                                showMenu = false
+                                onMoveCategory(categoryId, -1)
+                            },
+                        )
+                        GlassPopupItem(
+                            text = stringResource(R.string.conversation_category_move_down),
+                            icon = Icons.Rounded.KeyboardArrowDown,
+                            onClick = {
+                                showMenu = false
+                                onMoveCategory(categoryId, 1)
+                            },
+                        )
+                        GlassPopupItem(
+                            text = stringResource(R.string.conversation_category_delete),
+                            icon = rememberSymbolVector(MiuixIcons.Symbol.Delete),
+                            contentColor = MiuixTheme.colorScheme.error,
+                            onClick = {
+                                showMenu = false
+                                onDeleteCategory(categoryId)
+                            },
+                        )
                     }
                 }
             }
@@ -920,6 +914,7 @@ private fun ConversationTextRow(
 ) {
     // 本节自身在屏幕上的纵向位置：拖动时用它把手指坐标换算成屏幕坐标，判断落点。
     val hapticFeedback = LocalHapticFeedback.current
+    var rowBounds by remember { mutableStateOf(Rect.Zero) }
 
     Box(
         modifier = Modifier
@@ -931,6 +926,7 @@ private fun ConversationTextRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = ConversationPanelMetrics.RowMinHeight)
+                .onGloballyPositioned { rowBounds = it.boundsInWindow() }
                 .clip(RoundedCornerShape(ConversationPanelMetrics.RowCornerRadius))
                 .background(
                     if (selected) {
@@ -965,7 +961,7 @@ private fun ConversationTextRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (conversation.isPinned) {
                 Icon(
-                    imageVector = MiuixIcons.Pin,
+                    imageVector = rememberSymbolVector(MiuixIcons.Symbol.Pin),
                     contentDescription = stringResource(R.string.conversation_pin_marker),
                     tint = MiuixTheme.colorScheme.primary,
                     modifier = Modifier.size(13.dp),
@@ -1018,133 +1014,53 @@ private fun ConversationTextRow(
             }
         }
 
-        WindowListPopup(
-            show = menuOpen,
-            popupPositionProvider = ListPopupDefaults.ContextMenuPositionProvider,
-            alignment = PopupPositionProvider.Align.BottomEnd,
-            onDismissRequest = onDismissMenu,
-        ) {
-            val pinText = stringResource(if (conversation.isPinned) R.string.action_unpin else R.string.action_pin)
-            val moveText = stringResource(R.string.conversation_category_move)
-            val renameText = stringResource(R.string.action_rename)
-            val exportText = stringResource(R.string.action_export)
-            val deleteText = stringResource(R.string.action_delete)
-            val moveItem = remember(moveText) {
-                DropdownItem(
-                    text = moveText,
-                    icon = { modifier ->
-                        Icon(
-                            imageVector = MiuixIcons.Notes,
-                            contentDescription = null,
-                            modifier = modifier.size(ConversationPanelMetrics.ActionIconSize),
-                        )
-                    },
-                )
-            }
-
-            val renameItem = remember(renameText) {
-                DropdownItem(
-                    text = renameText,
-                    icon = { modifier ->
-                        Icon(
-                            imageVector = MiuixIcons.Rename,
-                            contentDescription = null,
-                            modifier = modifier.size(ConversationPanelMetrics.ActionIconSize),
-                        )
-                    },
-                )
-            }
-            val exportItem = remember(exportText) {
-                DropdownItem(
-                    text = exportText,
-                    icon = { modifier ->
-                        Icon(
-                            imageVector = MiuixIcons.Download,
-                            contentDescription = null,
-                            modifier = modifier.size(ConversationPanelMetrics.ActionIconSize),
-                        )
-                    },
-                )
-            }
-            val deleteItem = remember(deleteText) {
-                DropdownItem(
-                    text = deleteText,
-                    icon = { modifier ->
-                        Icon(
-                            imageVector = MiuixIcons.Delete,
-                            contentDescription = null,
-                            modifier = modifier.size(ConversationPanelMetrics.ActionIconSize),
-                            tint = MiuixTheme.colorScheme.error,
-                        )
-                    },
-                )
-            }
-            val pinItem = remember(pinText, conversation.isPinned) {
-                DropdownItem(
-                    text = pinText,
-                    icon = { modifier ->
-                        Icon(
-                            imageVector = if (conversation.isPinned) MiuixIcons.Unpin else MiuixIcons.Pin,
-                            contentDescription = null,
-                            modifier = modifier.size(ConversationPanelMetrics.ActionIconSize),
-                            tint = MiuixTheme.colorScheme.primary,
-                        )
-                    },
-                )
-            }
-            val deleteColors = DropdownDefaults.dropdownColors(
-                contentColor = MiuixTheme.colorScheme.error,
-                selectedContentColor = MiuixTheme.colorScheme.error,
-                selectedIndicatorColor = MiuixTheme.colorScheme.error,
-            )
-            ListPopupColumn {
-                DropdownImpl(
-                    item = moveItem,
-                    optionSize = 5,
-                    isSelected = false,
-                    index = 0,
-                    onSelectedIndexChange = {
+        TopLayer {
+            GlassDropdownPopup(
+                show = menuOpen,
+                onDismissRequest = onDismissMenu,
+                anchorBounds = rowBounds,
+                backdrop = currentGlassOverlayBackdrop(),
+            ) {
+                GlassPopupItem(
+                    text = stringResource(R.string.conversation_category_move),
+                    icon = rememberSymbolVector(MiuixIcons.Symbol.Notes),
+                    onClick = {
                         onDismissMenu()
                         onMoveToCategory()
                     },
                 )
-                DropdownImpl(
-                    item = pinItem,
-                    optionSize = 5,
-                    isSelected = false,
-                    index = 1,
-                    onSelectedIndexChange = {
+                GlassPopupItem(
+                    text = stringResource(if (conversation.isPinned) R.string.action_unpin else R.string.action_pin),
+                    icon = rememberSymbolVector(
+                        if (conversation.isPinned) MiuixIcons.Symbol.Unpin else MiuixIcons.Symbol.Pin,
+                    ),
+                    contentColor = MiuixTheme.colorScheme.primary,
+                    onClick = {
                         onDismissMenu()
                         onPin()
                     },
                 )
-                DropdownImpl(
-                    item = renameItem,
-                    optionSize = 5,
-                    isSelected = false,
-                    index = 2,
-                    onSelectedIndexChange = {
+                GlassPopupItem(
+                    text = stringResource(R.string.action_rename),
+                    icon = rememberSymbolVector(MiuixIcons.Symbol.Rename),
+                    onClick = {
                         onDismissMenu()
                         onRename()
                     },
                 )
-                DropdownImpl(
-                    item = exportItem,
-                    optionSize = 5,
-                    isSelected = false,
-                    index = 3,
-                    onSelectedIndexChange = {
+                GlassPopupItem(
+                    text = stringResource(R.string.action_export),
+                    icon = rememberSymbolVector(MiuixIcons.Symbol.Download),
+                    onClick = {
                         onDismissMenu()
                         onExport()
                     },
                 )
-                DropdownImpl(
-                    item = deleteItem,
-                    optionSize = 5,
-                    isSelected = false,
-                    index = 4,
-                    dropdownColors = deleteColors,
-                    onSelectedIndexChange = {
+                GlassPopupItem(
+                    text = stringResource(R.string.action_delete),
+                    icon = rememberSymbolVector(MiuixIcons.Symbol.Delete),
+                    contentColor = MiuixTheme.colorScheme.error,
+                    onClick = {
                         onDismissMenu()
                         onDelete()
                     },

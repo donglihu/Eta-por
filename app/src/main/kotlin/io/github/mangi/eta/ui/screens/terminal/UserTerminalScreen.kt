@@ -86,8 +86,15 @@ import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.squircle.squircleBackground
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Copy
+import top.yukonga.miuix.kmp.icon.symbol.Reset
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowListPopup
+import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
+import top.yukonga.miuix.kmp.glass.GlassPopupItem
+import io.github.mangi.eta.ui.components.TopLayer
+import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
+import io.github.mangi.eta.ui.components.rememberSymbolVector
 
 /**
  * 用户手动终端：块式输出（命令、输出、退出码），给人用；与 AI 工具调用的任务模型分开。
@@ -293,10 +300,12 @@ private fun CommandBlock(
     val colors = MiuixTheme.colorScheme
     val exitCode = block.exitCode
     val failed = exitCode != null && exitCode != 0
+    var blockBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     Box {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { blockBounds = it.boundsInWindow() }
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -334,6 +343,7 @@ private fun CommandBlock(
         BlockMenu(
             show = showMenu,
             hasOutput = block.output.isNotEmpty(),
+            anchorBounds = blockBounds,
             onDismiss = { showMenu = false },
             onCopyCommand = { scope.launch { clipboard.setPlainText(block.command) } },
             onCopyOutput = { scope.launch { clipboard.setPlainText(ansiPlainText(block.output)) } },
@@ -386,44 +396,42 @@ private suspend fun Clipboard.setPlainText(text: String) {
 private fun BlockMenu(
     show: Boolean,
     hasOutput: Boolean,
+    anchorBounds: androidx.compose.ui.geometry.Rect,
     onDismiss: () -> Unit,
     onCopyCommand: () -> Unit,
     onCopyOutput: () -> Unit,
     onReinput: () -> Unit,
 ) {
-    WindowListPopup(
-        show = show,
-        alignment = PopupPositionProvider.Align.Start,
-        onDismissRequest = onDismiss,
-    ) {
-        ListPopupColumn {
-            DropdownImpl(
+    val copyIcon = rememberSymbolVector(MiuixIcons.Symbol.Copy)
+    val overlayBackdrop = currentGlassOverlayBackdrop()
+    TopLayer {
+        GlassDropdownPopup(
+            show = show,
+            onDismissRequest = onDismiss,
+            anchorBounds = anchorBounds,
+            backdrop = overlayBackdrop,
+        ) {
+            GlassPopupItem(
                 text = stringResource(R.string.terminal_copy_command),
-                optionSize = 3,
-                isSelected = false,
-                index = 0,
-                onSelectedIndexChange = {
+                icon = copyIcon,
+                onClick = {
                     onDismiss()
                     onCopyCommand()
                 },
             )
-            DropdownImpl(
+            GlassPopupItem(
                 text = stringResource(R.string.terminal_copy_output),
-                optionSize = 3,
-                isSelected = false,
-                index = 1,
+                icon = copyIcon,
                 enabled = hasOutput,
-                onSelectedIndexChange = {
+                onClick = {
                     onDismiss()
                     onCopyOutput()
                 },
             )
-            DropdownImpl(
+            GlassPopupItem(
                 text = stringResource(R.string.terminal_reinput),
-                optionSize = 3,
-                isSelected = false,
-                index = 2,
-                onSelectedIndexChange = {
+                icon = rememberSymbolVector(MiuixIcons.Symbol.Reset),
+                onClick = {
                     onDismiss()
                     onReinput()
                 },

@@ -16,6 +16,18 @@ val hasReleaseSigning = listOf(
     releaseKeyPassword
 ).all { !it.isNullOrBlank() }
 
+val versionProperties = Properties().apply {
+    val content = providers.fileContents(rootProject.layout.projectDirectory.file("version.properties"))
+        .asText
+        .orNull
+        ?: error("缺少根目录 version.properties")
+    load(StringReader(content))
+}
+val appVersionCode = versionProperties.getProperty("versionCode")?.trim()?.toIntOrNull()
+    ?: error("version.properties 缺少有效的整数 versionCode")
+val appVersionName = versionProperties.getProperty("versionName")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: error("version.properties 缺少有效的 versionName")
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
@@ -46,12 +58,13 @@ android {
         applicationId = if (isBetaBuild) betaApplicationId else "io.github.mangi.eta"
         minSdk = 33
         targetSdk = 37
+        // 版本号维护在根目录 version.properties，单独提交版本号更新不触发 main 分支 CI 构建。
         // versionCode 规则：yyyyMMdd + 两位当日序号（01 起），发版时随 versionName 一起手动递增。
         // 跨零点必须换成当天日期、序号归 01，不能接着前一天的号往下加——
         // 之前从 2026102020 起就一直在沿用 10-20 的日期，日期不再反映实际构建日。
         // 两条线各自计号：正式线沿用主干号段，测试线独立递增（beta.8）。
-        versionCode = 2026121301
-        versionName = if (isBetaBuild) "4.0.1-beta.1" else "4.0.1"
+        versionCode = appVersionCode
+        versionName = if (isBetaBuild) "$appVersionName-beta.1" else appVersionName
         // 桌面名与包名一起区分，避免志愿者装错包；正式版继续用 @string/app_name。
         manifestPlaceholders["applicationLabel"] =
             if (isBetaBuild) "Eta β" else "@string/app_name"
@@ -131,6 +144,10 @@ android {
             excludes += "META-INF/*.kotlin_module"
             excludes += "META-INF/INDEX.LIST"
             excludes += "META-INF/io.netty.versions.properties"
+            // 运行期不读取的库内资源：commons-codec 的人名语音规则、仅完整 kotlin-reflect 使用的内建元数据、协程调试探针
+            excludes += "org/apache/commons/codec/language/**"
+            excludes += "kotlin/**.kotlin_builtins"
+            excludes += "DebugProbesKt.bin"
         }
     }
 
@@ -212,6 +229,8 @@ dependencies {
     implementation(libs.miuix.ui)
     implementation(libs.miuix.icons)
     implementation(libs.miuix.blur)
+    implementation(libs.miuix.glass)
+    implementation(libs.miuix.material)
     implementation(libs.miuix.nav)
     implementation(libs.miuix.preference)
     implementation(libs.coui)

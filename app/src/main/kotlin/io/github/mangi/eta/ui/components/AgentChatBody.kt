@@ -1,6 +1,11 @@
 package io.github.mangi.eta.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -61,12 +66,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,11 +100,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
+import java.util.Calendar
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.browser.AgentBrowserSession
 import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
@@ -835,15 +846,50 @@ private fun AgentChatScaffold(
                         summary = resumableRun.summary,
                     )
                 }
-                if (!hasMessages) {
+                AnimatedContent(
+                    targetState = hasMessages,
+                    transitionSpec = {
+                        if (targetState) {
+                            (fadeIn(
+                                animationSpec = tween(durationMillis = 280, delayMillis = 60, easing = EmptyChatContentEnterEasing),
+                            ) + slideInVertically(
+                                animationSpec = tween(durationMillis = 300, delayMillis = 60, easing = EmptyChatContentEnterEasing),
+                                initialOffsetY = { 24.dp.roundToPx() },
+                            )).togetherWith(
+                                fadeOut(animationSpec = tween(durationMillis = 220, easing = FastOutLinearInEasing)) +
+                                    slideOutVertically(
+                                        animationSpec = tween(durationMillis = 240, easing = FastOutLinearInEasing),
+                                        targetOffsetY = { -20.dp.roundToPx() },
+                                    ) + scaleOut(
+                                        animationSpec = tween(durationMillis = 240, easing = FastOutLinearInEasing),
+                                        targetScale = 0.94f,
+                                    ),
+                            ).using(SizeTransform(clip = false))
+                        } else {
+                            (fadeIn(
+                                animationSpec = tween(durationMillis = 260, delayMillis = 40, easing = EmptyChatContentEnterEasing),
+                            ) + slideInVertically(
+                                animationSpec = tween(durationMillis = 280, delayMillis = 40, easing = EmptyChatContentEnterEasing),
+                                initialOffsetY = { 10.dp.roundToPx() },
+                            ) + scaleIn(
+                                animationSpec = tween(durationMillis = 280, delayMillis = 40, easing = EmptyChatContentEnterEasing),
+                                initialScale = 0.95f,
+                            )).togetherWith(
+                                fadeOut(animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing)),
+                            ).using(SizeTransform(clip = false))
+                        }
+                    },
+                    label = "empty_to_chat_transition",
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                ) { showingMessages ->
+                if (!showingMessages) {
                     EmptyChatState(
                         showSuggestions = showEmptySuggestions,
                         onSuggestionClick = onSuggestionClick,
                         modelReady = modelPickerState.hasUsableModel,
                         onOpenModelProviders = onOpenModelProviders,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
+                            .fillMaxSize()
                             .padding(bottom = bottomPadding),
                     )
                 } else {
@@ -874,10 +920,10 @@ private fun AgentChatScaffold(
                         searchJump = searchJump,
                         onSearchJumpConsumed = onSearchJumpConsumed,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
+                            .fillMaxSize()
                             .then(if (frostEnabled) Modifier.layerBackdrop(messageBackdrop) else Modifier),
                     )
+                }
                 }
             }
         }
@@ -1506,6 +1552,12 @@ internal fun List<AgentChatMessageUi>.toTimelineEntries(
 
     fun flushWorkProcess() {
         if (workMessages.isEmpty()) return
+        // 纯重试记录没有相邻的思考/工具步骤时直接独立渲染，避免出现空壳“已完成分析”标题。
+        if (workMessages.all { it is SystemNoticeMessageUi && it.code == SystemNoticeCode.ModelRetry }) {
+            workMessages.forEach { add(AgentTimelineEntry.Message(it)) }
+            workMessages.clear()
+            return
+        }
         val key = "work-${workMessages.first().id}"
         val reusable = previousWork[key]?.takeIf { entry ->
             entry.messages.size == workMessages.size &&
@@ -1532,7 +1584,10 @@ private fun AgentTimelineEntry.contentType(): Any = when (this) {
 }
 
 private fun AgentChatMessageUi.isWorkProcessMessage(): Boolean =
-    this is ThinkingMessageUi || this is ToolActivityMessageUi || this is ToolSummaryMessageUi
+    this is ThinkingMessageUi ||
+        this is ToolActivityMessageUi ||
+        this is ToolSummaryMessageUi ||
+        (this is SystemNoticeMessageUi && code == SystemNoticeCode.ModelRetry)
 
 /**
  * 一轮对话（两条用户消息之间）里最后一条终态结果（Agent 正文，或停止/报错等系统结果提示）
@@ -1572,6 +1627,7 @@ internal fun resolveFinalResultMessageIds(
 private fun SystemNoticeMessageUi.isTurnTerminalNotice(): Boolean =
     code != SystemNoticeCode.ContextCompaction &&
         code != SystemNoticeCode.CommandNote &&
+        code != SystemNoticeCode.ModelRetry &&
         !id.startsWith("rewrite-result-")
 
 @Composable
@@ -2147,6 +2203,17 @@ internal fun shouldRequestInitialBottom(
     isUserDragging: Boolean,
 ): Boolean = isStreaming && keepBottomAnchored && !isUserDragging
 
+private val EmptyChatContentEnterEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+internal fun resolveHomeGreetingRes(hourOfDay: Int): Int = when (hourOfDay) {
+    in 6..8 -> R.string.home_greeting_early_morning
+    in 9..11 -> R.string.home_greeting_morning
+    in 12..13 -> R.string.home_greeting_noon
+    in 14..17 -> R.string.home_greeting_afternoon
+    in 18..22 -> R.string.home_greeting_evening
+    else -> R.string.home_greeting_late_night
+}
+
 @Composable
 private fun EmptyChatState(
     showSuggestions: Boolean,
@@ -2158,29 +2225,13 @@ private fun EmptyChatState(
 ) {
     val character = LocalRoleplayChat.current
     val isCharacterConversation = character != null
-    val suggestions = listOf(
-        SuggestionItem(
-            title = stringResource(R.string.ui_analyze_current_screen_ebf08f),
-            icon = Icons.Rounded.DocumentScanner,
-            prompt = stringResource(R.string.suggestion_analyze_screen_prompt),
-        ),
-        SuggestionItem(
-            title = stringResource(R.string.ui_open_wechat_6b2c28),
-            icon = Icons.Rounded.RocketLaunch,
-            prompt = stringResource(R.string.suggestion_open_wechat_prompt),
-        ),
-        SuggestionItem(
-            title = stringResource(R.string.ui_browse_the_web_da7afb),
-            icon = Icons.Rounded.Language,
-            prompt = stringResource(R.string.suggestion_browse_web_prompt),
-        ),
-        SuggestionItem(
-            title = stringResource(R.string.ui_check_memory_pressure_2d9600),
-            icon = Icons.Rounded.Terminal,
-            prompt = stringResource(R.string.suggestion_memory_pressure_prompt),
-        ),
-    )
-
+    var currentHour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        }
+    }
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -2207,13 +2258,28 @@ private fun EmptyChatState(
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
+            } else if (modelReady) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    EtaMascotLogo()
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = stringResource(resolveHomeGreetingRes(currentHour)),
+                        style = MiuixTheme.textStyles.title2.copy(
+                            fontSize = 21.sp,
+                            lineHeight = 28.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = (-0.2).sp,
+                        ),
+                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                        textAlign = TextAlign.Center,
+                    )
+                }
             } else {
                 Text(
-                    text = if (modelReady) {
-                        stringResource(R.string.ui_how_can_i_help_you_e75391)
-                    } else {
-                        "先接入一个模型"
-                    },
+                    text = "先接入一个模型",
                     style = MiuixTheme.textStyles.headline1,
                     color = MiuixTheme.colorScheme.onSurface,
                 )
@@ -2228,41 +2294,6 @@ private fun EmptyChatState(
                 )
             }
 
-            AnimatedVisibility(
-                visible = showSuggestions && !isCharacterConversation && modelReady,
-                enter = fadeIn(
-                    animationSpec = tween(durationMillis = 220)
-                ) + slideInVertically(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                    initialOffsetY = { it / 3 },
-                ),
-                exit = fadeOut(
-                    animationSpec = tween(durationMillis = 130)
-                ) + slideOutVertically(
-                    animationSpec = tween(durationMillis = 180),
-                    targetOffsetY = { it / 4 },
-                ),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    suggestions.chunked(2).forEach { rowItems ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            rowItems.forEach { item ->
-                                SuggestionCard(
-                                    item = item,
-                                    onClick = { onSuggestionClick(item.prompt) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
