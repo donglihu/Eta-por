@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.terminal
 
+import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.core.AgentLogger
 
 import android.content.Context
@@ -486,7 +487,7 @@ internal class DetachedTaskSupervisor(
         }
         val process = runCatching {
             val builder = if (identity == "root") {
-                ProcessBuilder("su", "-c", payload)
+                RootAccess.processBuilder(payload)
             } else {
                 ProcessBuilder("sh", "-c", payload)
             }

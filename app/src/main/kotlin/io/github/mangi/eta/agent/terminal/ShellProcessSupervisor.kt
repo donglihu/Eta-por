@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.terminal
 
+import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import java.io.File
@@ -93,7 +94,7 @@ internal class ShellProcessSupervisor(
         }
         val process = runCatching {
             val builder = if (identity == "root") {
-                ProcessBuilder("su", "-c", launcher)
+                RootAccess.processBuilder(launcher)
             } else {
                 ProcessBuilder("sh", "-c", launcher)
             }
@@ -612,7 +613,7 @@ internal class ShellProcessSupervisor(
         }
         val process = runCatching {
             val builder = if (metadata.identity == "root") {
-                ProcessBuilder("su", "-c", guardedCommand)
+                RootAccess.processBuilder(guardedCommand)
             } else {
                 ProcessBuilder("sh", "-c", guardedCommand)
             }

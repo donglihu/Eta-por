@@ -23,7 +23,12 @@ internal class AgentRuntimeClient(
     private val context: Context,
     private val logger: AgentLogger,
     private val onExecutionTarget: (Boolean) -> Unit = {},
+    private val acquireLease: () -> AgentRuntimeConnection.Lease? = { AgentRuntimeConnection.acquire(context, logger) },
 ) {
+    sealed interface RunOutcome {
+        data class Completed(val result: AgentRuntimeWire.RunResult) : RunOutcome
+        data object Detached : RunOutcome
+    }
     sealed interface AttachOutcome {
         data class Completed(val result: AgentRuntimeWire.RunResult) : AttachOutcome
         data object NotActive : AttachOutcome
@@ -52,13 +57,14 @@ internal class AgentRuntimeClient(
     fun run(
         request: AgentRuntimeWire.RunRequest,
         onEvent: (AgentEvent) -> Unit
-    ): AgentRuntimeWire.RunResult {
+    ): RunOutcome {
         val resultLatch = CountDownLatch(1)
         val resultRef = AgentResultMailbox()
         val preparedImagesRef = AtomicReference<AgentRuntimeImageTransfer.PreparedImages?>()
+        val activeOnEvent = AtomicReference<((AgentEvent) -> Unit)?>(onEvent)
         val clientMessenger = Messenger(
             ClientHandler(
-                onEvent = onEvent,
+                onEvent = { event -> activeOnEvent.get()?.invoke(event) },
                 onExecutionTarget = onExecutionTarget,
                 onResult = { result ->
                     resultRef.set(result)
@@ -70,8 +76,8 @@ internal class AgentRuntimeClient(
             )
         )
 
-        val lease = AgentRuntimeConnection.acquire(context, logger)
-            ?: return AgentRuntimeWire.RunResult("", false, "", "Agent Runtime 服务绑定失败")
+        val lease = acquireLease()
+            ?: return RunOutcome.Completed(AgentRuntimeWire.RunResult("", false, "", "Agent Runtime 服务绑定失败"))
         val serviceMessenger = lease.messenger
         val deathRecipient = IBinder.DeathRecipient {
             if (resultRef.get() == null) {
@@ -92,18 +98,14 @@ internal class AgentRuntimeClient(
             AgentWireText.send(serviceMessenger, msg)
             // 最终结果或 Binder 断连负责唤醒；正常长任务不因客户端等待时长被取消。
             resultLatch.await()
-            return resultRef.get()?.let(AgentRuntimeWire::runResultFromBundle) ?: AgentRuntimeWire.RunResult("", false, "", "Agent Runtime 未返回结果")
+            return RunOutcome.Completed(resultRef.get()?.let(AgentRuntimeWire::runResultFromBundle) ?: AgentRuntimeWire.RunResult("", false, "", "Agent Runtime 未返回结果"))
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
-            runCatching {
-                val cancelMessage = Message.obtain(null, AgentRuntimeWire.MSG_CANCEL)
-                cancelMessage.data = AgentRuntimeWire.ackBundle(request.runId)
-                serviceMessenger.send(cancelMessage)
-            }
-            return AgentRuntimeWire.RunResult(request.runId, false, "", "Agent Runtime 等待被中断", contextSnapshotRef = request.runId)
+            // 等待线程中断只表示观察者脱离；显式停止必须调用 cancelRun(runId)。
+            return RunOutcome.Detached
         } catch (throwable: Throwable) {
             logger.warn("Agent runtime start request failed: type=${throwable.safeLogType()}")
-            return AgentRuntimeWire.RunResult(
+            return RunOutcome.Completed(AgentRuntimeWire.RunResult(
                 runId = request.runId,
                 contextSnapshotRef = request.runId,
                 ok = false,
@@ -113,8 +115,9 @@ internal class AgentRuntimeClient(
                     is AgentRuntimeImageTransfer.ImageTransferException -> throwable.message
                     else -> "Agent Runtime 请求发送失败（${throwable.safeLogType()}）"
                 },
-            )
+            ))
         } finally {
+            activeOnEvent.set(null)
             resultRef.close()
             preparedImagesRef.getAndSet(null)?.close()
             runCatching { lease.binder.unlinkToDeath(deathRecipient, 0) }

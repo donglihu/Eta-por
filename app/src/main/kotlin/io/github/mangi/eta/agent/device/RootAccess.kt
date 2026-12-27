@@ -51,6 +51,10 @@ internal object RootAccess {
 
     fun request(context: Context): Job = startProbe(context, explicit = true)
 
+    fun command(script: String): List<String> = listOf("su", "-mm", "-c", script)
+
+    fun processBuilder(script: String): ProcessBuilder = ProcessBuilder(command(script))
+
     /** 仅由执行器确认 su 拒绝后调用；普通命令失败不代表授权被撤销。 */
     fun markDenied() {
         preferences?.edit()?.putBoolean(LAST_GRANTED, false)?.apply()
@@ -91,7 +95,7 @@ internal object RootAccess {
                     return@launch
                 }
                 val result = runInterruptible {
-                    BoundedRootCommandExecutor(AndroidAgentLogger, rootAvailable = { true }).use {
+                    BoundedRootCommandExecutor(AndroidAgentLogger, rootAvailable = { true }, onRootDenied = {}).use {
                         it.execute("id -u", timeoutMillis = 30_000L, maxOutputBytes = 256)
                     }
                 }
@@ -102,6 +106,8 @@ internal object RootAccess {
                         granted -> RootAccessStatus.GRANTED
                         result.errorCode == "ROOT_UNAVAILABLE" -> RootAccessStatus.UNAVAILABLE
                         result.timedOut -> RootAccessStatus.TIMED_OUT
+                        result.errorCode == "ROOT_INPUT_FAILED" || result.errorCode == "ROOT_OUTPUT_FAILED" -> RootAccessStatus.UNAVAILABLE
+                        result.rootGranted -> RootAccessStatus.UNAVAILABLE
                         else -> RootAccessStatus.DENIED
                     },
                     suPresent = present || granted,

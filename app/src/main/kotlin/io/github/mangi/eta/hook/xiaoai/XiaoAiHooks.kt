@@ -636,7 +636,7 @@ internal object XiaoAiHooks {
         run.client.set(client)
         var resultRunId: String? = null
         try {
-            val result = client.run(
+            val outcome = client.run(
                 request = AgentRuntimeWire.RunRequest(
                     runId = run.runId,
                     prompt = run.prompt,
@@ -650,6 +650,8 @@ internal object XiaoAiHooks {
                     }
                 },
             )
+            if (outcome is AgentRuntimeClient.RunOutcome.Detached) return
+            val result = (outcome as AgentRuntimeClient.RunOutcome.Completed).result
             resultRunId = result.runId.ifBlank { run.runId }
             if (activeRun.get() !== run || run.cancelled.get()) return
             if (result.ok) {

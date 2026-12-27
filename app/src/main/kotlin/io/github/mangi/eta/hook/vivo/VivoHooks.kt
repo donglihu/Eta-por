@@ -265,7 +265,7 @@ internal object VivoHooks {
                 return
             }
             val client = AgentRuntimeClient(context, logger, onExecutionTarget = run.virtualScreen::set)
-            val result = client.run(
+            val outcome = client.run(
                 AgentRuntimeWire.RunRequest(
                     runId = run.id,
                     prompt = run.prompt,
@@ -279,6 +279,8 @@ internal object VivoHooks {
                 ),
                 onEvent = { event -> updateRun(logger, run, event) },
             )
+            if (outcome is AgentRuntimeClient.RunOutcome.Detached) return
+            val result = (outcome as AgentRuntimeClient.RunOutcome.Completed).result
             val content = if (result.ok) result.content.trim().ifBlank {
                 text(context, R.string.injected_completed, "Eta completed this task")
             } else {

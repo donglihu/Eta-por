@@ -1,10 +1,15 @@
 package io.github.mangi.eta.agent.device
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RootAccessPolicyTest {
+    @Test fun suCommandUsesMountMasterModeBeforeCommandFlag() {
+        assertEquals(listOf("su", "-mm", "-c", "id -u"), RootAccess.command("id -u"))
+    }
+
     @Test fun firstDetectionRequestsAndExistingAuthorizationIsRechecked() {
         assertTrue(shouldRequestRoot(explicit = false, attempted = false, wasGranted = false))
         assertTrue(shouldRequestRoot(explicit = false, attempted = true, wasGranted = true))
