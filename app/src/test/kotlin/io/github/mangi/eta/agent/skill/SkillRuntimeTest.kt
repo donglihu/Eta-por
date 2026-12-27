@@ -163,6 +163,27 @@ class SkillRuntimeTest {
     }
 
     @Test
+    fun corruptedSkillIsListedDisabledAndRemainsDeletableFromManagement() {
+        val skillsRoot = temporaryFolder.newFolder("corrupted-skills")
+        val skillDir = File(skillsRoot, "broken-user-skill").also { it.mkdirs() }
+        val skillFile = File(skillDir, "SKILL.md")
+        skillFile.writeBytes(byteArrayOf(0xC3.toByte(), 0x28)) // malformed UTF-8
+        val service = SkillIndexService(
+            context = RuntimeEnvironment.getApplication(),
+            skillsRoot = skillsRoot,
+        )
+
+        val entry = service.listSkillsForManagement(forceRefresh = true).single { it.id == "broken-user-skill" }
+
+        assertFalse(entry.readable)
+        assertFalse(entry.enabled)
+        assertTrue(entry.installed)
+        assertTrue(runCatching { service.setSkillEnabled(entry.id, true) }.isFailure)
+        assertTrue(service.deleteSkill(entry.id))
+        assertFalse(skillDir.exists())
+    }
+
+    @Test
     fun builtinCleanupUnlinksDirectorySymlinkWithoutDeletingExternalContent() {
         val skillsRoot = temporaryFolder.newFolder("builtin-link-skills")
         val externalRoot = temporaryFolder.newFolder("builtin-link-external")

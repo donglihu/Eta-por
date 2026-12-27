@@ -856,6 +856,12 @@ internal class SubagentExecutor(
                     true
                 }
 
+                is AgentEvent.ModelRetryScheduled -> {
+                    val delaySeconds = (event.delayMs / 1_000).coerceAtLeast(1)
+                    currentAction = "模型暂时不可用，${delaySeconds} 秒后重试（${event.attempt}/${event.maxAttempts}）…"
+                    true
+                }
+
                 is AgentEvent.UsageReceived -> {
                     // 本地版 AgentTokenUsage 无 stepCount/llmMs（未并 TurnMetrics）：
                     // 每次 UsageReceived 一律按步骤用量累计，轮次快照回落到最新一步。

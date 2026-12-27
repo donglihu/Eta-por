@@ -96,6 +96,10 @@ class AgentModelRetryTest {
         assertEquals("MODEL_UNEXPECTED", unexpectedFailure.code)
         assertFalse(unexpectedFailure.retryable)
         assertTrue(AgentModelFailure.stream(JSONObject().put("type", "overloaded_error"), "过载").retryable)
+        assertTrue(AgentModelFailure.stream(JSONObject().put("code", "SERVICE_UNAVAILABLE_ERROR"), "不可用").retryable)
+        assertTrue(AgentModelFailure.stream(JSONObject().put("message", "upstream stream failed; please retry your request"), "断流").retryable)
+        assertFalse(AgentModelFailure.stream(JSONObject().put("message", "usage limit reached"), "额度").retryable)
+        assertTrue(AgentModelFailure.stream(JSONObject().put("message", "rate limit exceeded"), "限流").retryable)
         assertFalse(AgentModelFailure.stream(JSONObject().put("type", "authentication_error"), "认证失败").retryable)
         assertFalse(AgentModelFailure.http(503, "secret request text").message.orEmpty().contains("secret"))
     }

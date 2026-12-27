@@ -74,9 +74,9 @@ internal fun SkillSwitchRow(
             }
             Spacer(modifier = Modifier.width(4.dp))
             EtaSwitch(
-                checked = skill.enabled,
+                checked = skill.enabled && skill.readable,
                 onCheckedChange = onToggle,
-                enabled = enabled,
+                enabled = enabled && skill.readable,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
         },

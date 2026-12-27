@@ -246,6 +246,11 @@ class AgentContextCompactionTest {
             """{"error":{"type":"invalid_request_error","message":"prompt is too long: fixture"}}""").code)
         assertEquals("HTTP_400", AgentModelFailure.http(400,
             """{"error":{"message":"invalid tool parameter"}}""").code)
+        assertEquals("CONTEXT_OVERFLOW", AgentModelFailure.http(413, "{}", includeParameterDetails = true).code)
+        val rateLimited = AgentModelFailure.http(429,
+            """{"error":{"message":"rate limit exceeded; try again later"}}""")
+        assertEquals("HTTP_429", rateLimited.code)
+        assertTrue(rateLimited.retryable)
     }
 
     @Test

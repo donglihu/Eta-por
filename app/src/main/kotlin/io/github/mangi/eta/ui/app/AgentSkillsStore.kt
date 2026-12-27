@@ -66,6 +66,7 @@ internal class AgentSkillsStore(
                     enabled = entry.enabled,
                     installed = entry.installed,
                     capabilities = capabilities,
+                    readable = entry.readable,
                 )
             }
             withContext(Dispatchers.Main) {

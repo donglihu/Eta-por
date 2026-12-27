@@ -258,12 +258,12 @@ class SkillIndexService(
         }
 
     fun listInstalledSkills(): List<SkillIndexEntry> =
-        listSkillsForManagement().filter { it.installed && it.enabled }
+        listSkillsForManagement().filter { it.installed && it.enabled && it.readable }
 
     fun findInstalledSkill(identifier: String): SkillIndexEntry? {
         val normalized = SkillParser.normalizeSkillLookup(identifier)
         if (normalized.isBlank()) return null
-        val entries = listSkillsForManagement().filter { it.installed && it.enabled }
+        val entries = listSkillsForManagement().filter { it.installed && it.enabled && it.readable }
         return entries.firstOrNull { SkillParser.normalizeSkillLookup(it.id) == normalized }
             ?: entries.firstOrNull { SkillParser.normalizeSkillLookup(it.name) == normalized }
             ?: entries.firstOrNull { SkillParser.normalizeSkillLookup(it.skillFilePath) == normalized }
@@ -275,6 +275,7 @@ class SkillIndexService(
             synchronized(indexLock) {
                 val entry = listSkillsForManagement().firstOrNull { it.id == skillId && it.installed }
                     ?: throw IllegalArgumentException("未找到已安装 skill：$skillId")
+                require(entry.readable || !enabled) { "不可读或损坏的 Skill 不能启用：$skillId" }
                 registryStore.set(
                     entry.id,
                     SkillRegistryEntry(enabled = enabled, source = entry.source, installState = INSTALL_STATE_INSTALLED),
@@ -480,8 +481,8 @@ class SkillIndexService(
         builtinAssets: Map<String, BuiltinSkillAsset>,
     ): List<SkillIndexEntry> {
         if (!skillsRoot.exists()) return emptyList()
-        val canonicalRoot = skillsRoot.canonicalFile.toPath()
-        return skillsRoot.walkTopDown()
+        val canonicalRoot = runCatching { skillsRoot.canonicalFile.toPath() }.getOrNull() ?: return emptyList()
+        val discovered = skillsRoot.walkTopDown()
             .onEnter { dir ->
                 dir.name != ".git" &&
                     !Files.isSymbolicLink(dir.toPath()) &&
@@ -491,10 +492,17 @@ class SkillIndexService(
                 it.isFile && it.name == "SKILL.md" && !Files.isSymbolicLink(it.toPath())
             }
             .mapNotNull { skillFile ->
-                buildInstalledEntry(skillFile.parentFile ?: return@mapNotNull null, registry, builtinAssets)
+                val skillDir = skillFile.parentFile ?: return@mapNotNull null
+                runCatching { buildInstalledEntry(skillDir, registry, builtinAssets) }
+                    .getOrElse { buildUnreadableEntry(skillDir, registry, builtinAssets) }
             }
-            .distinctBy { it.rootPath }
-            .toList()
+            .toMutableList()
+        skillsRoot.listFiles().orEmpty().forEach { child ->
+            if (!Files.isSymbolicLink(child.toPath()) &&
+                Files.isDirectory(child.toPath(), LinkOption.NOFOLLOW_LINKS) && child.listFiles() == null
+            ) buildUnreadableEntry(child, registry, builtinAssets)?.let(discovered::add)
+        }
+        return discovered.distinctBy { it.rootPath }
     }
 
     private fun buildInstalledEntry(
@@ -508,7 +516,8 @@ class SkillIndexService(
         if (!canonicalPath.startsWith(canonicalRoot) || canonicalPath == canonicalRoot) return null
         val skillFile = File(canonicalDir, "SKILL.md")
         if (Files.isSymbolicLink(skillFile.toPath())) return null
-        val parsed = SkillParser.parseSkillFile(skillFile) ?: return null
+        val parsed = SkillParser.parseSkillFile(skillFile)
+            ?: return buildUnreadableEntry(canonicalDir, registry, builtinAssets)
         val frontmatter = parsed.frontmatter
         val id = SkillParser.sanitizeSkillId(canonicalDir.name, frontmatter["name"])
         val metadata = frontmatter["metadata"]?.let { SkillParser.parseIndentedBlock(it) } ?: emptyMap()
@@ -530,6 +539,36 @@ class SkillIndexService(
             source = registryState?.source?.ifBlank { null }
                 ?: if (builtinAsset != null) BUILTIN_SOURCE else USER_SOURCE,
             installed = true,
+            readable = true,
+        )
+    }
+
+    private fun buildUnreadableEntry(
+        skillDir: File,
+        registry: Map<String, SkillRegistryEntry>,
+        builtinAssets: Map<String, BuiltinSkillAsset>,
+    ): SkillIndexEntry? {
+        if (Files.isSymbolicLink(skillDir.toPath())) return null
+        val canonicalRoot = runCatching { skillsRoot.canonicalFile.toPath() }.getOrNull() ?: return null
+        val canonicalDir = runCatching { skillDir.canonicalFile }.getOrNull() ?: return null
+        val path = canonicalDir.toPath()
+        if (!path.startsWith(canonicalRoot) || path == canonicalRoot) return null
+        val id = SkillParser.sanitizeSkillId(canonicalDir.name, null)
+        val registryState = registry[id]
+        return SkillIndexEntry(
+            id = id,
+            name = builtinAssets[id]?.name?.ifBlank { id } ?: id,
+            description = "SKILL.md 不可读或已损坏，可删除后重新安装。",
+            rootPath = canonicalDir.absolutePath,
+            skillFilePath = File(canonicalDir, "SKILL.md").absolutePath,
+            hasScripts = false,
+            hasReferences = false,
+            hasAssets = false,
+            hasEvals = false,
+            enabled = false,
+            source = registryState?.source?.ifBlank { null } ?: if (builtinAssets[id] != null) BUILTIN_SOURCE else USER_SOURCE,
+            installed = true,
+            readable = false,
         )
     }
 
