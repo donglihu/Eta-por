@@ -410,6 +410,30 @@ class OpenAiResponsesProviderTest {
     }
 
     @Test
+    fun finalOutputReconcilesRewrittenItemIdByUniqueOutputSlot() {
+        val events = mutableListOf<ProviderEvent>()
+        val terminalReasoning = JSONObject()
+            .put("id", "gateway_rewritten_id")
+            .put("type", "reasoning")
+            .put("summary", JSONArray().put(JSONObject().put("type", "summary_text").put("text", "完整思考")))
+        val body = buildString {
+            append(responseTextEvent("response.reasoning_summary_text.delta", "stream_id", 3, "delta", "完整思考"))
+            append(event("response.completed", JSONObject().put("response", JSONObject()
+                .put("status", "completed").put("output", JSONArray().put(terminalReasoning)))))
+        }
+        withSseServer(body) { baseUrl ->
+            val result = OpenAiResponsesProvider.complete(
+                ProviderRequest(config(baseUrl), JSONArray().put(JSONObject().put("role", "user").put("content", "测试")), JSONArray()),
+                AgentRunController(), events::add,
+            )
+            assertEquals("完整思考", result.assistantMessage.getString("reasoning_content"))
+            assertEquals(1, events.filterIsInstance<ProviderEvent.BlockStart>().count { it.kind == AssistantBlockKind.THINKING })
+            assertEquals(1, events.filterIsInstance<ProviderEvent.BlockEnd>().count { it.kind == AssistantBlockKind.THINKING })
+            assertEquals("完整思考", events.filterIsInstance<ProviderEvent.BlockEnd>().single { it.kind == AssistantBlockKind.THINKING }.content)
+        }
+    }
+
+    @Test
     fun completePreservesInterleavedResponseItemOrderAndBlockIdentity() {
         val terminalOutput = JSONArray()
             .put(reasoningItem("rs_1", "先判断"))

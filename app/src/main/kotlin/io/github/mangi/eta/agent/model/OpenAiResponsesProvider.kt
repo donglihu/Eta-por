@@ -364,12 +364,26 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
             extractFinalOutput(output)
         }
 
+        val claimedFinalBlocks = mutableSetOf<Int>()
         fun reconcileFinalPart(part: FinalContentPart) {
-            val matchingBlocks = contentBlocks.filter { block ->
+            val primaryMatches = contentBlocks.filter { block ->
                 block.kind == part.kind && block.identity.matches(part.identity)
+            }
+            // Gateway 可能在最终 output 中改写 item_id；只在主标识无命中时，
+            // 以 output_index + family + part_index 唯一对账，且每块最多认领一次。
+            val matchingBlocks = primaryMatches.ifEmpty {
+                contentBlocks.filter { block ->
+                    block.contentIndex !in claimedFinalBlocks &&
+                        block.kind == part.kind &&
+                        block.identity.family == part.identity.family &&
+                        block.identity.outputIndex >= 0 &&
+                        block.identity.outputIndex == part.identity.outputIndex &&
+                        block.identity.partIndex == part.identity.partIndex
+                }
             }
             if (matchingBlocks.size == 1) {
                 val block = matchingBlocks.single()
+                claimedFinalBlocks += block.contentIndex
                 if (block.ended && part.content == block.content.toString()) return
                 if (!block.ended && part.rawContent.startsWith(block.content.toString())) {
                     val suffix = part.rawContent.substring(block.content.length)
@@ -383,6 +397,7 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
             }
 
             if (matchingBlocks.isNotEmpty()) {
+                matchingBlocks.forEach { claimedFinalBlocks += it.contentIndex }
                 matchingBlocks.filter { !it.ended }.forEach(::finishContentBlock)
                 return
             }
@@ -466,7 +481,7 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
     ): FinalOutput = FinalOutput(
         text = text.toString(),
         rawText = text.toString(),
-        reasoning = reasoning.toString(),
+        reasoning = reasoning.toString().takeIf { it.isNotBlank() }.orEmpty(),
         toolCalls = calls.map { call ->
             FinalFunctionCall(
                 itemId = call.itemId,
@@ -534,6 +549,7 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
                     for (summaryIndex in 0 until summary.length()) {
                         val part = summary.optJSONObject(summaryIndex) ?: continue
                         val partText = part.optString("text")
+                        if (partText.isBlank()) continue
                         appendSeparated(reasoning, partText)
                         contentParts += FinalContentPart(
                             kind = AssistantBlockKind.THINKING,
@@ -558,6 +574,7 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
                             ?.let { listOf(0 to it) }.orEmpty()
                     }
                     reasoningParts.forEach { (contentIndex, reasoningText) ->
+                        if (reasoningText.isBlank()) return@forEach
                         appendSeparated(reasoning, reasoningText)
                         contentParts += FinalContentPart(
                             kind = AssistantBlockKind.THINKING,
@@ -583,7 +600,7 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
         return FinalOutput(
             text = CitationFormatter.apply(text.toString(), annotations),
             rawText = text.toString(),
-            reasoning = reasoning.toString(),
+            reasoning = reasoning.toString().takeIf { it.isNotBlank() }.orEmpty(),
             toolCalls = calls,
             contentParts = contentParts,
         )
