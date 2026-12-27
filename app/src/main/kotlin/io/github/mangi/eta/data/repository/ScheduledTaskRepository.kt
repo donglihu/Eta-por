@@ -77,6 +77,23 @@ internal object ScheduledTaskRepository {
     suspend fun dueTasks(nowMs: Long = System.currentTimeMillis(), context: Context? = null): List<ScheduledTask> =
         dao(context).dueTasks(nowMs).map { it.toDomain() }
 
+    /** Atomically claims the observed scheduled occurrence and advances its next alarm time. */
+    suspend fun claimScheduledOccurrence(
+        task: ScheduledTask,
+        scheduledForAt: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        defaultZone: ZoneId = ZoneId.systemDefault(),
+        context: Context? = null,
+    ): Boolean {
+        val nextRunAt = ScheduledTaskScheduleCalculator.computeNextRunAt(
+            schedule = task.schedule,
+            afterMs = maxOf(nowMs, scheduledForAt),
+            quietHours = task.quietHours,
+            defaultZone = defaultZone,
+        )
+        return dao(context).claimScheduledOccurrence(task.id, scheduledForAt, nextRunAt) == 1
+    }
+
     suspend fun listRuns(taskId: String, limit: Int = 50, context: Context? = null): List<ScheduledTaskRun> =
         dao(context).listRuns(taskId, limit).map { it.toDomain() }
 

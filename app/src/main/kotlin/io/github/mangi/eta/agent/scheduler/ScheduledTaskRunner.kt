@@ -101,6 +101,13 @@ internal object ScheduledTaskRunner {
                     )
                 }
                 ScheduledTaskScheduleCalculator.MisfireDecision.RunNow -> {
+                    if (!ScheduledTaskRepository.claimScheduledOccurrence(
+                            task = task,
+                            scheduledForAt = scheduledFor,
+                            nowMs = nowMs,
+                            context = appContext,
+                        )
+                    ) continue
                     launchExecution(
                         context = appContext,
                         task = task,
@@ -110,6 +117,13 @@ internal object ScheduledTaskRunner {
                     )
                 }
                 ScheduledTaskScheduleCalculator.MisfireDecision.RunCatchUp -> {
+                    if (!ScheduledTaskRepository.claimScheduledOccurrence(
+                            task = task,
+                            scheduledForAt = scheduledFor,
+                            nowMs = nowMs,
+                            context = appContext,
+                        )
+                    ) continue
                     launchExecution(
                         context = appContext,
                         task = task,
