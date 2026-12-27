@@ -543,13 +543,13 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                     uiState = uiState.copy(
                         phase = EtaVoicePhase.READY,
                         status = EtaVoiceStatus.Completed,
-                        messages = finishRunMessages(runId, result),
+                        messages = finishRunMessages(runId, completedResult),
                     )
                 } else {
                     uiState = uiState.copy(
                         phase = EtaVoicePhase.ERROR,
                         status = EtaVoiceStatus.Failed(completedResult.error),
-                        messages = finishRunMessages(runId, result),
+                        messages = finishRunMessages(runId, completedResult),
                     )
                 }
                 // 熄屏不再拦掉自动播报：配合"熄屏继续朗读"，耳机里也能听完这一轮回答。
