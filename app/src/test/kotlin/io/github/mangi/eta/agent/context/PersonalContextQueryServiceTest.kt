@@ -291,6 +291,44 @@ class PersonalContextQueryServiceTest {
         assertTrue(search.dataCalls.isEmpty())
     }
 
+    @Test fun serviceUsesSqliteFallbackOnlyForNoCursorAndNeverForMalformedOutput() {
+        var primaryCalls = 0
+        var fallbackCalls = 0
+        val fallback = FallbackDmpQueryTransport(
+            primary = {
+                primaryCalls++
+                DmpQueryResult.Failure("DMP_NO_CURSOR")
+            },
+            fallback = { query ->
+                fallbackCalls++
+                if (query.projection.singleOrNull()?.expression == "COUNT(*)") {
+                    DmpQueryResult.Success(listOf(mapOf("count" to "3")))
+                } else {
+                    DmpQueryResult.Success(listOf(query.projection.associate { it.name to "0" }))
+                }
+            },
+        )
+        val result = service(fallback).execute(request("count", "notes"))
+        assertTrue(result.toString(), result.getBoolean("ok"))
+        assertEquals(3L, result.getLong("count"))
+        assertEquals(1, primaryCalls)
+        assertTrue(fallbackCalls >= 2)
+
+        var malformedFallbackCalls = 0
+        val malformed = FallbackDmpQueryTransport(
+            primary = { DmpQueryResult.Failure("DMP_OUTPUT_INVALID") },
+            fallback = {
+                malformedFallbackCalls++
+                DmpQueryResult.Success(emptyList())
+            },
+        )
+        val malformedResult = service(malformed).execute(request("count", "notes"))
+        assertFailure("DMP_OUTPUT_INVALID", malformedResult)
+        assertTrue(malformedResult.getString("message").contains("数据格式"))
+        assertFalse(malformedResult.has("count"))
+        assertEquals(0, malformedFallbackCalls)
+    }
+
     @Test fun schemaDriftRefreshesOnceAndProviderDiagnosticsAreNotReturned() {
         val transport = FakeTransport()
         var dataAttempts = 0
@@ -312,6 +350,13 @@ class PersonalContextQueryServiceTest {
         assertFalse(failure.toString().contains("PRIVATE_PROVIDER_BODY"))
         assertFalse(failure.has("items"))
         assertFalse(failure.has("count"))
+        val noCursor = service(DmpQueryTransport { DmpQueryResult.Failure("DMP_NO_CURSOR") })
+            .execute(request("search", "notes"))
+        assertFailure("DMP_NO_CURSOR", noCursor)
+        assertTrue(noCursor.getString("message").contains("未返回查询结果集"))
+        assertFalse(noCursor.getString("message").contains("数据格式"))
+        assertFalse(noCursor.has("items"))
+        assertFalse(noCursor.has("count"))
     }
 
     private fun service(transport: DmpQueryTransport) = PersonalContextQueryService(transport) { Instant.parse("2026-10-05T00:00:00Z") }

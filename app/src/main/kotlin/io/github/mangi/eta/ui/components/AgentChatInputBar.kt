@@ -117,6 +117,7 @@ import io.github.mangi.eta.ui.model.MessageReferenceUi
 import io.github.mangi.eta.ui.model.PendingImageUi
 import io.github.mangi.eta.ui.model.QueuedMessageUi
 import io.github.mangi.eta.ui.model.filterAgentCommands
+import io.github.mangi.eta.ui.state.composer.ComposerTriggerDetector
 import io.github.mangi.eta.ui.model.ToolToggleItem
 import io.github.mangi.eta.ui.model.ToolToggleKind
 import io.github.mangi.eta.ui.model.ToolAccessUiState
@@ -237,7 +238,12 @@ internal fun AgentChatInputBar(
         if (inputResetToken > 0) textFieldState.clearText()
     }
     val typedText by remember { derivedStateOf { textFieldState.text.toString() } }
-    val commandMatches = remember(typedText, commands) { filterAgentCommands(typedText, commands) }
+    val commandTrigger = remember(typedText) { ComposerTriggerDetector.detect(typedText) }
+    val commandMatches = remember(typedText, commands, commandTrigger) {
+        if (commandTrigger?.kind == ComposerTriggerDetector.Kind.COMMAND && commandTrigger.leading) {
+            filterAgentCommands(typedText, commands)
+        } else emptyList()
+    }
     // 胶囊点开的「子 Agent 会话窗口」；null 表示停在父会话。展示复用
     // SubagentConversationSheet（注册表快照），发送目标仍由 selectedSubagent 决定。
     // 放在函数顶层声明：Column lambda 里的胶囊点击与收尾的窗口展示都要可见。
@@ -255,12 +261,13 @@ internal fun AgentChatInputBar(
         }
     }
     // 行首或空格后的 @ 才当引用触发，避免邮箱、@用户名 之类误伤。
-    val mentionQuery = remember(typedText) {
-        Regex("(^|\\s)@([^\\s@]*)$").find(typedText)?.groupValues?.get(2)
-    }
+    val referenceTrigger = remember(typedText) { ComposerTriggerDetector.detect(typedText) }
+    val mentionQuery = referenceTrigger
+        ?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }
+        ?.query
     fun clearMentionToken() {
         val current = textFieldState.text.toString()
-        val at = current.lastIndexOf('@')
+        val at = referenceTrigger?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }?.start ?: -1
         if (at >= 0) {
             textFieldState.edit {
                 replace(at, length, "")
@@ -481,7 +488,7 @@ internal fun AgentChatInputBar(
                 onQueryChange = { next ->
                     // 面板里的输入直接回写正文的 @ 片段，保持单一文本来源。
                     val current = textFieldState.text.toString()
-                    val at = current.lastIndexOf('@')
+                    val at = referenceTrigger?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }?.start ?: -1
                     if (at >= 0) {
                         textFieldState.edit {
                             replace(at + 1, current.length, next)
@@ -494,7 +501,7 @@ internal fun AgentChatInputBar(
                 onClose = { clearMentionToken() },
                 onPick = { reference ->
                     val current = textFieldState.text.toString()
-                    val at = current.lastIndexOf('@')
+                    val at = referenceTrigger?.takeIf { it.kind == ComposerTriggerDetector.Kind.REFERENCE }?.start ?: -1
                     if (at >= 0) {
                         textFieldState.edit {
                             replace(0, length, current.substring(0, at))

@@ -16,10 +16,12 @@ import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.view.KeyEvent
+import io.github.mangi.eta.agent.context.FallbackDmpQueryTransport
 import io.github.mangi.eta.agent.context.IndexedPersonalSearch
 import io.github.mangi.eta.agent.context.PersonalContextQueryService
 import io.github.mangi.eta.agent.context.PersonalSearchTools
 import io.github.mangi.eta.agent.context.RootDmpQueryTransport
+import io.github.mangi.eta.agent.context.RootSqliteDmpQueryTransport
 import io.github.mangi.eta.agent.context.VivoPersonalContextQuery
 import io.github.mangi.eta.agent.device.AgentNotificationHistoryService
 import io.github.mangi.eta.agent.device.BoundedRootCommandExecutor
@@ -49,8 +51,12 @@ internal class AgentStructuredDeviceTools(
     private val colorOsMemoryTools = AgentColorOsMemoryTools(context, root)
     private val personalContextTools = AgentPersonalContextTools(context)
     private val indexedPersonalContext by lazy {
+        val userId = DeviceToolContract.appUserId(context)
         PersonalContextQueryService(
-            RootDmpQueryTransport(root, DeviceToolContract.appUserId(context))
+            FallbackDmpQueryTransport(
+                primary = RootDmpQueryTransport(root, userId),
+                fallback = RootSqliteDmpQueryTransport(context, root, userId),
+            ),
         )
     }
     private val personalSearch by lazy { IndexedPersonalSearch(indexedPersonalContext) }
