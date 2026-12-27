@@ -28,6 +28,9 @@ internal interface ScheduledTaskDao {
     @Upsert
     suspend fun upsertTask(entity: ScheduledTaskEntity)
 
+    @Query("UPDATE scheduled_tasks SET next_run_at = :nextRunAt WHERE id = :taskId AND enabled = 1 AND next_run_at = :scheduledForAt")
+    suspend fun claimScheduledOccurrence(taskId: String, scheduledForAt: Long, nextRunAt: Long?): Int
+
     @Query("UPDATE scheduled_tasks SET memo = :memo, memo_updated_at = :updatedAt, updated_at = :updatedAt WHERE id = :taskId")
     suspend fun updateMemo(taskId: String, memo: String, updatedAt: Long)
 
