@@ -179,56 +179,92 @@ internal class AgentLoop(
             toolCallValidator = AgentToolCallValidator(localToolsOnly(roundTools), deferredSchemas)
             publishTranscript()
             if (purpose.allowsTools) context.compact()
-            val requestMessages = AssistantScreenContextProjection.project(
-                roleplayContext?.projectMessages(messages) ?: messages,
-            )
             var roundInputTokens: Int? = null
             val reasoningLengthBeforeRound = accumulatedReasoning.length
+            var overflowRecoveredThisRound = false
             val completedRound = try {
-                modelRetry.complete(
-                    initialRound = round,
-                    initialRequest = ProviderRequest(config, requestMessages, roundTools, sessionId, purpose),
-                    provider = provider,
-                    controller = runController,
-                    onEvent = { event ->
-                        if (event is AgentEvent.RoundStarted) roundInputTokens = null
-                        val forwarded = if (event is AgentEvent.UsageReceived) {
-                            accumulateRunTotals(event)
-                        } else {
-                            event
+                var resolvedRound: AgentModelRetry.Result? = null
+                while (resolvedRound == null) {
+                    val requestMessages = AssistantScreenContextProjection.project(
+                        roleplayContext?.projectMessages(messages) ?: messages,
+                    )
+                    var hostedToolStartedInAttempt = false
+                    var emittedBlockInAttempt = false
+                    try {
+                        resolvedRound = modelRetry.complete(
+                            initialRound = round,
+                            initialRequest = ProviderRequest(config, requestMessages, roundTools, sessionId, purpose),
+                            provider = provider,
+                            controller = runController,
+                            onEvent = { event ->
+                                if (event is AgentEvent.RoundStarted) roundInputTokens = null
+                                val forwarded = if (event is AgentEvent.UsageReceived) {
+                                    accumulateRunTotals(event)
+                                } else {
+                                    event
+                                }
+                                if (forwarded is AgentEvent.UsageReceived) {
+                                    synchronized(usageByRound) { usageByRound[forwarded.round] = forwarded.usage }
+                                }
+                                onEvent(forwarded)
+                            },
+                            onProviderEvent = { attemptRound, providerEvent ->
+                                if (providerEvent is ProviderEvent.HostedToolStarted) {
+                                    hostedToolStartedInAttempt = true
+                                }
+                                if (providerEvent is ProviderEvent.BlockStart ||
+                                    (providerEvent is ProviderEvent.BlockDelta && providerEvent.delta.isNotEmpty())
+                                ) {
+                                    emittedBlockInAttempt = true
+                                }
+                                if (!purpose.allowsTools && (providerEvent is ProviderEvent.HostedToolStarted ||
+                                        providerEvent is ProviderEvent.SearchSuggestions ||
+                                        providerEvent is ProviderEvent.BlockStart && providerEvent.kind == AssistantBlockKind.TOOL_CALL)) {
+                                    throw AgentModelFailure("REPLY_REWRITE_TOOL_CALL", false, "改写回复时模型请求了工具，已停止；原回复未改变。")
+                                }
+                                if (providerEvent is ProviderEvent.Usage) {
+                                    roundInputTokens = providerEvent.contextInputTokens ?: roundInputTokens
+                                }
+                                if (providerEvent is ProviderEvent.BlockStart &&
+                                    providerEvent.kind == AssistantBlockKind.THINKING
+                                ) {
+                                    thinkingBlockStartMs[attemptRound to providerEvent.index] = SystemClock.elapsedRealtime()
+                                }
+                                if (providerEvent is ProviderEvent.BlockDelta &&
+                                    providerEvent.kind == AssistantBlockKind.THINKING
+                                ) {
+                                    thinkingBlockStartMs.putIfAbsent(attemptRound to providerEvent.index, SystemClock.elapsedRealtime())
+                                    accumulatedReasoning.append(providerEvent.delta)
+                                }
+                                providerEvent.toAgentEvent(attemptRound)?.let(onEvent)
+                            },
+                            discardAttemptReasoning = { accumulatedReasoning.setLength(reasoningLengthBeforeRound) },
+                        ).also { response ->
+                            rejectContentFilter(response.response)
+                            if (purpose == ProviderRequestPurpose.CHAT) validateChatResponse(response.response)
                         }
-                        if (forwarded is AgentEvent.UsageReceived) {
-                            synchronized(usageByRound) { usageByRound[forwarded.round] = forwarded.usage }
+                    } catch (failure: AgentModelFailure) {
+                        val canRecoverOverflow = failure.code == "CONTEXT_OVERFLOW" &&
+                            purpose.allowsTools &&
+                            config.autoCompactionEnabled &&
+                            !overflowRecoveredThisRound &&
+                            !hostedToolStartedInAttempt &&
+                            !emittedBlockInAttempt &&
+                            !SignedToolContext.hasPendingResponse(messages)
+                        if (!canRecoverOverflow) throw failure
+                        overflowRecoveredThisRound = true
+                        accumulatedReasoning.setLength(reasoningLengthBeforeRound)
+                        // 上下文溢出前尚未产生任何可见输出或远端托管工具副作用：允许做一次全力压缩自救，失败时透传原始溢出错误。
+                        try {
+                            context.compact(force = true, retainRecentTail = false)
+                        } catch (_: Exception) {
+                            runController.throwIfCancelled()
+                            throw failure
                         }
-                        onEvent(forwarded)
-                    },
-                    onProviderEvent = { attemptRound, providerEvent ->
-                        if (!purpose.allowsTools && (providerEvent is ProviderEvent.HostedToolStarted ||
-                                providerEvent is ProviderEvent.SearchSuggestions ||
-                                providerEvent is ProviderEvent.BlockStart && providerEvent.kind == AssistantBlockKind.TOOL_CALL)) {
-                            throw AgentModelFailure("REPLY_REWRITE_TOOL_CALL", false, "改写回复时模型请求了工具，已停止；原回复未改变。")
-                        }
-                        if (providerEvent is ProviderEvent.Usage) {
-                            roundInputTokens = providerEvent.contextInputTokens ?: roundInputTokens
-                        }
-                        if (providerEvent is ProviderEvent.BlockStart &&
-                            providerEvent.kind == AssistantBlockKind.THINKING
-                        ) {
-                            thinkingBlockStartMs[attemptRound to providerEvent.index] = SystemClock.elapsedRealtime()
-                        }
-                        if (providerEvent is ProviderEvent.BlockDelta &&
-                            providerEvent.kind == AssistantBlockKind.THINKING
-                        ) {
-                            thinkingBlockStartMs.putIfAbsent(attemptRound to providerEvent.index, SystemClock.elapsedRealtime())
-                            accumulatedReasoning.append(providerEvent.delta)
-                        }
-                        providerEvent.toAgentEvent(attemptRound)?.let(onEvent)
-                    },
-                    discardAttemptReasoning = { accumulatedReasoning.setLength(reasoningLengthBeforeRound) },
-                ).also { response ->
-                    rejectContentFilter(response.response)
-                    if (purpose == ProviderRequestPurpose.CHAT) validateChatResponse(response.response)
+                        round += 1
+                    }
                 }
+                checkNotNull(resolvedRound)
             } finally {
                 // 同一回合的重试仍需原始观察；整个回合结束后才移除截图。
                 discardPendingToolImageMessage()

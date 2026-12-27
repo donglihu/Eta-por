@@ -14,6 +14,7 @@ import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
 import io.github.mangi.eta.ui.model.AgentMessageUi
+import io.github.mangi.eta.ui.model.CompactionOutcome
 import io.github.mangi.eta.ui.model.SystemNoticeCode
 import io.github.mangi.eta.ui.model.SystemNoticeMessageUi
 import io.github.mangi.eta.ui.model.ThinkingMessageUi
@@ -632,5 +633,47 @@ class AgentConversationStoreTest {
 
         val missing = AgentConversationStore.load(context, AgentConversationStore.InitialSelection.Specific("deleted"))
         assertEquals(null, missing.selectedConversationId)
+    }
+    @Test
+    fun compactionOutcomeAndSummaryRoundTripThroughIdleNoticeColumn() = runBlocking {
+        val succeeded = SystemNoticeMessageUi(
+            id = "compaction-ok-1",
+            code = SystemNoticeCode.ContextCompaction,
+            detail = "上下文已压缩（fold-1），用量将在下一次模型响应后更新。",
+            archiveId = "fold-1",
+            tokensBefore = 90_000,
+            summaryText = "阶段摘要",
+            coveredUserTurns = 4,
+            compactionOutcome = CompactionOutcome.Succeeded,
+        )
+        val failed = SystemNoticeMessageUi(
+            id = "compaction-failed-1",
+            code = SystemNoticeCode.ContextCompaction,
+            detail = "模型生成摘要时输出被截断，原始上下文已保留。",
+            compactionOutcome = CompactionOutcome.Failed,
+        )
+        AgentConversationStore.save(
+            context = context,
+            selectedConversationId = "conv-compact",
+            conversationsById = mapOf(
+                "conv-compact" to AgentChatHomeUiState(
+                    messages = listOf(succeeded, failed),
+                    input = "",
+                    isStreaming = false,
+                    thinkingEnabled = false,
+                ),
+            ),
+            titles = mapOf("conv-compact" to "压缩状态测试"),
+            updatedAt = mapOf("conv-compact" to 100L),
+        )
+
+        val loaded = AgentConversationStore.load(context).conversationsById.getValue("conv-compact")
+        val notices = loaded.messages.filterIsInstance<SystemNoticeMessageUi>()
+        val restoredOk = notices.first { it.id == "compaction-ok-1" }
+        assertEquals(CompactionOutcome.Succeeded, restoredOk.compactionOutcome)
+        assertEquals("阶段摘要", restoredOk.summaryText)
+        assertEquals(4, restoredOk.coveredUserTurns)
+        val restoredFailed = notices.first { it.id == "compaction-failed-1" }
+        assertEquals(CompactionOutcome.Failed, restoredFailed.compactionOutcome)
     }
 }

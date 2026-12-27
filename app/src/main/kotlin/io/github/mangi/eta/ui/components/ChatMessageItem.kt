@@ -265,7 +265,12 @@ internal fun ChatMessageItem(
             modifier = modifier,
         )
         is SystemNoticeMessageUi -> when (message.code) {
-            SystemNoticeCode.ContextCompaction, SystemNoticeCode.CommandNote ->
+            SystemNoticeCode.ContextCompaction ->
+                io.github.mangi.eta.ui.components.chat.ContextCompactionMarker(
+                    message = message,
+                    modifier = modifier,
+                )
+            SystemNoticeCode.CommandNote ->
                 ContextCompactionMarker(message = message, modifier = modifier)
             SystemNoticeCode.ModelRetry ->
                 ModelRetryStandaloneRow(

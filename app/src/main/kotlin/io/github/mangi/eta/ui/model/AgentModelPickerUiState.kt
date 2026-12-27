@@ -258,7 +258,8 @@ internal fun latestContextUsage(
                     )
                 }
             }
-            is SystemNoticeMessageUi -> if (message.code == SystemNoticeCode.ContextCompaction) {
+            is SystemNoticeMessageUi -> if (message.code == SystemNoticeCode.ContextCompaction &&
+                message.compactionStatus() == CompactionStatus.Succeeded) {
                 return AgentContextUsageUi(null, window, compactionPayback = payback, sessionStats = summary)
             }
             else -> Unit

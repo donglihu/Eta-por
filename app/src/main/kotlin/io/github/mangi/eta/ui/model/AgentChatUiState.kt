@@ -186,6 +186,18 @@ enum class SystemNoticeCode(val wireValue: String) {
     }
 }
 
+/** 上下文压缩的持久化终态；与运行期 [SystemNoticeMessageUi.running] 正交。 */
+enum class CompactionOutcome(val wireValue: String) {
+    Succeeded("succeeded"),
+    Failed("failed");
+
+    companion object {
+        fun fromWireValue(value: String?): CompactionOutcome? = entries.firstOrNull {
+            it.wireValue == value
+        }
+    }
+}
+
 /** 模型请求重试的结构化状态；配合 [SystemNoticeMessageUi.running] 区分重试中、已恢复与未恢复。 */
 @Immutable
 data class ModelRetryInfoUi(
@@ -209,7 +221,10 @@ data class SystemNoticeMessageUi(
     val usage: TokenUsageUi? = null,
     val archiveId: String = "",
     val tokensBefore: Int? = null,
+    val summaryText: String? = null,
+    val coveredUserTurns: Int? = null,
     val retryInfo: ModelRetryInfoUi? = null,
+    val compactionOutcome: CompactionOutcome? = null,
 ) : AgentChatMessageUi
 
 @Immutable

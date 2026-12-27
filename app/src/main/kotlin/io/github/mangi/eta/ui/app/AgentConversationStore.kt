@@ -27,6 +27,7 @@ import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_PLAN
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
 import io.github.mangi.eta.ui.model.AgentMessageUi
+import io.github.mangi.eta.ui.model.CompactionOutcome
 import io.github.mangi.eta.ui.model.ModelRetryInfoUi
 import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.SystemNoticeCode
@@ -689,15 +690,21 @@ internal object AgentConversationStore {
                 sortIndex = sortIndex,
                 type = TYPE_SYSTEM_NOTICE,
                 content = code.wireValue,
+                // 系统通知复用空闲的 argumentsSummary 列持久化压缩摘要、覆盖轮数与显式终态，无需数据库迁移。
+                argumentsSummary = when (code) {
+                    SystemNoticeCode.ContextCompaction ->
+                        encodeCompactionPayload(summaryText, coveredUserTurns, compactionOutcome)
+                    SystemNoticeCode.ModelRetry -> encodeRetryPayload(retryInfo)
+                    else -> null
+                },
                 resultSummary = detail,
-                contextTokens = contextTokens ?: tokensBefore,
+                contextTokens = contextTokens ?: tokensBefore ?: if (code == SystemNoticeCode.ContextCompaction) null else usage?.contextTokens,
                 inputTokens = usage?.inputTokens,
                 outputTokens = usage?.outputTokens,
                 reasoningTokens = usage?.reasoningTokens,
                 cachedTokens = usage?.cachedTokens,
                 cacheWriteTokens = usage?.cacheWriteTokens,
                 compactionArchiveId = archiveId.takeIf { it.isNotBlank() },
-                argumentsSummary = encodeRetryPayload(retryInfo),
                 renderMarkdown = false,
             )
 
@@ -789,6 +796,11 @@ internal object AgentConversationStore {
                 } else {
                     null
                 }
+                val payload = if (code == SystemNoticeCode.ContextCompaction) {
+                    decodeCompactionPayload(argumentsSummary)
+                } else {
+                    CompactionPayload.Empty
+                }
                 SystemNoticeMessageUi(
                     id = id,
                     code = code,
@@ -797,7 +809,10 @@ internal object AgentConversationStore {
                     usage = noticeUsage,
                     archiveId = compactionArchiveId.orEmpty(),
                     tokensBefore = storedBefore,
+                    summaryText = payload.summaryText,
+                    coveredUserTurns = payload.coveredUserTurns,
                     retryInfo = retryInfo,
+                    compactionOutcome = payload.outcome,
                 )
             }
 
@@ -888,6 +903,51 @@ internal object AgentConversationStore {
         dao.setConversationBranch(childConversationId, parentConversationId, parentMessageId, root)
         root
     }
+
+    private data class CompactionPayload(
+        val summaryText: String? = null,
+        val coveredUserTurns: Int? = null,
+        val outcome: CompactionOutcome? = null,
+    ) {
+        companion object {
+            val Empty = CompactionPayload()
+        }
+    }
+
+    private fun encodeCompactionPayload(
+        summaryText: String?,
+        coveredUserTurns: Int?,
+        outcome: CompactionOutcome?,
+    ): String? {
+        val cleaned = summaryText?.trim().orEmpty()
+        val turns = coveredUserTurns?.takeIf { it > 0 }
+        if (cleaned.isEmpty() && turns == null && outcome == null) return null
+        return JSONObject().apply {
+            put("schema", COMPACTION_PAYLOAD_SCHEMA_V1)
+            if (cleaned.isNotEmpty()) put("summary", cleaned)
+            if (turns != null) put("covered_turns", turns)
+            if (outcome != null) put("outcome", outcome.wireValue)
+        }.toString()
+    }
+
+    private fun decodeCompactionPayload(raw: String?): CompactionPayload {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return CompactionPayload.Empty
+        if (text.startsWith("{") && text.contains("\"$COMPACTION_PAYLOAD_SCHEMA_V1\"")) {
+            val parsed = runCatching { JSONObject(text) }.getOrNull()
+            if (parsed != null && parsed.optString("schema") == COMPACTION_PAYLOAD_SCHEMA_V1) {
+                val summary = parsed.optString("summary").takeIf(String::isNotBlank)
+                val turns = parsed.optInt("covered_turns", 0).takeIf { it > 0 }
+                val outcome = CompactionOutcome.fromWireValue(
+                    parsed.optString("outcome").takeIf(String::isNotBlank),
+                )
+                return CompactionPayload(summaryText = summary, coveredUserTurns = turns, outcome = outcome)
+            }
+        }
+        return CompactionPayload(summaryText = text)
+    }
+
+    private const val COMPACTION_PAYLOAD_SCHEMA_V1 = "eta_compaction_v1"
 
     private fun encodeRetryPayload(info: ModelRetryInfoUi?): String? {
         info ?: return null

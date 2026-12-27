@@ -21,6 +21,7 @@ internal class AgentContextSession(
     private val mainSessionId: String = operationId,
     private val messageProjector: ((JSONArray) -> JSONArray)? = null,
     private val enableCacheReuse: Boolean = false,
+    private val summaryRetry: AgentModelRetry = AgentContextSummarizer.defaultRetry(),
 ) {
     private val contextWindow = config.knownContextWindow
     private var inputTokens: Int? = null
@@ -71,7 +72,7 @@ internal class AgentContextSession(
         )
     }
 
-    fun compact(force: Boolean = false, final: Boolean = false) {
+    fun compact(force: Boolean = false, final: Boolean = false, retainRecentTail: Boolean = true) {
         val before = inputTokens
         if (SignedToolContext.hasPendingResponse(messages)) {
             if (force) {
@@ -93,8 +94,14 @@ internal class AgentContextSession(
                 runController.throwIfCancelled()
                 if (!final) throw failure
                 committedSnapshot = createSnapshot(messages)
-                onEvent(AgentEvent.ContextCompaction(operationId, "failed", before,
-                    reasonCode = "CONTEXT_CHECKPOINT_FAILED"))
+                onEvent(
+                    AgentEvent.ContextCompaction(
+                        operationId = operationId,
+                        phase = AgentEvent.ContextCompaction.PHASE_FAILED,
+                        tokensBefore = before,
+                        reasonCode = "CONTEXT_CHECKPOINT_FAILED",
+                    ),
+                )
             }
             return
         }
@@ -110,8 +117,10 @@ internal class AgentContextSession(
                 mainSessionId = mainSessionId,
                 messageProjector = messageProjector,
                 enableCacheReuse = enableCacheReuse,
+                summaryRetry = summaryRetry,
             ).compactWithOutcome(
                 messages, systemCount, sensitiveIds(),
+                retainRecentTail = retainRecentTail,
             )
             val candidate = outcome.messages
             runController.throwIfCancelled()
@@ -134,12 +143,22 @@ internal class AgentContextSession(
                     tokensBefore = before,
                     usage = outcome.usage,
                     archiveId = outcome.archiveId,
+                    summaryText = outcome.summaryText,
+                    coveredUserTurns = outcome.coveredUserTurns,
                 ),
             )
         } catch (failure: Exception) {
             runController.throwIfCancelled()
-            onEvent(AgentEvent.ContextCompaction(operation, "failed", before,
-                reasonCode = (failure as? AgentModelFailure)?.code ?: "CONTEXT_SUMMARY_FAILED"))
+            val modelFailure = failure as? AgentModelFailure
+            onEvent(
+                AgentEvent.ContextCompaction(
+                    operationId = operation,
+                    phase = AgentEvent.ContextCompaction.PHASE_FAILED,
+                    tokensBefore = before,
+                    reasonCode = modelFailure?.code ?: "CONTEXT_SUMMARY_FAILED",
+                    errorDetail = modelFailure?.message.orEmpty(),
+                ),
+            )
             // 自动压缩失败：记下 5% 窗口的退试点，别让长任务每个 round 都重打一次注定失败的摘要。
             if (!force) {
                 autoRetryAtTokens = contextWindow?.takeIf { it > 0 }?.let { window ->

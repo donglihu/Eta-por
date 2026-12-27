@@ -2892,4 +2892,28 @@
   <string name="trace_file_kind_symlink">符号链接</string>
   <string name="trace_file_kind_other">其他</string>
   <string name="trace_list_separator"> · </string>
+  <!-- 上下文压缩时间线胶囊与摘要抽屉 -->
+  <string name="compaction_marker_done">上下文已压缩</string>
+  <string name="compaction_view_summary_desc">查看压缩后的上下文摘要</string>
+  <string name="compaction_sheet_title">上下文压缩摘要</string>
+  <plurals name="compaction_covered_turns_short">
+    <item quantity="other">覆盖 %1$d 轮</item>
+  </plurals>
+  <plurals name="compaction_sheet_covered_turns">
+    <item quantity="other">覆盖第 1–%1$d 轮</item>
+  </plurals>
+  <string name="compaction_sheet_tokens_before">压缩前 %1$s tok</string>
+  <string name="compaction_sheet_summary_tokens">摘要 %1$s tok</string>
+  <string name="compaction_sheet_empty_legacy">该条历史压缩记录未保存摘要正文。</string>
+  <string name="compaction_sheet_footer_note">此摘要已替代较早对话继续发送给模型；原始历史仍保存在本机，可按需检索。</string>
+  <string name="ui_misc_compaction_interrupted">上下文压缩已中断</string>
+  <string name="ui_misc_compaction_completed">上下文压缩完成</string>
+  <string name="ui_misc_compaction_stopped">上下文压缩已停止</string>
+  <string name="ui_misc_compaction_failed">上下文压缩失败</string>
+  <string name="summarizer_err_invalid_summary">模型未返回完整且有界的摘要，原始上下文已保留。</string>
+  <string name="summarizer_err_truncated">模型生成摘要时输出被截断，原始上下文已保留。</string>
+  <string name="summarizer_err_content_filter">模型生成摘要时触发内容审核限制，原始上下文已保留。</string>
+  <string name="summarizer_err_empty">模型未返回有效摘要内容，原始上下文已保留。</string>
+  <string name="summarizer_err_too_long">模型生成的摘要超出长度上限（%1$d/%2$d 字符），原始上下文已保留。</string>
+  <string name="summarizer_err_tool_call">模型在生成摘要时尝试调用工具，原始上下文已保留。</string>
 </resources>

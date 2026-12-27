@@ -13,6 +13,8 @@ import io.github.mangi.eta.ui.components.AgentChatBody
 import io.github.mangi.eta.ui.components.LocalAgentBrowserSession
 import io.github.mangi.eta.ui.components.LocalRoleplayChat
 import io.github.mangi.eta.ui.components.chatConversationCompositionKey
+import io.github.mangi.eta.ui.components.chat.LocalCompactionHistorySummaries
+import io.github.mangi.eta.ui.components.chat.extractCompactionHistoryIndex
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
 import io.github.mangi.eta.ui.model.AgentCommand
 import io.github.mangi.eta.ui.model.CommandPaletteUi
@@ -70,9 +72,13 @@ internal fun AgentHomeScreen(
         val browserSession = remember(conversationKey) {
             BrowserSessionRegistry.get(BrowserSessionRegistry.MANUAL_SESSION_KEY)
         }
+        val compactionHistorySummaries = remember(state.history) {
+            extractCompactionHistoryIndex(state.history)
+        }
         CompositionLocalProvider(
             LocalRoleplayChat provides state.roleplayChatUi(),
             LocalAgentBrowserSession provides browserSession,
+            LocalCompactionHistorySummaries provides compactionHistorySummaries,
         ) {
         AgentChatBody(
             messages = state.messages,

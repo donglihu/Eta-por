@@ -171,14 +171,31 @@ class AgentRuntimeWireTest {
     fun compactionUsageIsOptionalAndOldMeasuredFieldsRemainReadable() {
         for (event in listOf(
             AgentEvent.ContextCompaction("manual", "started"),
-            AgentEvent.ContextCompaction("automatic", "completed", tokensBefore = 765_000),
+            AgentEvent.ContextCompaction(
+                operationId = "automatic",
+                phase = "completed",
+                tokensBefore = 765_000,
+                archiveId = "fold-1",
+                summaryText = "### 当前目标\n- 压缩摘要正文",
+                coveredUserTurns = 4,
+            ),
             AgentEvent.ContextCompaction("legacy", "completed", tokensBefore = 9_000, tokensAfter = 2_000),
+            AgentEvent.ContextCompaction(
+                operationId = "failed-detail",
+                phase = AgentEvent.ContextCompaction.PHASE_FAILED,
+                tokensBefore = 120_000,
+                reasonCode = "CONTEXT_SUMMARY_TRUNCATED",
+                errorDetail = "模型生成摘要时输出被截断，原始上下文已保留。",
+            ),
         )) {
             val bundle = AgentRuntimeWire.eventToBundle(event)
             assertEquals(event.tokensBefore != null, bundle.containsKey("tokens_before"))
             assertEquals(event.tokensAfter != null, bundle.containsKey("tokens_after"))
             assertEquals(event, AgentRuntimeWire.eventFromBundle(bundle))
             assertEquals(event, AgentEventJsonCodec.decode(AgentEventJsonCodec.encode(event)))
+            if (event.errorDetail.isNotBlank()) {
+                assertFalse(event.toLogLine().contains(event.errorDetail))
+            }
         }
     }
 
