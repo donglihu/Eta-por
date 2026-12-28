@@ -36,6 +36,8 @@ internal class AgentRuntimeSession(
      * 因此随会话一起带走，不依赖任何会被提前清掉的运行时状态。
      */
     val conversationTitle: String = "",
+    /** 本次 run 是否为「关掉运行通知」的静默定时任务；upstream 从 request 现算，本地随会话保存。 */
+    val silentBackground: Boolean = false,
 ) {
     val virtualUiRouted = java.util.concurrent.atomic.AtomicBoolean(false)
     val mainScreenFallbackApproved = java.util.concurrent.atomic.AtomicBoolean(false)

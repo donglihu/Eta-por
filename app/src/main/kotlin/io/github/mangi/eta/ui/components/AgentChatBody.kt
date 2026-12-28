@@ -182,7 +182,7 @@ import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
@@ -750,11 +750,8 @@ private fun AgentChatScaffold(
     // 卡内输入态：审批卡展开输入框时收起底部聊天输入框，避免两个输入框同时在场。
     var cardInputActive by remember { mutableStateOf(false) }
     val frostEnabled = hasMessages && LocalBlurEnabled.current && isRuntimeShaderSupported()
-    val messageBackdrop = rememberLayerBackdrop {
-        // Backdrop 必须包含不透明底色，否则文字边缘模糊到透明区域时会出现黑边。
-        drawRect(surfaceColor)
-        drawContent()
-    }
+    // Backdrop 必须包含不透明底色，否则文字边缘模糊到透明区域时会出现黑边。
+    val messageBackdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
 
     Scaffold(
         modifier = modifier
@@ -855,6 +852,10 @@ private fun AgentChatScaffold(
         },
     ) { innerPadding ->
         val bottomPadding = innerPadding.calculateBottomPadding()
+        val localDensity = LocalDensity.current
+        val exitDriftPx = with(localDensity) { 20.dp.roundToPx() }
+        val enterDriftPx = with(localDensity) { 24.dp.roundToPx() }
+        val emptyEnterDriftPx = with(localDensity) { 10.dp.roundToPx() }
         // 整体用 Box：消息内容按原样占满。
         // 任务待办面板不再浮在这里，它移到了 bottomBar 里、输入框的正上方
         // （见 AgentChatBottomBar）：浮层会压住消息区，位置也不对。
@@ -875,12 +876,12 @@ private fun AgentChatScaffold(
                                 animationSpec = tween(durationMillis = 280, delayMillis = 60, easing = EmptyChatContentEnterEasing),
                             ) + slideInVertically(
                                 animationSpec = tween(durationMillis = 300, delayMillis = 60, easing = EmptyChatContentEnterEasing),
-                                initialOffsetY = { 24.dp.roundToPx() },
+                                initialOffsetY = { enterDriftPx },
                             )).togetherWith(
                                 fadeOut(animationSpec = tween(durationMillis = 220, easing = FastOutLinearInEasing)) +
                                     slideOutVertically(
                                         animationSpec = tween(durationMillis = 240, easing = FastOutLinearInEasing),
-                                        targetOffsetY = { -20.dp.roundToPx() },
+                                        targetOffsetY = { -exitDriftPx },
                                     ) + scaleOut(
                                         animationSpec = tween(durationMillis = 240, easing = FastOutLinearInEasing),
                                         targetScale = 0.94f,
@@ -891,7 +892,7 @@ private fun AgentChatScaffold(
                                 animationSpec = tween(durationMillis = 260, delayMillis = 40, easing = EmptyChatContentEnterEasing),
                             ) + slideInVertically(
                                 animationSpec = tween(durationMillis = 280, delayMillis = 40, easing = EmptyChatContentEnterEasing),
-                                initialOffsetY = { 10.dp.roundToPx() },
+                                initialOffsetY = { emptyEnterDriftPx },
                             ) + scaleIn(
                                 animationSpec = tween(durationMillis = 280, delayMillis = 40, easing = EmptyChatContentEnterEasing),
                                 initialScale = 0.95f,

@@ -25,11 +25,11 @@ import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.ui.app.LocalGlassPageBackdrop
 import io.github.mangi.eta.ui.layout.WidePageContent
 import io.github.mangi.eta.ui.layout.horizontalCutoutPadding
-import io.github.mangi.eta.ui.layout.rememberIsWideScreen
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -66,10 +66,6 @@ fun ScaffoldPage(
             }
         }
     }
-    val isContentScrolled by remember(listState) {
-        derivedStateOf { listState.canScrollBackward }
-    }
-    val expandable = !compactTitle && !rememberIsWideScreen()
     val scrollState = scrollBehavior.state
     val isTopBarGlassActive by remember(listState, scrollState) {
         derivedStateOf {
@@ -92,16 +88,29 @@ fun ScaffoldPage(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
-            AdaptiveTopAppBar(
-                title = title,
-                backdrop = if (isTopBarGlassActive) pageBackdrop else null,
-                expandable = expandable,
-                scrollBehavior = scrollBehavior,
-                isContentScrolled = isContentScrolled,
-                navigationIcon = { TopBarBackButton(onClick = onBack) },
-                actions = actions,
-                bottomContent = { topBarBottomContent(demandPageBackdrop) },
-            )
+            val barBackdrop = if (isTopBarGlassActive) pageBackdrop else null
+            TopBarBackdrop(barBackdrop) {
+                val barColor = topBarContainerColor(barBackdrop)
+                if (compactTitle) {
+                    SmallTopAppBar(
+                        title = title,
+                        color = barColor,
+                        scrollBehavior = scrollBehavior,
+                        navigationIcon = { TopBarBackButton(onClick = onBack) },
+                        actions = actions,
+                        bottomContent = { topBarBottomContent(demandPageBackdrop) },
+                    )
+                } else {
+                    AdaptiveTopAppBar(
+                        title = title,
+                        color = barColor,
+                        scrollBehavior = scrollBehavior,
+                        navigationIcon = { TopBarBackButton(onClick = onBack) },
+                        actions = actions,
+                        bottomContent = { topBarBottomContent(demandPageBackdrop) },
+                    )
+                }
+            }
         },
     ) { innerPadding ->
         CompositionLocalProvider(LocalGlassPageBackdrop provides demandPageBackdrop) {
@@ -188,15 +197,17 @@ fun PageScaffold(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
-            AdaptiveTopAppBar(
-                title = title,
-                backdrop = if (isTopBarGlassActive) pageBackdrop else null,
-                scrollBehavior = scrollBehavior,
-                isContentScrolled = isContentScrolled,
-                navigationIcon = { TopBarBackButton(onClick = onBack) },
-                actions = actions,
-                bottomContent = { topBarBottomContent(demandPageBackdrop) },
-            )
+            val barBackdrop = if (isTopBarGlassActive) pageBackdrop else null
+            TopBarBackdrop(barBackdrop) {
+                AdaptiveTopAppBar(
+                    title = title,
+                    color = topBarContainerColor(barBackdrop),
+                    scrollBehavior = scrollBehavior,
+                    navigationIcon = { TopBarBackButton(onClick = onBack) },
+                    actions = actions,
+                    bottomContent = { topBarBottomContent(demandPageBackdrop) },
+                )
+            }
         },
     ) { paddingValues ->
         CompositionLocalProvider(LocalGlassPageBackdrop provides demandPageBackdrop) {

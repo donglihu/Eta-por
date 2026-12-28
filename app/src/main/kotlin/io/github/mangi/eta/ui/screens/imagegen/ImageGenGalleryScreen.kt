@@ -309,7 +309,7 @@ internal fun ImageGenGalleryScreen(
             if (records.isEmpty()) {
                 item(key = "empty") {
                     ListEmptyState(
-                        icon = MiuixIcons.Symbol.Image,
+                        icon = rememberSymbolVector(MiuixIcons.Symbol.Image),
                         title = stringResource(R.string.imagegen_gallery_empty_title),
                         summary = stringResource(R.string.imagegen_gallery_empty_summary),
                     )

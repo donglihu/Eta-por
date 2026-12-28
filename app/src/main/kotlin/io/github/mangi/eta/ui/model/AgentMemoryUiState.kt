@@ -93,7 +93,7 @@ internal class MindStudioCallbacks(
 }
 
 @Immutable
-data class AgentMemoryUiState(
+internal data class AgentMemoryUiState(
     val enabled: Boolean = true,
     val autoMemoryEnabled: Boolean = true,
     val autoCompactEnabled: Boolean = true,

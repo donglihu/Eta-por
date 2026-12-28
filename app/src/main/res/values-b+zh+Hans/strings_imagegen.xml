@@ -223,4 +223,18 @@
     <string name="imagegen_http_error_summary">%1$s请求失败（HTTP %2$d）：%3$s</string>
     <string name="imagegen_http_error_summary_with_code">%1$s请求失败（HTTP %2$d / %3$s）：%4$s</string>
     <string name="imagegen_deprecation_gpt_image_1">OpenAI 官方已下线 gpt-image-1，请改用 gpt-image-2.6-flare / gpt-image-2.5-flare 或 gpt-image-1.5</string>
+
+    <!-- Image generation tool & misc actions -->
+    <string name="image_gen_settings_title">AI 生图</string>
+    <string name="image_gen_gallery_title">已生成图片</string>
+    <string name="image_gen_configure_action">配置生图</string>
+    <string name="tool_generate_image">AI 生图</string>
+    <string name="tool_generate_image_description">使用已配置的生图模型根据文字描述创作图片，或基于参考图进行图像编辑与风格迁移。</string>
+    <string name="ui_misc_saving">保存中…</string>
+    <string name="ui_misc_image_saved_gallery">已保存到相册 Pictures/Eta</string>
+    <string name="ui_misc_save_failed_retry">保存失败，请重试</string>
+    <string name="ui_misc_share">分享</string>
+    <string name="ui_misc_share_failed">分享失败</string>
+    <string name="ui_misc_continue_editing">继续编辑</string>
+
 </resources>

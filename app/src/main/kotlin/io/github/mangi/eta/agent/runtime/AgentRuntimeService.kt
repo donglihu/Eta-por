@@ -910,6 +910,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             )
             return
         }
+        val silentBackgroundRun = isSilentBackgroundRun(request)
         val session = AgentRuntimeSession(
             runId = request.runId,
             operation = request.operation,
@@ -921,6 +922,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 ?.let { AgentUiHandoffPayload.from(it.payload).title }
                 .orEmpty(),
             handoffSource = request.handoff?.source,
+            silentBackground = silentBackgroundRun,
             eventSink = { event ->
                 // 灵屏已下线：不再有按会话的虚拟 UI 路由，事件一律按主屏口径外发。
                 val virtualScreen = false
@@ -936,7 +938,6 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         // Root 入口保留原有绑定服务生命周期；新增 FGS 不能成为厂商后台入口的新前置权限。
         // 定时任务显式关闭运行进度通知且设备具备后台豁免（前台/已授权 Root/电池无限制）时，
         // 连 FGS 都不拉，实现运行时 0 通知；否则照常取得前台执行资格。
-        val silentBackgroundRun = isSilentBackgroundRun(request)
         val isMindPulseRun = request.handoff?.source == AgentRuntimeWire.ETA_MIND_PULSE_HANDOFF_SOURCE
         val skipForegroundLease = isMindPulseRun ||
             (silentBackgroundRun &&
@@ -2496,7 +2497,7 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 !session.isTerminal &&
                     !session.controller.isCancelled &&
                     !RunControl.state.value.isPaused(session.runId) &&
-                    !isSilentBackgroundRun(session.request)
+                    !session.silentBackground
             }
         setKeepScreenOn(enabled)
     }

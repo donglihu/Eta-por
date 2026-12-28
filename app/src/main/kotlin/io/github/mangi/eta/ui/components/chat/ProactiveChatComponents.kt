@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.data.mind.PendingActionProposal
 import io.github.mangi.eta.ui.app.LocalAppearanceSettings
+import io.github.mangi.eta.ui.app.LocalBlurEnabled
 import io.github.mangi.eta.ui.components.StatusError
 import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
 import io.github.mangi.eta.ui.markdown.MarkdownTone
@@ -622,7 +623,7 @@ internal fun ProactiveOriginAndBriefSheet(
     GlassBottomSheet(
         show = show,
         backdrop = currentGlassOverlayBackdrop(),
-        progressiveBlur = LocalAppearanceSettings.current.progressiveBlurEnabled,
+        progressiveBlur = LocalBlurEnabled.current,
         title = loadedBrief?.title?.takeIf { it.isNotBlank() && originSummary.isBlank() }
             ?: stringResource(
                 if (originSummary.isNotBlank()) {
@@ -847,7 +848,7 @@ internal fun QuietDeskFocusOverviewSheet(
     GlassBottomSheet(
         show = show,
         backdrop = currentGlassOverlayBackdrop(),
-        progressiveBlur = LocalAppearanceSettings.current.progressiveBlurEnabled,
+        progressiveBlur = LocalBlurEnabled.current,
         title = stringResource(R.string.mind_quiet_desk_sheet_title),
         onDismissRequest = onDismiss,
     ) { innerPadding ->

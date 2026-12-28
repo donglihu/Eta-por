@@ -42,6 +42,8 @@ internal data class SubagentModelOption(
 internal object AgentSubagentToolCatalog {
     const val TOOL_NAME = "subagent"
     const val PROFILE_TOOL_NAME = "subagent_profile"
+    /** 历史工具名常量，仅用于旧会话日志摘要兼容渲染，不再向模型发布。 */
+    const val LEGACY_PROFILE_TOOL_NAME = "subagent_profile"
 
     val names = setOf(TOOL_NAME, PROFILE_TOOL_NAME)
 

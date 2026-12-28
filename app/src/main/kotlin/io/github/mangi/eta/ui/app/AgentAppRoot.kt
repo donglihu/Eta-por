@@ -104,6 +104,7 @@ import io.github.mangi.eta.ui.screens.github.GitHubAccountScreen
 import io.github.mangi.eta.ui.screens.mcp.McpServerHostScreen
 import io.github.mangi.eta.ui.screens.mcp.McpServersScreen
 import io.github.mangi.eta.ui.screens.memory.AgentMemoryScreen
+import io.github.mangi.eta.ui.screens.memory.MemoryDocumentScreen
 import io.github.mangi.eta.ui.screens.scheduled.ScheduledTaskDetailScreen
 import io.github.mangi.eta.ui.screens.scheduled.ScheduledTaskEditorScreen
 import io.github.mangi.eta.ui.screens.scheduled.ScheduledTasksScreen
@@ -1278,7 +1279,7 @@ fun AgentAppRoot(
                 )
             }
             entry<AppRoute.MemoryDocument>(swipeDismiss = swipeDismiss) {
-                io.github.mangi.eta.ui.screens.memory.MemoryDocumentScreen(
+                MemoryDocumentScreen(
                     state = memory.memoryState,
                     onAction = { action ->
                         when (action) {

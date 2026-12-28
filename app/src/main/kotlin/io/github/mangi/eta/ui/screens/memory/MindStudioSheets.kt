@@ -42,6 +42,7 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.data.mind.MindSettings
 import io.github.mangi.eta.data.mind.MindVolume
 import io.github.mangi.eta.ui.app.LocalAppearanceSettings
+import io.github.mangi.eta.ui.app.LocalBlurEnabled
 import io.github.mangi.eta.ui.components.DialogActions
 import io.github.mangi.eta.ui.components.EtaMonospace
 import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
@@ -265,7 +266,7 @@ internal fun MindBriefDetailSheet(
     GlassBottomSheet(
         show = show,
         backdrop = currentGlassOverlayBackdrop(),
-        progressiveBlur = LocalAppearanceSettings.current.progressiveBlurEnabled,
+        progressiveBlur = LocalBlurEnabled.current,
         title = loadedBrief?.title?.takeIf { it.isNotBlank() }
             ?: activeSummary?.title
             ?: stringResource(R.string.mind_brief_sheet_title),
@@ -473,7 +474,7 @@ internal fun MindHistorySheet(
     GlassBottomSheet(
         show = show,
         backdrop = currentGlassOverlayBackdrop(),
-        progressiveBlur = LocalAppearanceSettings.current.progressiveBlurEnabled,
+        progressiveBlur = LocalBlurEnabled.current,
         title = stringResource(R.string.mind_history_sheet_title, volumeLabel),
         onDismissRequest = onDismiss,
     ) { innerPadding ->
@@ -648,7 +649,7 @@ internal fun MindScopeSettingsSheet(
     GlassBottomSheet(
         show = show,
         backdrop = currentGlassOverlayBackdrop(),
-        progressiveBlur = LocalAppearanceSettings.current.progressiveBlurEnabled,
+        progressiveBlur = LocalBlurEnabled.current,
         title = stringResource(R.string.mind_scope_sheet_title),
         onDismissRequest = onDismiss,
     ) { innerPadding ->

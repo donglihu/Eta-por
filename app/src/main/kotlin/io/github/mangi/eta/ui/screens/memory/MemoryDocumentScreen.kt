@@ -84,8 +84,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private enum class MemoryViewMode { Preview, Edit }
 
-/**
-
+/** MEMORY.md 整页预览/编辑文档。 */
 @Composable
 internal fun MemoryDocumentScreen(
     state: AgentMemoryUiState,
