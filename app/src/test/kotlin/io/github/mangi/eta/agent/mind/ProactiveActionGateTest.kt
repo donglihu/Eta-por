@@ -201,19 +201,10 @@ class ProactiveActionGateTest {
         assertFalse("mind_update" in filteredNames)
         assertTrue("mind_read" in filteredNames)
         assertTrue("mind_write_brief" in filteredNames)
-        assertTrue("calendar" in filteredNames)
-
-        val calendarEnum = (0 until filtered.length())
-            .map { filtered.getJSONObject(it).getJSONObject("function") }
-            .first { it.getString("name") == "calendar" }
-            .getJSONObject("parameters")
-            .getJSONObject("properties")
-            .getJSONObject("action")
-            .getJSONArray("enum")
-        val calendarActions = (0 until calendarEnum.length()).map { calendarEnum.getString(it) }
-        assertFalse("delete" in calendarActions)
-        assertTrue("search" in calendarActions)
-        assertTrue("create" in calendarActions)
+        // 本地目录仍是旧式分立工具（未迁归并工具）：可读/可建的日程工具保留，删除类被 schema 层剔除。
+        assertTrue("search_calendar_events" in filteredNames)
+        assertTrue("create_calendar_event" in filteredNames)
+        assertFalse("delete_calendar_event" in filteredNames)
     }
 
     @Test

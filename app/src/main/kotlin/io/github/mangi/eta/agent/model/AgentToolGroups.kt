@@ -42,6 +42,7 @@ internal object AgentToolGroups {
                 "ask_user", "update_plan", "update_goal", "get_current_context", "device_status", "network_info",
                 "search_apps", "launch_app", "open_uri", "app_functions",
                 "memory_get", "memory_write", "character_memory_get", "character_memory_write",
+                "mind_read", "mind_update", "mind_write_brief", "mind_forget",
                 "skills_list", "skills_list_curated", "skills_read", "skills_read_resource", "skills_manage",
                 "scheduled_tasks", "scheduled_task_update_memo", "scheduled_task_report",
                 "subagent", "subagent_profile", "expert_manage",

@@ -127,6 +127,7 @@ private fun ProactiveInboxRow(
     onDismiss: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val dismissLabel = stringResource(R.string.mind_inbox_dismiss_desc)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -165,7 +166,8 @@ private fun ProactiveInboxRow(
             color = colors.onSurfaceVariantActions,
             modifier = Modifier
                 .padding(horizontal = 8.dp)
-                .clickable(role = Role.Button, onClick = onDismiss),
+                .clickable(role = Role.Button, onClick = onDismiss)
+                .semantics { contentDescription = dismissLabel },
         )
     }
 }

@@ -75,6 +75,7 @@ class EtaDatabaseMigrationTest {
                 EtaDatabase.MIGRATION_38_39,
                 EtaDatabase.MIGRATION_39_40,
                 EtaDatabase.MIGRATION_40_41,
+                EtaDatabase.MIGRATION_41_42,
             )
             .build()
         try {
@@ -217,6 +218,7 @@ class EtaDatabaseMigrationTest {
                 EtaDatabase.MIGRATION_38_39,
                 EtaDatabase.MIGRATION_39_40,
                 EtaDatabase.MIGRATION_40_41,
+                EtaDatabase.MIGRATION_41_42,
             )
             .build()
         try {

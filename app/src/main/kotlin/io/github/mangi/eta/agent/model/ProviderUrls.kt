@@ -1,6 +1,9 @@
 package io.github.mangi.eta.agent.model
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 internal object ProviderUrls {
+    private const val OFFICIAL_VERTEX_HOST = "aiplatform.googleapis.com"
     fun normalizeBaseUrl(baseUrl: String): String =
         baseUrl.trim().trimEnd('/')
 
@@ -34,8 +37,13 @@ internal object ProviderUrls {
     fun geminiModelsUrl(baseUrl: String): String =
         appendPath(baseUrl, "models")
 
-    fun isOfficialVertexBaseUrl(baseUrl: String): Boolean =
-        normalizeBaseUrl(baseUrl).lowercase().contains("//aiplatform.googleapis.com")
+    fun isOfficialVertexBaseUrl(baseUrl: String): Boolean {
+        val host = normalizeBaseUrl(baseUrl).toHttpUrlOrNull()?.host ?: return false
+        return isOfficialVertexHost(host)
+    }
+
+    private fun isOfficialVertexHost(host: String): Boolean = host == OFFICIAL_VERTEX_HOST ||
+        host.endsWith("-$OFFICIAL_VERTEX_HOST") || host in setOf("aiplatform.us.rep.googleapis.com", "aiplatform.eu.rep.googleapis.com")
 
     fun vertexGenerateContentUrl(
         baseUrl: String,
@@ -57,13 +65,26 @@ internal object ProviderUrls {
             .trim('/')
         val trimmedProject = project.trim()
         val normalizedLocation = location.trim().lowercase().ifBlank { "global" }
-        val hasProjectPath = normalizedBase.contains("/projects/", ignoreCase = true)
+        val resolvedBase = resolveVertexHost(normalizedBase, trimmedProject, normalizedLocation)
+        val hasProjectPath = resolvedBase.contains("/projects/", ignoreCase = true)
         val path = if (trimmedProject.isNotEmpty() && !hasProjectPath) {
             "projects/$trimmedProject/locations/$normalizedLocation/publishers/google/models/$normalizedModel"
         } else {
             "publishers/google/models/$normalizedModel"
         }
-        return appendPath(normalizedBase, path)
+        return appendPath(resolvedBase, path)
+    }
+
+    private fun resolveVertexHost(baseUrl: String, project: String, location: String): String {
+        if (project.isEmpty()) return baseUrl
+        val parsed = baseUrl.toHttpUrlOrNull() ?: return baseUrl
+        if (!isOfficialVertexHost(parsed.host)) return baseUrl
+        val targetHost = when (location) {
+            "global" -> OFFICIAL_VERTEX_HOST
+            "us", "eu" -> "aiplatform.$location.rep.googleapis.com"
+            else -> "$location-$OFFICIAL_VERTEX_HOST"
+        }
+        return if (parsed.host == targetHost) baseUrl else parsed.newBuilder().host(targetHost).build().toString().trimEnd('/')
     }
 
     private fun appendPath(baseUrl: String, path: String): String =

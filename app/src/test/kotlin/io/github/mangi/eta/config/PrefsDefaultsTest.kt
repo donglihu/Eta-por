@@ -30,6 +30,9 @@ class PrefsDefaultsTest {
                 Prefs.Keys.AGENT_THINKING_ENABLED to true,
                 Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED to true,
                 Prefs.Keys.AGENT_SUBAGENT_ENABLED to true,
+                Prefs.Keys.AGENT_MIND_ENABLED to true,
+                Prefs.Keys.AGENT_MIND_MULTI_SOURCE_ENABLED to true,
+                Prefs.Keys.AGENT_MIND_PROACTIVE_NOTIFICATIONS_ENABLED to true,
                 // 虚拟屏后端开关：默认 false（与 Prefs.Keys.BOOLEAN_DEFAULTS 同源，规格 §5）。
                 // 默认关是刻意的：坐标工具尚未消费 activeDisplayId，后台画布对用户不可见、对模型点不着，
                 // 只有用户在设置页显式开启后才走虚拟屏（第三轮复审必修 1）。
@@ -106,6 +109,9 @@ class PrefsDefaultsTest {
                 Prefs.Keys.AGENT_THINKING_ENABLED,
                 Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED,
                 Prefs.Keys.AGENT_SUBAGENT_ENABLED,
+                Prefs.Keys.AGENT_MIND_ENABLED,
+                Prefs.Keys.AGENT_MIND_MULTI_SOURCE_ENABLED,
+                Prefs.Keys.AGENT_MIND_PROACTIVE_NOTIFICATIONS_ENABLED,
                 // 该键必须留在 LOCAL_AGENT_KEYS：设置页写本地、reconcile 推送到 RemotePreferences，
                 // hook 侧 Prefs.isEnabled 才读得到（见 Prefs.isEnabled 的 localAgent ?: remote 分支）。
                 Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED,

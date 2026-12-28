@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.tool
 
+import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
 import io.github.mangi.eta.agent.model.AgentToolCatalog
 import io.github.mangi.eta.agent.roleplay.CharacterMemoryTools
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
@@ -18,6 +19,7 @@ class AgentToolRequirementsTest {
         val tools = catalog(root = true).also {
             CharacterMemoryTools.appendSchemas(it)
             AgentSubagentToolCatalog.appendSchemas(it)
+            ImageGenToolCatalog.appendTo(it)
         }
         // executionOnly：只做旧 transcript 兼容，不再向模型暴露。
         // 按需加载的两个入口（tools_use_group / tool_call）默认档（OFF）不声明，
