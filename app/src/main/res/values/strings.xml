@@ -2916,4 +2916,10 @@
   <string name="summarizer_err_empty">模型未返回有效摘要内容，原始上下文已保留。</string>
   <string name="summarizer_err_too_long">模型生成的摘要超出长度上限（%1$d/%2$d 字符），原始上下文已保留。</string>
   <string name="summarizer_err_tool_call">模型在生成摘要时尝试调用工具，原始上下文已保留。</string>
+  <string name="voice_handoff_pull">继续上拉进入 Eta</string>
+  <string name="voice_handoff_release">松手进入 Eta</string>
+  <string name="voice_i18n_suggestion_summarize_screen">总结屏幕内容</string>
+  <string name="voice_i18n_suggestion_explain_page">解释当前页面</string>
+  <string name="voice_i18n_suggestion_extract_key_info">提取关键信息</string>
+  <string name="chat_sources_open_failed">无法打开该链接</string>
 </resources>
