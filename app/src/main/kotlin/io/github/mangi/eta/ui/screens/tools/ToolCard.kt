@@ -163,7 +163,16 @@ private fun ToolBadge(text: String) {
 private fun toolRequirementText(id: String, rootGranted: Boolean, capabilities: AgentToolCapabilities): String? {
     // 未登记执行要求的卡片（例如还没接后端的 Frida）没有权限可讲，交给 unavailableReason 说明。
     val requirement = toolCardRequirementOrNull(id) ?: return null
-    val unavailableCode = capabilities.unavailableCode(actualToolName(id))
+    val toolName = actualToolName(id)
+    val unavailableCode = capabilities.unavailableCode(toolName)
+    if (toolName == "app_functions") {
+        return when (unavailableCode) {
+            "DEVICE_UNSUPPORTED" -> stringResource(R.string.capability_android16_required)
+            "ROOT_REQUIRED" -> stringResource(R.string.capability_root_or_assistant_required)
+            "NO_APP_FUNCTION_PROVIDERS" -> stringResource(R.string.capability_no_app_function_providers)
+            else -> null
+        }
+    }
     return when {
         !rootGranted && requirement.rootRequirement == RootRequirement.REQUIRED -> stringResource(R.string.capability_root_required)
         !capabilities.accessibilityAvailable && requirement.accessibility -> stringResource(R.string.capability_accessibility_required)

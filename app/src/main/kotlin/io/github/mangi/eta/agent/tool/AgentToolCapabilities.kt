@@ -7,6 +7,8 @@ import android.os.Build
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.accessibility.AccessibilityProtectionClient
+import io.github.mangi.eta.agent.appfunctions.AppFunctionNativeBridge
+import io.github.mangi.eta.agent.appfunctions.AppFunctionsTool
 import io.github.mangi.eta.agent.device.AgentNotificationHistoryService
 import io.github.mangi.eta.agent.device.RootAccessState
 import io.github.mangi.eta.agent.device.RootAccess
@@ -15,6 +17,7 @@ import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.eta.config.Prefs
 import java.util.Locale
 import org.json.JSONArray
+import org.json.JSONObject
 
 /** 每轮冻结的运行条件；不包含用户开关，也不触发授权请求。 */
 internal data class AgentToolCapabilities(
@@ -33,6 +36,10 @@ internal data class AgentToolCapabilities(
     val hotspotAvailable: Boolean = true,
     val nfcAvailable: Boolean = true,
     val nightLightAvailable: Boolean = true,
+    val appFunctionsSdkSupported: Boolean = true,
+    val appFunctionsNativeReady: Boolean = false,
+    /** `null` 表示测试/未扫描默认态；空列表表示本机实测无支持 AppFunctions 的应用（模型目录隐藏以保零开销）。 */
+    val appFunctionProviders: List<String>? = null,
     val vivo: Boolean = false,
     val virtualDisplayAvailable: Boolean = true,
     val virtualScreenEnabled: Boolean = false,
@@ -62,6 +69,9 @@ internal data class AgentToolCapabilities(
      */
     val goalEstablished: Boolean = false,
 ) {
+    val appFunctionsAvailable: Boolean
+        get() = appFunctionsSdkSupported && (rootAvailable || appFunctionsNativeReady)
+
     fun unavailableCode(name: String): String? {
         if (name in setOf(
                 "get_flashlight",
@@ -73,6 +83,12 @@ internal data class AgentToolCapabilities(
                 "set_hotspot"
             ) && !hotspotAvailable
         ) return "DEVICE_UNSUPPORTED"
+        if (name == AppFunctionsTool.TOOL_NAME) {
+            if (!appFunctionsSdkSupported) return "DEVICE_UNSUPPORTED"
+            if (!rootAvailable && !appFunctionsNativeReady) return "ROOT_REQUIRED"
+            if (appFunctionProviders != null && appFunctionProviders.isEmpty()) return "NO_APP_FUNCTION_PROVIDERS"
+            return null
+        }
         val requirement = AgentToolRequirements.find(name) ?: return "UNKNOWN_TOOL"
         if (name == "runtime_inspect" && !runtimeInspectorEnabled) return "RUNTIME_INSPECTOR_DISABLED"
         if (requirement.rootRequirement == RootRequirement.REQUIRED && !rootAvailable) return "ROOT_REQUIRED"
@@ -114,13 +130,32 @@ internal data class AgentToolCapabilities(
                             JSONArray(SystemStateControls.targets.filterNot { it == "nfc" && !nfcAvailable || it == "night_light" && !nightLightAvailable })
                         )
                     }
+                    enrichAppFunctionsDescriptionIfNeeded(tool.getJSONObject("function"), name)
                     visible.put(tool)
                 }
             }
         }
     }
 
+    private fun enrichAppFunctionsDescriptionIfNeeded(function: JSONObject, name: String) {
+        val providers = appFunctionProviders
+        if (name != AppFunctionsTool.TOOL_NAME || providers.isNullOrEmpty()) return
+        val preview = buildString {
+            providers.take(MAX_DESCRIPTION_APP_FUNCTION_PROVIDERS).forEachIndexed { index, pkg ->
+                if (index > 0) append("、")
+                append(pkg)
+            }
+            if (providers.size > MAX_DESCRIPTION_APP_FUNCTION_PROVIDERS) {
+                append(" 等 ").append(providers.size).append(" 个应用")
+            }
+        }
+        val base = function.optString("description")
+        function.put("description", "$base 已检测应用：$preview。")
+    }
+
     companion object {
+        private const val MAX_DESCRIPTION_APP_FUNCTION_PROVIDERS = 8
+
         fun isVivoDevice(): Boolean = Build.MANUFACTURER.equals("vivo", ignoreCase = true)
 
         fun isColorOsDevice(): Boolean = Build.MANUFACTURER.lowercase(Locale.ROOT) in
@@ -159,6 +194,13 @@ internal data class AgentToolCapabilities(
                 hotspotAvailable = Build.VERSION.SDK_INT >= 36,
                 nfcAvailable = context.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC),
                 nightLightAvailable = context.resources.getIdentifier("config_nightDisplayAvailable", "bool", "android").let { it != 0 && context.resources.getBoolean(it) },
+                appFunctionsSdkSupported = Build.VERSION.SDK_INT >= 36,
+                appFunctionsNativeReady = AppFunctionNativeBridge.isNativeReady(context),
+                appFunctionProviders = if (Build.VERSION.SDK_INT >= 36) {
+                    AppFunctionNativeBridge.listInstalledProviderPackages(context)
+                } else {
+                    emptyList()
+                },
             )
         }
     }

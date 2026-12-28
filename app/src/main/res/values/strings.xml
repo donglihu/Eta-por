@@ -292,6 +292,8 @@
   <string name="lingscreen_return_title">正在真机上操作</string>
   <string name="lingscreen_return_body">点此回到灵屏（%1$s）</string>
   <string name="tool_open_uri">用应用打开</string>
+  <string name="tool_app_functions">AppFunctions</string>
+  <string name="tool_app_functions_description">发现并调用已安装应用提供的 Android AppFunctions 结构化能力</string>
   <string name="tool_browser_use">浏览网页</string>
   <string name="tool_terminal">终端</string>
   <string name="tool_run_command">执行命令</string>

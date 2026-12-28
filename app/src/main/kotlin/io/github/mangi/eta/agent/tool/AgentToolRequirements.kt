@@ -179,6 +179,9 @@ internal object AgentToolRequirements {
             "search_personal_orders", "terminal_job", "terminal_daemon", "read_file",
             "list_directory", "read_image", "stat_file", "glob_files", "grep_files",
         )
+        // AppFunctions 工具：读写分级由参数 action 控制（list / execute），Root 需求与原生助理权限判定在
+        // AgentToolCapabilities；执行第三方应用能力按设备域串行，避免同一 Provider 并发交叉执行。
+        register(RootRequirement.PARTIAL, ToolDomain.DEVICE, "app_functions")
         register(RootRequirement.PARTIAL, ToolDomain.SCREEN, "press_key")
         register(RootRequirement.PARTIAL, ToolDomain.SHELL, "terminal")
         register(RootRequirement.PARTIAL, ToolDomain.FS_WRITE, "write_file", "edit_file")

@@ -37,6 +37,11 @@ internal object AgentToolCatalog {
             // 计划模式不声明：两个清单互斥，计划 run 里冒出目标面板会让两套口径打架。
             if (capabilities.goalMode || !capabilities.planMode) AgentGoalToolCatalog.appendTo(tools)
             AgentContextAppToolCatalog.appendTo(tools)
+            AgentContextAppToolCatalog.appendAppFunctions(
+                tools = tools,
+                allowList = deviceDirectTools,
+                allowExecute = deviceSensitiveActionTools,
+            )
             // 主动提问：模型自己需要用户拍板时用，和系统拦截共用同一张卡。
             AgentAskToolCatalog.appendTo(tools)
             AgentGestureToolCatalog.appendTo(tools)

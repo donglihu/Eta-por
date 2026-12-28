@@ -27,9 +27,17 @@ internal fun toolCardRequirementOrNull(id: String): LocalToolRequirement? =
  */
 internal const val FRIDA_TOOL_CARD_ID = "frida"
 
-internal fun visibleOnCurrentDevice(id: String, rootGranted: Boolean, colorOs: Boolean): Boolean {
+internal fun visibleOnCurrentDevice(
+    id: String,
+    rootGranted: Boolean,
+    colorOs: Boolean,
+    capabilities: AgentToolCapabilities? = null,
+): Boolean {
     // 合并卡没有后端可跑，本机永远可展示（只是不可开关），不走能力口径过滤。
     if (id == FRIDA_TOOL_CARD_ID) return true
+    if (actualToolName(id) == "app_functions" && capabilities != null) {
+        return capabilities.appFunctionsAvailable
+    }
     // 查不到执行要求的卡片无法判断本机能不能用，一律只在「全部能力」里出现。
     val requirement = toolCardRequirementOrNull(id) ?: return false
     return (rootGranted || requirement.rootRequirement != RootRequirement.REQUIRED) &&
@@ -41,9 +49,15 @@ internal fun actualToolName(id: String): String = when (id) {
     else -> id
 }
 
-internal fun projectToolGroups(groups: List<ToolGroupUi>, showAll: Boolean, rootGranted: Boolean, colorOs: Boolean): List<ToolGroupUi> =
+internal fun projectToolGroups(
+    groups: List<ToolGroupUi>,
+    showAll: Boolean,
+    rootGranted: Boolean,
+    colorOs: Boolean,
+    capabilities: AgentToolCapabilities? = null,
+): List<ToolGroupUi> =
     groups.map { group ->
-        group.copy(tools = group.tools.filter { showAll || visibleOnCurrentDevice(it.id, rootGranted, colorOs) })
+        group.copy(tools = group.tools.filter { showAll || visibleOnCurrentDevice(it.id, rootGranted, colorOs, capabilities) })
     }.filter { it.tools.isNotEmpty() }
 
 /** 普通权限的缺失优先给出可执行的授权入口，查看增强说明本身不会请求 Root。 */
@@ -51,6 +65,7 @@ internal fun toolCardAction(id: String, capabilities: AgentToolCapabilities): Ag
     val requirement = toolCardRequirementOrNull(id) ?: return null
     return when (capabilities.unavailableCode(actualToolName(id))) {
         "ROOT_REQUIRED", "DEVICE_UNSUPPORTED" -> AgentToolsAction.OpenEnhancements
+        "NO_APP_FUNCTION_PROVIDERS" -> null
         null -> when {
             id == "web_search" || id == "fetch_url" -> AgentToolsAction.OpenWebToolsSettings
             id == "generate_image" -> AgentToolsAction.OpenImageGenSettings

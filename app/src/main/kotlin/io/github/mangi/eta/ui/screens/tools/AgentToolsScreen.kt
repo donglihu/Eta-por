@@ -50,7 +50,13 @@ fun AgentToolsScreen(state: AgentToolsUiState, onAction: (AgentToolsAction) -> U
     // 两个 tab 各存一份滚动位置，来回切换不会把阅读进度冲掉。
     val currentListState = rememberLazyListState()
     val allListState = rememberLazyListState()
-    val groups = projectToolGroups(state.groups, showAll, capabilities.root.isGranted, capabilities.tools.colorOs)
+    val groups = projectToolGroups(
+        state.groups,
+        showAll,
+        capabilities.root.isGranted,
+        capabilities.tools.colorOs,
+        capabilities.tools,
+    )
     // 分组被「当前设备」隐藏掉后过滤结果会为空，这时回退到全部，避免整页空白。
     // chip 行也要跟着回退：否则「全部」显示未选中、而列表其实列的是全部，选中态与内容对不上。
     val chipSelection = selectedGroupId.takeIf { id -> groups.any { it.id == id } }.orEmpty()

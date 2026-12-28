@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.SystemClock
 import io.github.mangi.eta.agent.display.dashboard.ApprovalVerdictPolicy
 import io.github.mangi.eta.core.EtaTrace
+import io.github.mangi.eta.agent.appfunctions.AppFunctionsTool
 import io.github.mangi.eta.agent.browser.AgentBrowserSession
 import io.github.mangi.eta.agent.device.DeviceControlUnavailableException
 import io.github.mangi.eta.agent.device.RootAccess
@@ -182,6 +183,11 @@ internal class AgentLocalTools(
         supportsImageInput = supportsImageInput,
     )
     private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
+    private val appFunctionsTool = AppFunctionsTool(
+        context = context,
+        root = rootCommandExecutor,
+        rootAvailable = rootAvailable,
+    )
     private val runtimeInspector = ArtseekRuntimeInspector(context, rootCommandExecutor)
     private val structuredDeviceTools = AgentStructuredDeviceTools(
         context = context,
@@ -233,6 +239,7 @@ internal class AgentLocalTools(
         if (browserSessionRef.isInitialized()) browserSessionRef.value.interruptAgentAction(browserRunId)
         webTools.close()
         terminalController.interruptAll()
+        appFunctionsTool.close()
         rootCommandExecutor.close()
         githubSkillSource?.close()
         inspectedGitHubSnapshots.clear()
@@ -428,6 +435,18 @@ internal class AgentLocalTools(
                 "launch_app" -> textResult(launchApp(args))
                 "present_to_user" -> textResult(presentToUser(args))
                 "open_uri" -> textResult(openUri(args))
+                AppFunctionsTool.TOOL_NAME -> {
+                    val action = args.optString("action").trim().lowercase(Locale.ROOT)
+                    when {
+                        action == "list" && !deviceDirectToolsEnabled() ->
+                            textResult(errorResult("DEVICE_DIRECT_TOOLS_DISABLED", "请先启用设备直达工具"))
+                        action == "execute" && !deviceSensitiveActionToolsEnabled() ->
+                            textResult(errorResult("DEVICE_SENSITIVE_ACTION_TOOLS_DISABLED", "请先允许敏感设备操作"))
+                        !deviceDirectToolsEnabled() && !deviceSensitiveActionToolsEnabled() ->
+                            textResult(errorResult("DEVICE_DIRECT_TOOLS_DISABLED", "请先启用设备工具权限"))
+                        else -> textResult(appFunctionsTool.executeTool(args))
+                    }
+                }
                 "browser_use" -> browserUse(args, toolCall.id)
                 "web_search", "fetch_url" -> {
                     if (!browserToolsEnabled()) textResult(errorResult("BROWSER_TOOLS_DISABLED", "请先启用网页搜索、读取与浏览器工具"))

@@ -18,6 +18,7 @@ internal class AgentTraceFormatter {
             "web_search" -> "搜索网页"
             "fetch_url" -> summarizeFetchArguments(toolCall.argumentsJson)
             "open_uri" -> summarizeOpenUriArguments(toolCall.argumentsJson)
+            "app_functions" -> summarizeAppFunctionsArguments(toolCall.argumentsJson)
             in AgentTerminalToolCatalog.names -> summarizeTerminalArguments(toolCall.name, toolCall.argumentsJson)
             "run_command" -> "执行命令 · Android"
             "write_file" -> summarizeTextLength("写入文件", toolCall.argumentsJson, "content")
@@ -304,6 +305,7 @@ internal class AgentTraceFormatter {
     ): String {
         val json = parseResultJson(result)
         if (toolName == "web_search" || toolName == "fetch_url") return summarizeWebResult(toolName, json)
+        if (toolName == "app_functions") return summarizeAppFunctionsResult(json)
         // 终端 exit_code != 0 时 ok=false 但没有 code 字段，必须走专用分支保留退出码与输出
         if (toolName in AgentTerminalToolCatalog.names || toolName == "run_command") {
             return summarizeTerminalResult(toolName, json)
@@ -469,6 +471,57 @@ internal class AgentTraceFormatter {
                 if (total > shown.size) append(" 等")
             }
         }
+    }
+
+    /** AppFunctions 轨迹摘要只保留动作、包名、短函数名与计数，不暴露原始参数、返回值或第三方异常正文。 */
+    private fun summarizeAppFunctionsArguments(argumentsJson: String): String {
+        val json = runCatching { JSONObject(argumentsJson) }.getOrNull()
+        val action = json?.optString("action")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val pkg = json?.optString("package_name")?.let(::sanitizeSummaryValue).orEmpty()
+        val shortFn = json?.optString("function_id")
+            ?.substringAfterLast('#')
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('.')
+            ?.let(::sanitizeSummaryValue)
+            .orEmpty()
+        return when (action) {
+            "execute" -> {
+                val base = "调用 AppFunction"
+                val target = listOf(pkg, shortFn).filter(String::isNotBlank).joinToString("#")
+                if (target.isNotEmpty()) "$base · $target" else base
+            }
+            "list" -> {
+                val base = "发现 AppFunctions"
+                if (pkg.isNotEmpty()) "$base · $pkg" else base
+            }
+            else -> "AppFunctions"
+        }
+    }
+
+    private fun summarizeAppFunctionsResult(json: JSONObject?): String {
+        if (json == null) return "完成"
+        if (!json.optBoolean("ok", true)) {
+            val code = json.optString("code").takeIf { it.matches(Regex("[A-Z][A-Z0-9_]{0,79}")) }
+            return listOfNotNull("失败", code?.let { "code=$it" }).joinToString(" · ")
+        }
+        val action = json.optString("action")
+        if (action == "list") {
+            val returned = json.optInt("returned", -1)
+            return when {
+                returned == 0 -> "未找到相关结果"
+                returned > 0 -> "已发现 $returned 个 AppFunction"
+                else -> "完成"
+            }
+        }
+        if (action == "execute") {
+            val shortFn = json.optString("function_id")
+                .substringAfterLast('#')
+                .substringAfterLast('/')
+                .substringAfterLast('.')
+                .let(::sanitizeSummaryValue)
+            return if (shortFn.isNotBlank()) "完成 · $shortFn" else "完成"
+        }
+        return "完成"
     }
 
     private fun summarizeLaunchAppResult(json: JSONObject): String {

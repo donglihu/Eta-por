@@ -36,11 +36,11 @@ internal object AgentToolGroups {
     private val definitions: List<Group> = listOf(
         Group(
             id = BASIC,
-            summary = "常驻：提问、计划清单、上下文与设备概览、应用搜索与启动、记忆、技能正文读取、自动任务、子代理与专家编排。",
+            summary = "常驻：提问、计划清单、上下文与设备概览、应用搜索与启动、AppFunctions、记忆、技能正文读取、自动任务、子代理与专家编排。",
             resident = true,
             toolNames = setOf(
                 "ask_user", "update_plan", "update_goal", "get_current_context", "device_status", "network_info",
-                "search_apps", "launch_app", "open_uri",
+                "search_apps", "launch_app", "open_uri", "app_functions",
                 "memory_get", "memory_write", "character_memory_get", "character_memory_write",
                 "skills_list", "skills_list_curated", "skills_read", "skills_read_resource", "skills_manage",
                 "scheduled_tasks", "scheduled_task_update_memo", "scheduled_task_report",
