@@ -1,8 +1,6 @@
 package io.github.mangi.eta.agent.mind
 
 import android.content.Context
-import io.github.mangi.eta.agent.model.AgentAssistantBlock
-import io.github.mangi.eta.agent.model.AgentMessage
 import io.github.mangi.eta.agent.model.AgentMindToolCatalog
 import io.github.mangi.eta.agent.model.AgentModelClient
 import io.github.mangi.eta.agent.model.AgentProviderClient
@@ -503,7 +501,7 @@ class MindSignalAndPlannerGateTest {
             providerResolver = {
                 object : AgentProviderClient {
                     override val id: String = "fake-fail"
-                    override val capabilities = ProviderCapabilities(EndpointKind.CHAT_COMPLETIONS)
+                    override val capabilities = ProviderCapabilities(EndpointKind.CHAT_COMPLETIONS, true, true, true, true, false, false)
                     override fun complete(
                         request: ProviderRequest,
                         runController: AgentRunController,
@@ -537,13 +535,16 @@ class MindSignalAndPlannerGateTest {
             providerResolver = {
                 object : AgentProviderClient {
                     override val id: String = "fake-bad-json"
-                    override val capabilities = ProviderCapabilities(EndpointKind.CHAT_COMPLETIONS)
+                    override val capabilities = ProviderCapabilities(EndpointKind.CHAT_COMPLETIONS, true, true, true, true, false, false)
                     override fun complete(
                         request: ProviderRequest,
                         runController: AgentRunController,
                         onEvent: (ProviderEvent) -> Unit,
                     ): ProviderResponse = ProviderResponse(
-                        AgentMessage.Assistant(blocks = listOf(AgentAssistantBlock.Text("not-a-json-object"))),
+                        JSONObject()
+                            .put("role", "assistant")
+                            .put("content", "not-a-json-object")
+                            .put("finish_reason", "stop"),
                     )
                 }
             },
@@ -560,19 +561,19 @@ class MindSignalAndPlannerGateTest {
             providerResolver = {
                 object : AgentProviderClient {
                     override val id: String = "fake-ok"
-                    override val capabilities = ProviderCapabilities(EndpointKind.CHAT_COMPLETIONS)
+                    override val capabilities = ProviderCapabilities(EndpointKind.CHAT_COMPLETIONS, true, true, true, true, false, false)
                     override fun complete(
                         request: ProviderRequest,
                         runController: AgentRunController,
                         onEvent: (ProviderEvent) -> Unit,
                     ): ProviderResponse = ProviderResponse(
-                        AgentMessage.Assistant(
-                            blocks = listOf(
-                                AgentAssistantBlock.Text(
-                                    """{"auto_resolved_dispatch_ids":[],"focus_updates":[],"memory_proposals":[],"research_tasks":[]}""",
-                                ),
-                            ),
-                        ),
+                        JSONObject()
+                            .put("role", "assistant")
+                            .put(
+                                "content",
+                                """{"auto_resolved_dispatch_ids":[],"focus_updates":[],"memory_proposals":[],"research_tasks":[]}""",
+                            )
+                            .put("finish_reason", "stop"),
                     )
                 }
             },

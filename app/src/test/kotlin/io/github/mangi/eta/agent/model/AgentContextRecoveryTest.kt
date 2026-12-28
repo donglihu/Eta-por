@@ -195,6 +195,7 @@ class AgentContextRecoveryTest {
             AgentRunController(),
             { emptySet() },
             {},
+            {},
             summaryRetry = noWaitRetry,
         )
         recoverableSession.compact(force = true)
@@ -216,6 +217,7 @@ class AgentContextRecoveryTest {
             },
             AgentRunController(),
             { emptySet() },
+            {},
             { fail("失败摘要不能提交") },
             summaryRetry = noWaitRetry,
         )
@@ -241,6 +243,7 @@ class AgentContextRecoveryTest {
                 },
                 AgentRunController(),
                 { emptySet() },
+                {},
                 { fail("失败摘要不能提交") },
                 summaryRetry = noWaitRetry,
             )
@@ -264,6 +267,7 @@ class AgentContextRecoveryTest {
             provider { _, _ -> response("摘".repeat(15_000), "stop") },
             AgentRunController(),
             { emptySet() },
+            {},
             {},
         )
         longAcceptedSession.compact(force = true)

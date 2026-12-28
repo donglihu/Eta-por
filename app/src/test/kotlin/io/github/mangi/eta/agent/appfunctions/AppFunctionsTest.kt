@@ -454,7 +454,7 @@ class AppFunctionsTest {
             .getString("description")
         assertFalse(launchDesc.contains("app_functions"))
 
-        val promptWithoutTool = AgentPromptBuilder.buildSystemMessages(
+        val promptMessages = AgentPromptBuilder.buildSystemMessages(
             config = AgentModelClient.ModelConfig(
                 baseUrl = "https://example.invalid/v1",
                 apiKey = "test-key",
@@ -465,7 +465,10 @@ class AppFunctionsTest {
             memoryContext = AgentMemoryContext.DISABLED,
             rootAvailable = true,
             availableToolNames = zeroNames.toSet(),
-        ).joinToString("\n") { it.content }
+        )
+        val promptWithoutTool = (0 until promptMessages.length()).joinToString("\n") {
+            promptMessages.getJSONObject(it).optString("content")
+        }
         assertFalse(promptWithoutTool.contains("app_functions"))
 
         // 权限门控：仅开 deviceDirectTools 时 action enum 仅保留 list；两者都关时完全移除

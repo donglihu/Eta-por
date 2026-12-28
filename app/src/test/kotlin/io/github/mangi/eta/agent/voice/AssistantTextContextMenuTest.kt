@@ -211,7 +211,7 @@ class AssistantTextContextMenuTest {
             val view = ComposeView(activity)
             view.setParentCompositionContext(recomposer)
             view.setContent {
-                AgentAppTheme(AppearanceSettings()) {
+                AgentAppTheme(AppearanceSettings(), applyInterfaceScale = false) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()

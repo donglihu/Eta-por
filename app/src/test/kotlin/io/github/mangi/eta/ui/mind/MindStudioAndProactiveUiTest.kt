@@ -33,6 +33,7 @@ import io.github.mangi.eta.ui.app.AgentAppTheme
 import io.github.mangi.eta.ui.components.chat.ProactiveLeadActionBlock
 import io.github.mangi.eta.ui.components.chat.ProactiveOriginMarker
 import io.github.mangi.eta.ui.components.chat.QuietDeskNoteList
+import io.github.mangi.eta.ui.components.ConversationPaneAnchor
 import io.github.mangi.eta.ui.components.ConversationSidePaneScaffold
 import io.github.mangi.eta.ui.components.rememberConversationPaneState
 import io.github.mangi.eta.ui.model.AgentMemoryAction
@@ -166,7 +167,7 @@ class MindStudioAndProactiveUiTest {
 
         try {
             mountWithDeterministicRecomposer(activity, recomposeScope, recomposer) {
-                AgentAppTheme(appearance = AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT)) {
+                AgentAppTheme(appearance = AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
                     AgentMemoryScreen(
                         state = uiState,
                         onAction = { action ->
@@ -372,7 +373,7 @@ class MindStudioAndProactiveUiTest {
 
         try {
             mountWithDeterministicRecomposer(activity, recomposeScope, recomposer) {
-                AgentAppTheme(appearance = AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT)) {
+                AgentAppTheme(appearance = AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         QuietDeskNoteList(
                             dispatches = threeDispatches,
@@ -481,8 +482,8 @@ class MindStudioAndProactiveUiTest {
 
         try {
             mountWithDeterministicRecomposer(activity, recomposeScope, recomposer) {
-                AgentAppTheme(appearance = AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT)) {
-                    val paneController = rememberConversationPaneState(initialOpen = true)
+                AgentAppTheme(appearance = AppearanceSettings(themeMode = AppearanceThemeMode.LIGHT), applyInterfaceScale = false) {
+                    val paneController = rememberConversationPaneState(initialAnchor = ConversationPaneAnchor.Open)
                     ConversationSidePaneScaffold(
                         state = paneState,
                         paneState = paneController,
@@ -490,14 +491,25 @@ class MindStudioAndProactiveUiTest {
                         onSearchChange = { query -> paneState = paneState.copy(searchQuery = query) },
                         onNewConversation = {},
                         onConversationSelected = {},
-                        onConversationTogglePin = {},
                         onConversationRename = {},
+                        onMoveToCategory = {},
                         onConversationExport = {},
                         onConversationDelete = {},
+                        onConversationPin = {},
+                        onBatchDelete = {},
                         onOpenSettings = {},
+                        onOpenRootSettings = {},
+                        onOpenAccessibilitySettings = {},
                         onOpenModelProviders = {},
-                        onOpenScheduledTasks = {},
+                        onOpenTools = {},
+                        onOpenSkills = {},
+                        onOpenCharacters = {},
                         onOpenPermissions = {},
+                        onOpenTasks = {},
+                        onCreateCategory = {},
+                        onRenameCategory = { _, _ -> },
+                        onMoveCategory = { _, _ -> },
+                        onDeleteCategoryConfirmed = {},
                     ) {
                         Box(Modifier.fillMaxSize())
                     }
