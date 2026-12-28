@@ -133,6 +133,53 @@ internal fun MemoryDocumentScreen(
 }
 
 @Composable
+private fun MemoryDocumentCard(
+    state: AgentMemoryUiState,
+    mode: MemoryViewMode,
+    onModeChange: (MemoryViewMode) -> Unit,
+    onDraftChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MiuixTheme.colorScheme
+    EtaCard(
+        modifier = modifier,
+        insideMargin = PaddingValues(horizontal = 0.dp, vertical = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = formatNumber(state.draftBytes) + " / " + formatBytes(state.maxBytes),
+                style = MiuixTheme.textStyles.footnote1,
+                color = if (state.draftBytes > state.maxBytes) colors.error else colors.onSurfaceVariantSummary,
+            )
+            Spacer(Modifier.weight(1f))
+            MemoryModeSwitch(
+                mode = mode,
+                enabled = !state.isSaving && !state.isLoading,
+                onModeChange = onModeChange,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        if (mode == MemoryViewMode.Preview) {
+            MemoryPreview(
+                content = state.draft,
+                onStartEditing = { onModeChange(MemoryViewMode.Edit) },
+            )
+        } else {
+            MemoryEditor(
+                value = state.draft,
+                enabled = !state.isSaving && !state.isLoading,
+                onValueChange = onDraftChange,
+            )
+        }
+    }
+}
+
+@Composable
 private fun MemoryPreview(content: String, onStartEditing: () -> Unit) {
     if (content.isBlank()) {
         Column(
