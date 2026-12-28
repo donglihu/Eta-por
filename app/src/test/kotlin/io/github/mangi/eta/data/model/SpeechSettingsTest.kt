@@ -2,6 +2,7 @@ package io.github.mangi.eta.data.model
 
 import io.github.mangi.eta.agent.voice.SpeechFailure
 import io.github.mangi.eta.agent.voice.validateSpeechSettings
+import io.github.mangi.eta.data.provider.SpeechModelCatalog
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
@@ -136,5 +137,55 @@ class SpeechSettingsTest {
 
     private object SpeechErrorCodeExpectation {
         val CONFIGURATION = io.github.mangi.eta.agent.voice.SpeechErrorCode.CONFIGURATION
+    }
+
+    @Test fun doubaoConfigRoundTripsAndCredentialsStayIsolated() {
+        val old = json.decodeFromString<SpeechSettings>(
+            """{"tts":"DOUBAO","doubaoTts":{"baseUrl":"https://gateway.example.invalid/custom","resourceId":"doubao-seed-tts-3.0","legacyAuth":true,"appId":"app-1"},"doubaoVoice":"multi_female_tuanzi_v3_uranus_bigtts"}""",
+        )
+        assertEquals(TtsProvider.DOUBAO, old.tts)
+        assertEquals("https://gateway.example.invalid/custom", old.doubaoTts.baseUrl)
+        assertEquals(SpeechModelCatalog.DOUBAO_TTS_3_MODEL_ID, old.doubaoTts.resourceId)
+        assertTrue(old.doubaoTts.legacyAuth)
+        assertEquals("app-1", old.doubaoTts.appId)
+        assertEquals("multi_female_tuanzi_v3_uranus_bigtts", old.doubaoVoice)
+        val updated = old.copy(
+            doubaoTts = old.doubaoTts.copy(resourceId = "seed-tts-3.0", model = ""),
+        )
+        assertEquals(updated, json.decodeFromString<SpeechSettings>(json.encodeToString(updated)))
+
+        val credentials = json.decodeFromString<SpeechCredentials>("""{"mimoTts":"mimo-key"}""")
+        assertEquals("", credentials.doubaoTts)
+        val changed = credentials.withValue(SpeechCredentialField.DOUBAO_TTS, "doubao-key")
+        assertEquals("mimo-key", changed.mimoTts)
+        assertEquals("doubao-key", changed.doubaoTts)
+        assertEquals("doubao-key", json.decodeFromString<SpeechCredentials>(json.encodeToString(changed)).doubaoTts)
+        assertFalse(changed.toString().contains("doubao-key"))
+    }
+
+    @Test fun doubaoValidationRequiresOwnCredentialsAndHandlesProtocolVersions() {
+        val v3 = SpeechSettings(
+            tts = TtsProvider.DOUBAO,
+            doubaoTts = DoubaoSpeechConfig(resourceId = SpeechModelCatalog.DOUBAO_TTS_3_LEGACY_RESOURCE_ID),
+            doubaoVoice = "multi_female_vv_v3_uranus_bigtts",
+        )
+        assertThrows(SpeechFailure::class.java) {
+            validateSpeechSettings(v3, SpeechCredentials(mimoTts = "mimo-key"), synthesis = true)
+        }
+        validateSpeechSettings(v3, SpeechCredentials(doubaoTts = "doubao-key"), synthesis = true)
+
+        val v2Legacy = SpeechSettings(
+            tts = TtsProvider.DOUBAO,
+            doubaoTts = DoubaoSpeechConfig(legacyAuth = true, appId = ""),
+            doubaoVoice = "zh_female_vv_uranus_bigtts",
+        )
+        assertThrows(SpeechFailure::class.java) {
+            validateSpeechSettings(v2Legacy, SpeechCredentials(doubaoTts = "token"), synthesis = true)
+        }
+        validateSpeechSettings(
+            v2Legacy.copy(doubaoTts = v2Legacy.doubaoTts.copy(appId = "app-id")),
+            SpeechCredentials(doubaoTts = "token"),
+            synthesis = true,
+        )
     }
 }

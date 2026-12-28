@@ -41,6 +41,8 @@ internal class SpeechPlaybackController(
     private val interruptOnScreenOff: Boolean = true,
     private val afterPlayback: () -> Unit = {},
     private val synthesize: suspend (SpeechSettings, SpeechCredentials, String, (ByteArray) -> Unit) -> Unit = ::synthesizeSpeech,
+    /** 整篇单会话流式合成；为 null 时只用逐段请求。 */
+    private val streamSynthesize: (suspend (SpeechSettings, SpeechCredentials, List<String>, (ByteArray) -> Unit) -> Unit)? = ::streamSpeech,
     private val createOutput: () -> SpeechAudioOutput = ::SpeechPcmOutput,
 ) {
     private val mutableState = MutableStateFlow(SpeechPlaybackState())
@@ -190,7 +192,27 @@ internal class SpeechPlaybackController(
         val ahead = Semaphore(PREFETCH_CHUNKS)
         launch {
             try {
-                chunks.forEachIndexed { index, chunk ->
+                var streamed = false
+                val stream = streamSynthesize
+                if (stream != null && supportsSpeechSession(config)) {
+                    try {
+                        ahead.acquire()
+                        onChunk(0)
+                        stream(config, secrets, chunks) { bytes ->
+                            streamed = true
+                            queue.trySend(SpeechQueueItem.Audio(bytes))
+                        }
+                        queue.send(SpeechQueueItem.ChunkEnd(chunks.lastIndex))
+                        streamed = true
+                    } catch (error: Exception) {
+                        if (error is CancellationException && error !is kotlinx.coroutines.TimeoutCancellationException) throw error
+                        val failureCode = error.speechFailure().code
+                        if (streamed || failureCode in NON_FALLBACK_STREAM_ERRORS) throw error
+                        AndroidAgentLogger.warn("Eta speech stream unavailable, using segments: code=$failureCode")
+                        ahead.release()
+                    }
+                }
+                if (!streamed) chunks.forEachIndexed { index, chunk ->
                     ahead.acquire()
                     // 合成端先亮起这一段：播放还在预取时，界面已经指到当前朗读位置。
                     onChunk(index)
@@ -320,6 +342,12 @@ private sealed interface SpeechQueueItem {
 }
 
 private const val PREFETCH_CHUNKS = 2
+private val NON_FALLBACK_STREAM_ERRORS = setOf(
+    SpeechErrorCode.AUTHENTICATION,
+    SpeechErrorCode.CONFIGURATION,
+    SpeechErrorCode.CREDENTIALS,
+    SpeechErrorCode.RATE_LIMITED,
+)
 
 /**
  * 系统引擎的片段上限。

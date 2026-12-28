@@ -20,7 +20,6 @@ import io.github.mangi.eta.data.model.TtsProvider
 import io.github.mangi.eta.ui.components.EtaOverlayDropdownPreference
 import io.github.mangi.eta.ui.components.EtaPreferenceDivider
 import io.github.mangi.eta.ui.components.EtaPreference
-import io.github.mangi.eta.ui.components.EtaPreferenceDivider
 import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
@@ -58,12 +57,20 @@ internal fun SpeechSynthesisScreen(onBack: () -> Unit) {
                         TtsProvider.entries.getOrNull(index)?.let { store.edit(settings.copy(tts = it)) }
                     },
                 )
+                if (settings.tts == TtsProvider.MIMO || settings.tts == TtsProvider.DOUBAO) {
+                    EtaPreferenceDivider(hasLeading = false)
+                    SpeechTtsModelRow(store)
+                }
             }
         }
-        val cloudProvider = settings.tts == TtsProvider.MIMO
+        val cloudProvider = settings.tts == TtsProvider.MIMO || settings.tts == TtsProvider.DOUBAO
         if (cloudProvider) {
             item(key = "connection") {
-                MimoTtsConnectionSection(store)
+                when (settings.tts) {
+                    TtsProvider.MIMO -> MimoTtsConnectionSection(store)
+                    TtsProvider.DOUBAO -> DoubaoConnectionSection(store)
+                    else -> Unit
+                }
             }
             item(key = "voice") {
                 SpeechVoiceSection(store)

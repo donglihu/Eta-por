@@ -52,6 +52,7 @@ internal fun TtsProvider.label(): String = stringResource(
         TtsProvider.NONE -> R.string.speech_tts_none
         TtsProvider.SYSTEM -> R.string.speech_tts_system
         TtsProvider.MIMO -> R.string.speech_tts_mimo
+        TtsProvider.DOUBAO -> R.string.speech_tts_doubao
     },
 )
 

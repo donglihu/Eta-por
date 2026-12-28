@@ -2,7 +2,9 @@ package io.github.mangi.eta.agent.voice
 
 import android.app.Application
 import android.os.Looper
+import io.github.mangi.eta.data.model.DoubaoSpeechConfig
 import io.github.mangi.eta.data.model.MimoTtsConfig
+import io.github.mangi.eta.data.provider.SpeechModelCatalog
 import io.github.mangi.eta.data.model.SpeechCredentials
 import io.github.mangi.eta.data.model.SpeechSettings
 import io.github.mangi.eta.data.model.TtsProvider
@@ -166,5 +168,96 @@ class SpeechPlaybackTest {
         override fun finish() { check(!closed); finished = true }
         override fun drained(): Boolean { check(finished); return true }
         override fun close() { closed = true }
+    }
+
+    @Test fun streamingSessionReceivesWholeAnswerOnce() {
+        val output = FakeOutput()
+        val sessions = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        val segments = java.util.concurrent.atomic.AtomicInteger()
+        val controller = SpeechPlaybackController(
+            context, scope,
+            streamSynthesize = { _, _, chunks, audio -> sessions += chunks; audio(byteArrayOf(1, 2)) },
+            synthesize = { _, _, _, _ -> segments.incrementAndGet() },
+            createOutput = { output },
+        )
+        try {
+            val text = "很长的回答。".repeat(250)
+            speakDoubaoUntilClosed(controller, output, text)
+            assertEquals(1, sessions.size)
+            assertEquals(SpeechText.chunks(SpeechText.readable(text)), sessions.single())
+            assertEquals(0, segments.get())
+            assertTrue(output.finished)
+            assertNull(controller.state.value.error)
+        } finally { controller.stop() }
+    }
+
+    @Test fun streamingFailureBeforeAudioFallsBackToSegments() {
+        val output = FakeOutput()
+        val segments = java.util.concurrent.atomic.AtomicInteger()
+        val controller = SpeechPlaybackController(
+            context, scope,
+            streamSynthesize = { _, _, _, _ -> throw SpeechFailure(SpeechErrorCode.NETWORK, "unavailable") },
+            synthesize = { _, _, _, audio -> segments.incrementAndGet(); audio(byteArrayOf(1, 2)) },
+            createOutput = { output },
+        )
+        try {
+            speakDoubaoUntilClosed(controller, output, "第一句。第二句。")
+            assertEquals(1, segments.get())
+            assertTrue(output.finished)
+            assertNull(controller.state.value.error)
+        } finally { controller.stop() }
+    }
+
+    @Test fun streamingAuthOrConfigFailureDoesNotFallBackToSegments() {
+        for (code in listOf(SpeechErrorCode.AUTHENTICATION, SpeechErrorCode.CONFIGURATION, SpeechErrorCode.RATE_LIMITED)) {
+            val output = FakeOutput()
+            val segments = java.util.concurrent.atomic.AtomicInteger()
+            val controller = SpeechPlaybackController(
+                context, scope,
+                streamSynthesize = { _, _, _, _ -> throw SpeechFailure(code, "terminal-$code") },
+                synthesize = { _, _, _, audio -> segments.incrementAndGet(); audio(byteArrayOf(1, 2)) },
+                createOutput = { output },
+            )
+            try {
+                speakDoubaoUntilClosed(controller, output, "第一句。第二句。")
+                assertEquals(0, segments.get())
+                assertEquals("terminal-$code", controller.state.value.error)
+                assertFalse(output.finished)
+            } finally { controller.stop() }
+        }
+    }
+
+    @Test fun streamingFailureAfterAudioReportsErrorWithoutRestarting() {
+        val output = FakeOutput()
+        val segments = java.util.concurrent.atomic.AtomicInteger()
+        val controller = SpeechPlaybackController(
+            context, scope,
+            streamSynthesize = { _, _, _, audio ->
+                audio(byteArrayOf(1, 2))
+                throw SpeechFailure(SpeechErrorCode.NETWORK, "dropped")
+            },
+            synthesize = { _, _, _, audio -> segments.incrementAndGet(); audio(byteArrayOf(1, 2)) },
+            createOutput = { output },
+        )
+        try {
+            speakDoubaoUntilClosed(controller, output, "第一句。第二句。")
+            assertEquals(0, segments.get())
+            assertEquals("dropped", controller.state.value.error)
+        } finally { controller.stop() }
+    }
+
+    private fun doubaoSettings() = SpeechSettings(
+        tts = TtsProvider.DOUBAO,
+        doubaoTts = DoubaoSpeechConfig(resourceId = SpeechModelCatalog.DOUBAO_TTS_3_MODEL_ID),
+        doubaoVoice = "multi_female_tuanzi_v3_uranus_bigtts",
+    )
+
+    private fun speakDoubaoUntilClosed(
+        controller: SpeechPlaybackController,
+        output: FakeOutput,
+        text: String,
+    ) {
+        controller.speak("stream", text, doubaoSettings(), SpeechCredentials(doubaoTts = "test-key"))
+        idleUntil { output.closed }
     }
 }

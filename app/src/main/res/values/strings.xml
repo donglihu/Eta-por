@@ -2922,4 +2922,37 @@
   <string name="voice_i18n_suggestion_explain_page">解释当前页面</string>
   <string name="voice_i18n_suggestion_extract_key_info">提取关键信息</string>
   <string name="chat_sources_open_failed">无法打开该链接</string>
+
+  <!-- Doubao TTS 3.0 / open model catalog -->
+  <string name="speech_model_custom">自定义模型</string>
+  <string name="speech_model_custom_summary">填写新发布或网关模型 ID</string>
+  <string name="speech_model_id">模型 ID</string>
+  <string name="speech_doubao_tts_sub_model_hint">子模型参数 req_params.model（可选）</string>
+  <string name="speech_doubao_tts_connection_note">使用火山引擎豆包语音服务的新版 API Key；旧版鉴权可开启后填写 App ID 与 Access Token。</string>
+  <string name="speech_doubao_v3_connection_note">豆包语音合成 3.0 仅支持新版控制台 API Key（X-Api-Key），默认地址为 voice.cn-beijing.volces.com。</string>
+  <string name="speech_doubao_voice_note_dynamic">当前模型：%1$s。音色须与所选豆包模型代际匹配。</string>
+  <string name="speech_doubao_v3_voice_note">当前模型：%1$s。仅支持豆包语音合成 3.0 预置音色。</string>
+  <string name="speech_doubao_icl_voice_note">当前资源：%1$s。请填写火山引擎控制台中的复刻音色 ID。</string>
+  <string name="speech_model_mimo_tts_v25">MiMo V2.5 TTS</string>
+  <string name="speech_model_doubao_tts_2">豆包语音合成 2.0</string>
+  <string name="speech_model_doubao_tts_3">豆包语音合成 3.0</string>
+  <string name="speech_model_doubao_tts_icl_2">豆包声音复刻 2.0</string>
+  <string name="speech_model_summary_doubao_2">seed-tts-2.0 · 2.0 音色</string>
+  <string name="speech_model_summary_doubao_3">doubao-seed-tts-3.0 · 3.0 多语种音色</string>
+  <string name="speech_model_summary_doubao_icl">seed-icl-2.0 · 账号复刻音色 ID</string>
+  <string name="speech_voice_multilingual_female">多语种女声</string>
+  <string name="speech_voice_multilingual_male">多语种男声</string>
+  <string name="speech_voice_doubao_v3_tuanzi">团子 3.0</string>
+  <string name="speech_voice_doubao_v3_xiaohe">小何 3.0</string>
+  <string name="speech_voice_doubao_v3_yunzhou">云舟 3.0</string>
+  <string name="speech_voice_doubao_v3_xiaotian">小天 3.0</string>
+  <string name="speech_voice_doubao_v3_wenroushunv">温柔淑女 3.0</string>
+  <string name="speech_voice_doubao_v3_wenrouxiaoya">温柔小雅 3.0</string>
+  <string name="speech_voice_doubao_v3_zhixingnv">知性女声 3.0</string>
+  <string name="speech_voice_doubao_v3_youyoujunzi">悠悠君子 3.0</string>
+  <string name="speech_voice_doubao_v3_yangguangqingnian">阳光青年 3.0</string>
+  <string name="speech_voice_doubao_v3_yichen">儒雅逸辰 3.0</string>
+  <string name="speech_voice_doubao_v3_podcast">深夜播客 3.0</string>
+  <string name="speech_voice_doubao_v3_dacey">Dacey 3.0</string>
+  <string name="speech_voice_doubao_v3_jamie">Jamie 3.0</string>
 </resources>

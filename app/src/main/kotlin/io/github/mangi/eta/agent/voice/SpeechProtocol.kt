@@ -4,6 +4,7 @@ import io.github.mangi.eta.data.model.AsrProvider
 import io.github.mangi.eta.data.model.SpeechCredentials
 import io.github.mangi.eta.data.model.SpeechSettings
 import io.github.mangi.eta.data.model.TtsProvider
+import io.github.mangi.eta.data.provider.SpeechModelCatalog
 import io.github.mangi.eta.data.repository.SpeechCredentialsUnavailable
 import java.io.IOException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -35,15 +36,31 @@ internal fun validateSpeechSettings(settings: SpeechSettings, secrets: SpeechCre
         if (value.isBlank()) throw SpeechFailure(SpeechErrorCode.CONFIGURATION, "请先配置$name")
     }
     if (synthesis) {
+        val resolved = SpeechModelCatalog.resolveTts(settings)
         when (settings.tts) {
             TtsProvider.NONE -> throw SpeechFailure(SpeechErrorCode.CONFIGURATION, "请先在设置中配置语音播报")
             TtsProvider.SYSTEM -> Unit
             TtsProvider.MIMO -> {
                 required(secrets.mimoTts, "MiMo 播报 API Key")
+                required(resolved.modelId, "语音模型")
                 required(settings.mimoTts.voice, "音色")
                 speechBaseUrl(settings.mimoTts.baseUrl)
                 if (settings.mimoTts.style.length > 500) {
                     throw SpeechFailure(SpeechErrorCode.CONFIGURATION, "朗读风格请控制在 500 字以内")
+                }
+            }
+            TtsProvider.DOUBAO -> {
+                val isV3 = SpeechModelCatalog.isDoubaoTtsV3(resolved.modelId)
+                required(secrets.doubaoTts, "豆包播报凭据")
+                if (isV3) {
+                    required(resolved.modelId, "语音模型")
+                } else {
+                    required(resolved.modelId, "资源 ID")
+                }
+                required(SpeechModelCatalog.voiceFor(settings, TtsProvider.DOUBAO), "音色")
+                speechBaseUrl(settings.doubaoTts.resolvedTtsBaseUrl(isV3))
+                if (!isV3 && settings.doubaoTts.legacyAuth) {
+                    required(settings.doubaoTts.appId, "豆包 App ID")
                 }
             }
         }
