@@ -186,6 +186,7 @@ private fun OptionalModelRow(
     ) {
         ModelBrandMark(
             modelId = modelId,
+            displayName = title,
             sourceType = sourceType,
             size = 20.dp,
         )

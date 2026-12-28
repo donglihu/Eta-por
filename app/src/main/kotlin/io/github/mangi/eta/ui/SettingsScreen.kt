@@ -1141,6 +1141,7 @@ private fun ToolReviewDecisionModelPref(onOpenPicker: () -> Unit) {
         startAction = {
             ModelBrandMark(
                 modelId = resolved?.model?.modelId ?: pickerState.selectedModel?.modelId,
+                displayName = resolved?.model?.displayName ?: pickerState.selectedModel?.displayName,
                 sourceType = resolved?.let { (provider, _) -> ProviderSourceRegistry.resolve(provider) }
                     ?: pickerState.selectedModel?.providerSourceType,
                 size = 24.dp,

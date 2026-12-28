@@ -1,5 +1,6 @@
 package io.github.mangi.eta.data.provider
 
+import io.github.mangi.eta.agent.magpie.MagpieGatewayHost
 import io.github.mangi.eta.data.model.ProviderSetting
 import io.github.mangi.eta.data.model.ProviderSourceTypes
 import io.github.mangi.eta.data.model.ProviderTypes
@@ -25,6 +26,7 @@ internal object ProviderSourceRegistry {
         ProviderSourceTypes.VOLCENGINE,
         ProviderSourceTypes.QIANFAN,
         ProviderSourceTypes.HUNYUAN,
+        ProviderSourceTypes.MAGPIE,
     )
 
     fun normalize(sourceType: String?): String {
@@ -77,6 +79,7 @@ internal object ProviderSourceRegistry {
             BuiltinProviders.VOLCENGINE_ID -> ProviderSourceTypes.VOLCENGINE
             BuiltinProviders.QIANFAN_ID -> ProviderSourceTypes.QIANFAN
             BuiltinProviders.HUNYUAN_ID -> ProviderSourceTypes.HUNYUAN
+            MagpieGatewayHost.LOCAL_PROVIDER_ID -> ProviderSourceTypes.MAGPIE
             else -> null
         }
 
@@ -101,6 +104,7 @@ internal object ProviderSourceRegistry {
             httpUrl.host == "qianfan.baidubce.com" -> ProviderSourceTypes.QIANFAN
             httpUrl.host == "api.hunyuan.cloud.tencent.com" -> ProviderSourceTypes.HUNYUAN
             httpUrl.host == "openrouter.ai" -> ProviderSourceTypes.OPENROUTER
+            MagpieGatewayHost.isLocalMagpieEndpoint(httpUrl) -> ProviderSourceTypes.MAGPIE
             else -> null
         }
     }

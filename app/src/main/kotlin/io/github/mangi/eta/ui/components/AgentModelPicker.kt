@@ -142,6 +142,7 @@ internal fun AgentModelPickerButton(
         ) {
             ModelBrandMark(
                 modelId = selected?.modelId,
+                displayName = selected?.displayName,
                 sourceType = selected?.providerSourceType,
                 size = metrics.iconSize,
             )
@@ -418,6 +419,7 @@ private fun ModelPickerRow(
     ) {
         ModelBrandMark(
             modelId = model.modelId,
+            displayName = model.displayName,
             sourceType = model.providerSourceType,
             size = 20.dp,
         )
@@ -623,8 +625,9 @@ internal fun ModelBrandMark(
     modelId: String?,
     sourceType: String?,
     size: Dp,
+    displayName: String? = null,
 ) {
-    val logo = modelOrProviderBrandLogoRes(modelId, sourceType)
+    val logo = modelOrProviderBrandLogoRes(modelId, sourceType, displayName)
     if (logo != null) {
         Image(
             painter = painterResource(logo),

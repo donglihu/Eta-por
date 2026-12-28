@@ -5,6 +5,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -20,12 +21,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.magpie.MagpieGatewayHost
+import io.github.mangi.eta.agent.magpie.MagpieHostSnapshot
+import io.github.mangi.eta.agent.magpie.MagpieRunState
 import io.github.mangi.eta.data.model.ProviderSetting
 import io.github.mangi.eta.data.model.ProviderAuthModes
 import io.github.mangi.eta.data.model.ProviderSourceTypes
@@ -56,13 +62,16 @@ internal fun ModelProviderListScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val providers by ProviderRepository.providersFlow().collectAsState(initial = emptyList())
     val selectedProviderId by RuntimeConfigRepository.selectedProviderIdFlow().collectAsState(initial = null)
+    val magpieSnapshot by MagpieGatewayHost.snapshot.collectAsState(initial = MagpieHostSnapshot())
     var searchQuery by remember { mutableStateOf("") }
     var providerToDelete by remember { mutableStateOf<ProviderSetting?>(null) }
 
     LaunchedEffect(Unit) {
         RuntimeConfigRepository.ensureDefaults(EtaApp.serviceInstance)
+        MagpieGatewayHost.refresh(context)
     }
 
     val filteredProviders = remember(providers, searchQuery) {
@@ -102,6 +111,34 @@ internal fun ModelProviderListScreen(
                     summary = "浏览可用提供商并选择模型",
                     startAction = { EtaPreferenceIcon(Icons.Rounded.Storefront, tint = EtaPreferenceColors.Blue) },
                     onClick = { onNavigate(AppRoute.CommunityCatalog) },
+                )
+                EtaPreferenceDivider()
+                val magpieShortcutSummary = when {
+                    magpieSnapshot.runState == MagpieRunState.RUNNING_MANAGED ||
+                        magpieSnapshot.runState == MagpieRunState.RUNNING_EXTERNAL ->
+                        stringResource(R.string.magpie_provider_shortcut_summary_running)
+                    magpieSnapshot.installed ->
+                        stringResource(R.string.magpie_provider_shortcut_summary_stopped)
+                    else ->
+                        stringResource(R.string.magpie_provider_shortcut_summary_idle)
+                }
+                EtaArrowPreference(
+                    title = stringResource(R.string.magpie_provider_shortcut_title),
+                    summary = magpieShortcutSummary,
+                    startAction = {
+                        Box(
+                            modifier = Modifier.size(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_magpie),
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                                tint = MiuixTheme.colorScheme.primary,
+                            )
+                        }
+                    },
+                    onClick = { onNavigate(AppRoute.LocalMagpie) },
                 )
                 EtaPreferenceDivider()
                 EtaArrowPreference(

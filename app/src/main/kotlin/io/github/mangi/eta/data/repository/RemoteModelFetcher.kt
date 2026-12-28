@@ -309,6 +309,7 @@ internal object RemoteModelFetcher {
                 "max_context_tokens",
                 "max_input_tokens",
                 "maxInputTokens",
+                "context",
             ),
             outputTokens = positiveInt(
                 "output_limit",
@@ -316,12 +317,13 @@ internal object RemoteModelFetcher {
                 "max_output_tokens",
                 "maxOutputTokens",
                 "max_completion_tokens",
+                "output",
             ),
             inputModalities = inputModalities(architecture),
             outputModalities = stringList("output_modalities", "outputModalities")
                 ?: architecture?.stringList("output_modalities", "outputModalities")
                 ?: emptyList(),
-            attachment = boolean("attachment", "vision", "supports_image_in"),
+            attachment = boolean("attachment", "vision", "supports_image_in", "images"),
             toolCall = boolean("tool_call", "toolCall", "tools")
                 ?: supportedParameters.supportsAny("tools"),
             reasoning = resolvedReasoning,
@@ -489,11 +491,12 @@ internal object RemoteModelFetcher {
             "vision",
             "supports_image_in",
             "supports_video_in",
+            "images",
         )
         if (capabilityNames.none(::containsKey)) return emptyList()
         return buildList {
             add(Model.TEXT_MODALITY)
-            if (boolean("attachment", "vision", "supports_image_in") == true) {
+            if (boolean("attachment", "vision", "supports_image_in", "images") == true) {
                 add(Model.IMAGE_MODALITY)
             }
             if (boolean("supports_video_in") == true) {

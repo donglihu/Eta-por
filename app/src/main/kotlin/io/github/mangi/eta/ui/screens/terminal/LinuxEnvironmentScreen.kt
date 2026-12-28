@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.format.Formatter
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,9 +25,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.magpie.MagpieGatewayHost
+import io.github.mangi.eta.agent.magpie.MagpieRunState
 import io.github.mangi.eta.agent.terminal.AlpineEnvironmentInstaller
 import io.github.mangi.eta.agent.terminal.AlpineEnvironmentState
 import io.github.mangi.eta.agent.terminal.AlpineInstallProgress
@@ -182,6 +187,10 @@ internal fun LinuxEnvironmentScreen(
     var apkAnalysisProgress by remember { mutableStateOf<ApkAnalysisInstallProgress?>(null) }
     var probeToken by remember { mutableStateOf(0) }
     var uninstallTarget by remember { mutableStateOf<InstallTarget?>(null) }
+    val magpieSnapshot by MagpieGatewayHost.snapshot.collectAsStateWithLifecycle()
+    LaunchedEffect(selectedDistribution, backend) {
+        MagpieGatewayHost.refresh(appContext)
+    }
     // profileReady / apkAnalysisReady 进 key：装完或卸完立刻重测，别让能力检测停在旧结果。
     LaunchedEffect(
         appContext,
@@ -431,6 +440,33 @@ internal fun LinuxEnvironmentScreen(
                         summary = stringResource(R.string.linux_files_entry_summary),
                         startAction = { EtaPreferenceIcon(Icons.Rounded.Description, tint = EtaPreferenceColors.Blue) },
                         onClick = { onNavigate(AppRoute.LinuxFiles(selectedDistribution.wireName)) },
+                    )
+                    EtaPreferenceDivider(hasLeading = true)
+                    val magpieSummary = when {
+                        magpieSnapshot.runState == MagpieRunState.RUNNING_MANAGED ||
+                            magpieSnapshot.runState == MagpieRunState.RUNNING_EXTERNAL ->
+                            stringResource(R.string.magpie_status_running)
+                        magpieSnapshot.installed ->
+                            stringResource(R.string.magpie_status_stopped)
+                        else -> stringResource(R.string.magpie_entry_summary)
+                    }
+                    EtaArrowPreference(
+                        title = stringResource(R.string.magpie_title),
+                        summary = magpieSummary,
+                        startAction = {
+                            Box(
+                                modifier = Modifier.size(EtaPreferenceDefaults.IconSize),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_magpie),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(22.dp),
+                                    tint = MiuixTheme.colorScheme.primary,
+                                )
+                            }
+                        },
+                        onClick = { onNavigate(AppRoute.LocalMagpie) },
                     )
                 }
             }
