@@ -120,6 +120,9 @@ internal data class SubagentProfile(
         private val ALWAYS_FORBIDDEN = setOf(
             "memory_write",
             "character_memory_write",
+            "mind_update",
+            "mind_write_brief",
+            "mind_forget",
             "skills_install_from_github",
             "terminal_daemon",
         )

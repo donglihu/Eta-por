@@ -25,6 +25,8 @@ import io.github.mangi.eta.agent.device.BoundedRootCommandExecutor
 import io.github.mangi.eta.agent.model.AgentModelClient
 import io.github.mangi.eta.agent.model.AgentHttpClient
 import io.github.mangi.eta.agent.device.LocalNetworkPermission
+import io.github.mangi.eta.agent.mind.MindToolsExecutor
+import io.github.mangi.eta.agent.model.AgentMindToolCatalog
 import io.github.mangi.eta.agent.media.ModelImageBudget
 import io.github.mangi.eta.agent.web.AgentWebTools
 import io.github.mangi.eta.agent.web.WebHttpTransport
@@ -194,6 +196,11 @@ internal class AgentLocalTools(
         logger = logger,
         root = rootCommandExecutor,
         rootAvailable = rootAvailable,
+    )
+    private val mindTools = MindToolsExecutor(
+        context = context,
+        memoryToolsEnabled = memoryToolsEnabled,
+        writable = memoryWritable,
     )
     private val imageTools = AgentImageTools(context, rootCommandExecutor, rootAvailable, imageBudgetProvider)
     private val webTools = AgentWebTools(
@@ -492,6 +499,7 @@ internal class AgentLocalTools(
                 in AgentFileToolCatalog.names -> terminalToolResult { terminalController.fileToolResult(toolCall.name, args) }
                 "memory_get" -> textResult(memoryGet(args))
                 "memory_write" -> textResult(memoryWrite(args))
+                in AgentMindToolCatalog.names -> textResult(mindTools.execute(toolCall.name, args))
                 io.github.mangi.eta.agent.model.AgentExpertToolCatalog.TOOL_NAME -> textResult(expertManage(args))
                 "skills_list" -> textResult(skillsList(args))
                 "skills_manage" -> textResult(skillsManage(args))
@@ -575,7 +583,7 @@ internal class AgentLocalTools(
     }
 
     private fun memoryToolPermissionError(toolName: String): AgentModelClient.ToolResult? {
-        if (toolName == "memory_write" && !memoryWritable) {
+        if ((toolName == "memory_write" || toolName in AgentMindToolCatalog.writeNames) && !memoryWritable) {
             return AgentModelClient.ToolResult(
                 content = errorResult("REAL_MEMORY_READ_ONLY", "角色会话的现实记忆只读；剧情请使用角色记忆工具"),
                 sensitive = true,
@@ -2441,7 +2449,7 @@ internal class AgentLocalTools(
         val DEVICE_TOOL_NAMES =
             DEVICE_DIRECT_TOOL_NAMES + DEVICE_SENSITIVE_READ_TOOL_NAMES +
                 DEVICE_SENSITIVE_ACTION_TOOL_NAMES
-        val MEMORY_TOOL_NAMES = setOf("memory_get", "memory_write")
+        val MEMORY_TOOL_NAMES = setOf("memory_get", "memory_write") + AgentMindToolCatalog.names
     }
 }
 

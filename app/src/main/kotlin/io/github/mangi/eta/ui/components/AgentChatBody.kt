@@ -134,6 +134,15 @@ import io.github.mangi.eta.ui.model.ToolToggleItem
 import io.github.mangi.eta.ui.model.AgentContextUsageUi
 import io.github.mangi.eta.ui.model.PlanStepUi
 import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_GOAL
+import io.github.mangi.eta.ui.model.ProactiveConversationLeadUi
+import io.github.mangi.eta.ui.model.ProactiveDispatchUi
+import io.github.mangi.eta.ui.model.ProactiveHomeCallbacks
+import io.github.mangi.eta.ui.model.QuietDeskFocusOverviewUi
+import io.github.mangi.eta.ui.components.chat.ProactiveLeadActionBlock
+import io.github.mangi.eta.ui.components.chat.ProactiveOriginAndBriefSheet
+import io.github.mangi.eta.ui.components.chat.ProactiveOriginMarker
+import io.github.mangi.eta.ui.components.chat.QuietDeskFocusSubtitle
+import io.github.mangi.eta.ui.components.chat.QuietDeskNoteList
 import io.github.mangi.eta.ui.model.AgentMessageUi
 import io.github.mangi.eta.ui.model.MessageReferenceUi
 import io.github.mangi.eta.ui.model.AgentModelPickerUiState
@@ -270,6 +279,10 @@ internal fun AgentChatBody(
     /** 草稿键（会话 id）：转给输入框，让未发送的文字按会话存下来。 */
     draftKey: String? = null,
     isDrawerOpen: Boolean = false,
+    proactiveLead: ProactiveConversationLeadUi? = null,
+    quietDeskDispatches: List<ProactiveDispatchUi> = emptyList(),
+    focusOverview: QuietDeskFocusOverviewUi = QuietDeskFocusOverviewUi(),
+    proactiveCallbacks: ProactiveHomeCallbacks = ProactiveHomeCallbacks.Empty,
     searchJump: SearchJumpUiState? = null,
     onSearchJumpConsumed: () -> Unit = {},
     resumableRun: ResumableRunUiState? = null,
@@ -454,6 +467,10 @@ internal fun AgentChatBody(
             visibleMessages = visibleMessages,
             draftKey = draftKey,
             hasMessages = visibleMessages.isNotEmpty(),
+            proactiveLead = proactiveLead,
+            quietDeskDispatches = quietDeskDispatches,
+            focusOverview = focusOverview,
+            proactiveCallbacks = proactiveCallbacks,
             onOpenModelProviders = onOpenModelProviders,
             scrollState = scrollState,
             input = input,
@@ -616,6 +633,10 @@ private fun AgentChatScaffold(
     draftKey: String? = null,
     visibleMessages: List<AgentChatMessageUi>,
     hasMessages: Boolean,
+    proactiveLead: ProactiveConversationLeadUi? = null,
+    quietDeskDispatches: List<ProactiveDispatchUi> = emptyList(),
+    focusOverview: QuietDeskFocusOverviewUi = QuietDeskFocusOverviewUi(),
+    proactiveCallbacks: ProactiveHomeCallbacks = ProactiveHomeCallbacks.Empty,
     /** 未接入模型时的「去接入」入口：一路透传到空状态卡与输入框提示条。 */
     onOpenModelProviders: () -> Unit = {},
     scrollState: LazyListState,
@@ -888,6 +909,9 @@ private fun AgentChatScaffold(
                         onSuggestionClick = onSuggestionClick,
                         modelReady = modelPickerState.hasUsableModel,
                         onOpenModelProviders = onOpenModelProviders,
+                        quietDeskDispatches = quietDeskDispatches,
+                        focusOverview = focusOverview,
+                        proactiveCallbacks = proactiveCallbacks,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(bottom = bottomPadding),
@@ -899,6 +923,8 @@ private fun AgentChatScaffold(
                         isStreaming = isStreaming,
                         bottomInset = bottomPadding,
                         conversationKey = draftKey.orEmpty(),
+                        proactiveLead = proactiveLead,
+                        proactiveCallbacks = proactiveCallbacks,
                         onSubmit = onSubmit,
                         onCardEditingChanged = { cardInputActive = it },
                         cardEditing = cardInputActive,
@@ -939,6 +965,8 @@ internal fun AgentConversationMessages(
     bottomInset: Dp,
     /** 当前会话 key：审批卡按它做归属过滤，新会话不吃上一会话的卡。 */
     conversationKey: String = "",
+    proactiveLead: ProactiveConversationLeadUi? = null,
+    proactiveCallbacks: ProactiveHomeCallbacks = ProactiveHomeCallbacks.Empty,
     /** 问答卡选完后要把结果当成一条新用户消息提交，才能推动下一轮。 */
     onSubmit: ((String) -> Unit)? = null,
     /** 卡内是否正在输入：宿主据此收起底部输入框。 */
@@ -1014,7 +1042,20 @@ internal fun AgentConversationMessages(
     val elsewhereApprovalCount = pendingApprovals.count {
         !it.expired() && it.conversationKey.isNotBlank() && it.conversationKey != conversationKey
     }
-    val bottomItemIndex = timelineEntries.size + visibleApprovalCount + elsewhereApprovalCount
+    val proactiveHeaderItemCount = if (!assistantOverlay && proactiveLead != null) 1 else 0
+    val bottomItemIndex = timelineEntries.size + visibleApprovalCount + elsewhereApprovalCount + proactiveHeaderItemCount
+    val openingProactiveReplyId = remember(visibleMessages, proactiveLead, isStreaming, assistantOverlay) {
+        if (assistantOverlay || proactiveLead == null) {
+            null
+        } else {
+            val openingSegment = visibleMessages.takeWhile { it !is UserMessageUi }
+            val openingAgentReply = openingSegment.filterIsInstance<AgentMessageUi>().lastOrNull()
+            openingAgentReply?.takeIf { !it.isStreaming }?.id
+        }
+    }
+    var showProactiveSheet by remember { mutableStateOf(false) }
+    var sheetIncludeOrigin by remember { mutableStateOf(true) }
+    var sheetBriefSlug by remember { mutableStateOf<String?>(null) }
     // 进入/切换会话后落到最新一条：从胶囊、通知跳进来时也能直接看到最新回复，
     // 不用再手动点那个"到底部"箭头。只在进入时跳一次，之后用户往上翻历史不会被拽回来。
     var didJumpToLatest by remember { mutableStateOf(false) }
@@ -1252,6 +1293,18 @@ internal fun AgentConversationMessages(
             ),
             overscrollEffect = null,
         ) {
+            if (!assistantOverlay && proactiveLead != null) {
+                item(key = "proactive_origin_marker") {
+                    ProactiveOriginMarker(
+                        lead = proactiveLead,
+                        onClick = {
+                            sheetIncludeOrigin = true
+                            sheetBriefSlug = proactiveLead.briefSlug
+                            showProactiveSheet = true
+                        },
+                    )
+                }
+            }
             items(
                 items = timelineEntries,
                 key = { it.key },
@@ -1273,6 +1326,7 @@ internal fun AgentConversationMessages(
                 when (entry) {
                     is AgentTimelineEntry.Message -> {
                         val message = entry.message
+                        Column(modifier = entryModifier) {
                         ChatMessageItem(
                             message = message,
                             assistantOverlay = assistantOverlay,
@@ -1298,8 +1352,20 @@ internal fun AgentConversationMessages(
                             onSelectReplyCandidate = onSelectReplyCandidate,
                             onEditGeneratedImage = if (!assistantOverlay) onEditGeneratedImage else null,
                             onForkMessage = onForkMessage,
-                            modifier = entryModifier,
+                            modifier = Modifier,
                         )
+                        if (!assistantOverlay && proactiveLead != null && message.id == openingProactiveReplyId) {
+                            ProactiveLeadActionBlock(
+                                lead = proactiveLead,
+                                callbacks = proactiveCallbacks,
+                                onOpenBrief = { slug ->
+                                    sheetIncludeOrigin = false
+                                    sheetBriefSlug = slug
+                                    showProactiveSheet = true
+                                },
+                            )
+                        }
+                        }
                     }
 
                     is AgentTimelineEntry.WorkProcess -> {
@@ -1422,6 +1488,17 @@ internal fun AgentConversationMessages(
                         .height(1.dp),
                 )
             }
+        }
+
+        if (!assistantOverlay && proactiveLead != null) {
+            ProactiveOriginAndBriefSheet(
+                show = showProactiveSheet,
+                originSummary = if (sheetIncludeOrigin) proactiveLead.originSummary else "",
+                briefSlug = sheetBriefSlug,
+                loadBrief = proactiveCallbacks.onLoadBrief,
+                exportBrief = proactiveCallbacks.onExportBriefToWorkspace,
+                onDismiss = { showProactiveSheet = false },
+            )
         }
 
         AnimatedVisibility(
@@ -2221,6 +2298,9 @@ private fun EmptyChatState(
     /** 有可用模型才显示建议词；没模型时先解决「发不出去」的问题。 */
     modelReady: Boolean,
     onOpenModelProviders: () -> Unit,
+    quietDeskDispatches: List<ProactiveDispatchUi> = emptyList(),
+    focusOverview: QuietDeskFocusOverviewUi = QuietDeskFocusOverviewUi(),
+    proactiveCallbacks: ProactiveHomeCallbacks = ProactiveHomeCallbacks.Empty,
     modifier: Modifier = Modifier,
 ) {
     val character = LocalRoleplayChat.current
@@ -2282,6 +2362,23 @@ private fun EmptyChatState(
                     text = "先接入一个模型",
                     style = MiuixTheme.textStyles.headline1,
                     color = MiuixTheme.colorScheme.onSurface,
+                )
+            }
+
+            if (quietDeskDispatches.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(18.dp))
+                QuietDeskNoteList(
+                    dispatches = quietDeskDispatches,
+                    compact = false,
+                    onOpenDispatch = proactiveCallbacks.onOpenDispatch,
+                    onDismissDispatch = proactiveCallbacks.onDismissDispatch,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+            } else if (modelReady) {
+                QuietDeskFocusSubtitle(
+                    activeCount = focusOverview.activeCount,
+                    onClick = {},
+                    modifier = Modifier.padding(top = 14.dp),
                 )
             }
 

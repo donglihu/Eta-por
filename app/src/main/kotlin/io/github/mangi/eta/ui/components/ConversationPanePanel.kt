@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.ui.app.rememberDeviceCapabilities
 import io.github.mangi.eta.ui.model.ConversationPaneUiState
+import io.github.mangi.eta.ui.model.ProactiveDispatchUi
 import io.github.mangi.eta.ui.model.ConversationSummaryUi
 import io.github.mangi.eta.ui.onboarding.OnboardingKeys
 import io.github.mangi.eta.ui.onboarding.tourAnchor
@@ -118,6 +119,56 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.window.WindowListPopup
+
+@Composable
+private fun ProactiveInboxRow(
+    item: ProactiveDispatchUi,
+    onClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(colors.primary),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MiuixTheme.textStyles.body2,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.preview.isNotBlank()) {
+                Text(
+                    text = item.preview,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = colors.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            text = "×",
+            color = colors.onSurfaceVariantActions,
+            modifier = Modifier
+                .padding(horizontal = 8.dp)
+                .clickable(role = Role.Button, onClick = onDismiss),
+        )
+    }
+}
 
 private object ConversationPanelMetrics {
     val PaneHorizontalPadding = 16.dp
@@ -180,6 +231,7 @@ internal fun ConversationPanePanel(
     onRenameCategory: (String, String) -> Unit,
     onMoveCategory: (String, Int) -> Unit,
     onDeleteCategoryConfirmed: (String) -> Unit,
+    onRequestCloseDrawer: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // state.conversations 已由 AgentAppState 按标题、预览与消息内容过滤。
@@ -188,6 +240,7 @@ internal fun ConversationPanePanel(
     val recentOpened = state.recentOpenedIds
         .mapNotNull { id -> state.conversations.firstOrNull { it.id == id } }
     var batchMode by remember { mutableStateOf(false) }
+    val proactiveInbox = if (query.isBlank() && !batchMode) state.proactiveDispatches.take(3) else emptyList()
     var autoPositionedOnFirstReveal by rememberSaveable { mutableStateOf(false) }
     // 侧栏内联分类：新建/重命名共用一个输入对话框，不再跳分类页。
     var categoryEditing by remember { mutableStateOf<CategoryEditTarget?>(null) }
@@ -391,6 +444,28 @@ internal fun ConversationPanePanel(
                 verticalArrangement = Arrangement.spacedBy(ConversationPanelMetrics.RowGap),
                 overscrollEffect = null,
             ) {
+                if (proactiveInbox.isNotEmpty()) {
+                    item(key = "section-proactive-inbox") {
+                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            Text(
+                                text = stringResource(R.string.mind_inbox_section_title),
+                                style = MiuixTheme.textStyles.body2,
+                                fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                            proactiveInbox.forEach { dispatch ->
+                                ProactiveInboxRow(
+                                    item = dispatch,
+                                    onClick = {
+                                        state.onOpenProactiveDispatch(dispatch)
+                                        onRequestCloseDrawer()
+                                    },
+                                    onDismiss = { state.onDismissProactiveDispatch(dispatch.id) },
+                                )
+                            }
+                        }
+                    }
+                }
                 if (query.isBlank() && !batchMode && recentOpened.isNotEmpty()) {
                     item(key = "recent-opened") {
                         RecentOpenedSection(

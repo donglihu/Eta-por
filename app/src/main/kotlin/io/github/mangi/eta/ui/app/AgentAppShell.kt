@@ -157,6 +157,11 @@ internal fun AgentAppShell(
             ),
             topBar = {
                 if (currentRoute !is AppRoute.Settings) {
+                    val isPaneOpen = conversationPaneController.isOpen ||
+                        conversationPaneController.isRevealed
+                    val showProactiveDot = currentRoute is AppRoute.Home &&
+                        !isPaneOpen &&
+                        conversationPaneState?.proactiveDispatches?.isNotEmpty() == true
                     TopBarBackdrop(backdrop) {
                         AgentTopBar(
                             route = currentRoute,
@@ -164,6 +169,7 @@ internal fun AgentAppShell(
                             color = topBarColor,
                             onBack = onBack,
                             onOpenConversationPane = openConversationPane,
+                            showProactiveDot = showProactiveDot,
                             onNewConversation = onNewConversation,
                             onOpenTerminal = onOpenTerminal,
                             onLaunchKimiWeb = onLaunchKimiWeb,
@@ -278,17 +284,28 @@ private fun AgentTopBar(
     onOpenCharacter: () -> Unit,
     conversationStatus: (@Composable () -> Unit)?,
     conversationTrimmed: Pair<Int, Int>?,
+    showProactiveDot: Boolean = false,
 ) {
     val isHome = route is AppRoute.Home
     val navigationIcon: @Composable () -> Unit = {
         if (isHome) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onOpenConversationPane) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ShortText,
-                        modifier = Modifier.size(24.dp),
-                        contentDescription = stringResource(R.string.action_conversation_history),
-                    )
+                    Box {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ShortText,
+                            modifier = Modifier.size(24.dp),
+                            contentDescription = stringResource(R.string.action_conversation_history),
+                        )
+                        if (showProactiveDot) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(6.dp)
+                                    .background(MiuixTheme.colorScheme.primary, CircleShape),
+                            )
+                        }
+                    }
                 }
                 // 语音播报放在会话列表右边：两者都在左起第一个位置会互相压住。
                 SpeechAutoReadToggle()

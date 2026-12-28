@@ -27,6 +27,7 @@ import io.github.mangi.eta.agent.model.ConversationTitleGenerator
 import io.github.mangi.eta.agent.model.ConversationTitlePolicy
 import io.github.mangi.eta.agent.model.AgentFileReferencePolicy
 import io.github.mangi.eta.agent.model.AgentFileReferencePromptCodec
+import io.github.mangi.eta.agent.mind.MindPulseCoordinator
 import io.github.mangi.eta.agent.model.AgentModelClient
 import io.github.mangi.eta.agent.model.ModelTestDetail
 import io.github.mangi.eta.agent.model.ModelTestResult
@@ -53,6 +54,13 @@ import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.db.ConversationCategoryEntity
+import io.github.mangi.eta.data.db.MindProactiveDispatchEntity
+import io.github.mangi.eta.data.mind.MindMarkdownStructuredCodec
+import io.github.mangi.eta.data.mind.MindSettings
+import io.github.mangi.eta.data.mind.MindVaultRepository
+import io.github.mangi.eta.data.mind.MindVolume
+import io.github.mangi.eta.data.mind.PendingActionProposal
+import io.github.mangi.eta.data.mind.ProactiveDispatchStatus
 import io.github.mangi.eta.data.model.ModelReasoningCapabilities
 import io.github.mangi.eta.data.model.ProviderSetting
 import io.github.mangi.eta.data.model.ReasoningEffort
@@ -65,6 +73,13 @@ import io.github.mangi.eta.data.repository.ProviderRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import io.github.mangi.eta.ui.app.AgentCommands
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
+import io.github.mangi.eta.ui.model.MindBriefReaderUi
+import io.github.mangi.eta.ui.model.MindBriefSummaryUi
+import io.github.mangi.eta.ui.model.ProactiveConversationLeadUi
+import io.github.mangi.eta.ui.model.ProactiveDispatchUi
+import io.github.mangi.eta.ui.model.ProactiveHomeCallbacks
+import io.github.mangi.eta.ui.model.ProactivePendingActionUi
+import io.github.mangi.eta.ui.model.QuietDeskFocusOverviewUi
 import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_GOAL
 import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_NORMAL
 import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_PLAN
@@ -121,6 +136,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -360,7 +377,31 @@ internal class AgentAppState(
     private fun runIdForSelectedConversation(): String? =
         conversationRuns.runIdOf(selectedConversationId)
 
+    private var latestUnreadProactiveDispatches: List<ProactiveDispatchUi> = emptyList()
+    private var latestFocusOverview: QuietDeskFocusOverviewUi = QuietDeskFocusOverviewUi()
+    private var mindDispatchesById: Map<String, MindProactiveDispatchEntity> = emptyMap()
+    private var mindDispatchesByConversationId: Map<String, MindProactiveDispatchEntity> = emptyMap()
+    private var locallyDismissedDispatchIds: Set<String> = emptySet()
+    private var busyPendingActionDispatchIds: Set<String> = emptySet()
+    private var pendingActionResultMessages: Map<String, String> = emptyMap()
+    private val proactiveHomeCallbacks = ProactiveHomeCallbacks(
+        onOpenDispatch = ::openProactiveDispatch,
+        onDismissDispatch = ::dismissProactiveDispatch,
+        onMuteDispatchTopic = ::muteProactiveDispatchTopic,
+        onApprovePendingAction = ::approveProactivePendingAction,
+        onRejectPendingAction = ::rejectProactivePendingAction,
+        onLoadBrief = ::loadProactiveBrief,
+        onExportBriefToWorkspace = ::exportProactiveBriefToWorkspace,
+    )
+    private val onOpenProactiveDispatchFromPane: (ProactiveDispatchUi) -> Unit = { item ->
+        openProactiveDispatch(item.id)
+    }
+    private val onDismissProactiveDispatchFromPane: (String) -> Unit = { dispatchId ->
+        dismissProactiveDispatch(dispatchId)
+    }
+
     init {
+        observeMindProactiveState()
         RunControl.observe { state -> runControlState = state }
         refreshConversationSummaries()
         observeRuntimeSelection()
@@ -1049,21 +1090,35 @@ internal class AgentAppState(
             conversationTitles = conversationTitles + (conversationId to payload.title)
         }
         conversationRuns.bind(runId, conversationId)
+        val isAgentInitiated = payload.agentInitiated && payload.userText.isBlank()
+        val baseState = if (isAgentInitiated) {
+            existingState
+        } else {
+            ExternalConversationHistory.appendUser(existingState, runId, payload.userText)
+        }
+        val proactiveLead = if (payload.agentInitiated || payload.dispatchId != null) {
+            buildProactiveLeadFromArchivePayload(payload, existingState.proactiveLead)
+        } else {
+            existingState.proactiveLead
+        }
         updateConversation(
             conversationId,
-            ExternalConversationHistory.appendUser(existingState, runId, payload.userText).copy(
+            baseState.copy(
                 input = "",
                 isStreaming = true,
                 thinkingEnabled = archivedEffort.enablesReasoning,
                 reasoningEffort = archivedEffort,
                 pendingImages = emptyList(),
+                proactiveLead = proactiveLead,
                 messages = existingState.messages +
-                    UserMessageUi(
-                        id = "user-$runId",
-                        content = payload.userText,
-                        images = archivedRun.userImagePreviews,
-                        createdAt = System.currentTimeMillis(),
-                    ) +
+                    (if (isAgentInitiated) emptyList() else listOf(
+                        UserMessageUi(
+                            id = "user-$runId",
+                            content = payload.userText,
+                            images = archivedRun.userImagePreviews,
+                            createdAt = System.currentTimeMillis(),
+                        ),
+                    )) +
                     AgentMessageUi(
                         id = "assistant-$runId",
                         content = "",
@@ -1963,7 +2018,12 @@ internal class AgentAppState(
             }
         }
         conversationPaneState = conversationPaneState.copy(
-            recentOpenedIds = recentOpenedIds,selectedConversationId = conversationId)
+            recentOpenedIds = recentOpenedIds, selectedConversationId = conversationId,
+            proactiveDispatches = latestUnreadProactiveDispatches.take(3),
+            onOpenProactiveDispatch = onOpenProactiveDispatchFromPane,
+            onDismissProactiveDispatch = onDismissProactiveDispatchFromPane,
+        )
+        homeState = decorateWithProactiveState(conversationId, homeState)
         persistConversations()
     }
 
@@ -4373,6 +4433,423 @@ internal class AgentAppState(
                 }
             }.also { persistenceJob = it }
         }
+    }
+
+    private fun observeMindProactiveState() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                SettingsDataStore.init(appContext)
+                MindPulseCoordinator.initialize(appContext)
+            }.onFailure { throwable ->
+                AndroidAgentLogger.warnThrottled("mind_ui_init_failed") {
+                    "Mind proactive UI init failed: type=${throwable.safeLogType()}"
+                }
+            }
+            val dao = runCatching { io.github.mangi.eta.data.db.EtaDatabase.get(appContext).mindDao() }.getOrNull() ?: return@launch
+            val settingsFlow = runCatching { SettingsDataStore.mindSettingsFlow() }.getOrNull() ?: return@launch
+            combine(
+                settingsFlow,
+                dao.observeUnreadDispatches(limit = 10),
+                dao.observeRecentDispatches(limit = 60),
+                MindVaultRepository.pulseRunState,
+            ) { settings, unreadEntities, recentEntities, _ ->
+                projectMindProactiveSnapshot(settings, unreadEntities, recentEntities)
+            }.collectLatest { snapshot ->
+                withContext(Dispatchers.Main.immediate) {
+                    applyMindProactiveSnapshot(snapshot)
+                }
+            }
+        }
+    }
+
+    private data class MindProactiveSnapshot(
+        val unreadDispatches: List<ProactiveDispatchUi>,
+        val focusOverview: QuietDeskFocusOverviewUi,
+        val dispatchesById: Map<String, MindProactiveDispatchEntity>,
+        val dispatchesByConversationId: Map<String, MindProactiveDispatchEntity>,
+    )
+
+    private fun projectMindProactiveSnapshot(
+        settings: MindSettings,
+        unreadEntities: List<MindProactiveDispatchEntity>,
+        recentEntities: List<MindProactiveDispatchEntity>,
+    ): MindProactiveSnapshot {
+        val byId = LinkedHashMap<String, MindProactiveDispatchEntity>()
+        val byConvId = LinkedHashMap<String, MindProactiveDispatchEntity>()
+        recentEntities.forEach { entity ->
+            byId[entity.id] = entity
+            resolveDispatchTargetConversationId(entity)?.let { convId ->
+                byConvId.putIfAbsent(convId, entity)
+            }
+            entity.conversationId?.takeIf { it.isNotBlank() }?.let { convId ->
+                byConvId.putIfAbsent(convId, entity)
+            }
+        }
+        if (!settings.enabled) {
+            return MindProactiveSnapshot(
+                unreadDispatches = emptyList(),
+                focusOverview = QuietDeskFocusOverviewUi(),
+                dispatchesById = byId,
+                dispatchesByConversationId = byConvId,
+            )
+        }
+        val unreadUi = unreadEntities.map { entity ->
+            ProactiveDispatchUi(
+                id = entity.id,
+                topicKey = entity.topicKey,
+                title = entity.title,
+                preview = entity.preview,
+                originSummary = entity.originSummary,
+                briefSlug = entity.briefSlug?.takeIf { it.isNotBlank() },
+                targetConversationId = resolveDispatchTargetConversationId(entity),
+                createdAtMs = entity.createdAt,
+            )
+        }
+        val activeTopics = runCatching {
+            val focusSnap = MindVaultRepository.snapshot(appContext, MindVolume.FOCUS)
+            val doc = MindMarkdownStructuredCodec.parse(focusSnap.content)
+            doc.findSection(MindMarkdownStructuredCodec.FOCUS_SECTION_ACTIVE)
+                ?.items
+                ?.mapNotNull { item -> item.text.trim().takeIf { it.isNotEmpty() } }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        val recentBriefs = runCatching {
+            MindVaultRepository.listBriefs(appContext, limit = 5).map { brief ->
+                MindBriefSummaryUi(
+                    slug = brief.slug,
+                    title = brief.title,
+                    summary = brief.summary,
+                    byteSize = brief.byteSize,
+                    updatedAtMs = brief.updatedAtMs,
+                    topicKey = brief.topicKey,
+                )
+            }
+        }.getOrDefault(emptyList())
+        return MindProactiveSnapshot(
+            unreadDispatches = unreadUi,
+            focusOverview = QuietDeskFocusOverviewUi(
+                activeCount = activeTopics.size,
+                activeItems = activeTopics.take(8),
+                recentBriefs = recentBriefs,
+            ),
+            dispatchesById = byId,
+            dispatchesByConversationId = byConvId,
+        )
+    }
+
+    private fun applyMindProactiveSnapshot(snapshot: MindProactiveSnapshot) {
+        mindDispatchesById = snapshot.dispatchesById
+        mindDispatchesByConversationId = snapshot.dispatchesByConversationId
+        latestUnreadProactiveDispatches = snapshot.unreadDispatches.filterNot {
+            it.id in locallyDismissedDispatchIds
+        }
+        latestFocusOverview = snapshot.focusOverview
+        syncActiveProactiveState()
+        conversationPaneState = conversationPaneState.copy(
+            proactiveDispatches = latestUnreadProactiveDispatches.take(3),
+            onOpenProactiveDispatch = onOpenProactiveDispatchFromPane,
+            onDismissProactiveDispatch = onDismissProactiveDispatchFromPane,
+        )
+    }
+
+    private fun syncActiveProactiveState() {
+        val currentId = selectedConversationId
+        if (currentId == null) {
+            homeState = decorateWithProactiveState(null, homeState)
+            return
+        }
+        val currentState = conversationsById[currentId] ?: homeState
+        val decorated = decorateWithProactiveState(currentId, currentState)
+        if (decorated != currentState) {
+            conversationsById = conversationsById + (currentId to decorated)
+        }
+        homeState = decorated
+    }
+
+    private fun resolveDispatchTargetConversationId(entity: MindProactiveDispatchEntity): String? =
+        entity.conversationId?.takeIf { it.isNotBlank() }
+            ?: entity.archiveConversationKey?.takeIf { it.isNotBlank() }?.let { key ->
+                archiveConversationId(AgentRuntimeWire.ETA_MIND_PULSE_HANDOFF_SOURCE, key)
+            }
+
+    private fun decorateWithProactiveState(
+        conversationId: String?,
+        state: AgentChatHomeUiState,
+    ): AgentChatHomeUiState {
+        val resolvedLead = resolveProactiveLead(conversationId, state.proactiveLead)
+        val quietDesk = latestUnreadProactiveDispatches.take(2)
+        val overview = latestFocusOverview
+        if (state.proactiveLead == resolvedLead &&
+            state.quietDeskDispatches == quietDesk &&
+            state.focusOverview == overview &&
+            state.proactiveCallbacks === proactiveHomeCallbacks
+        ) {
+            return state
+        }
+        return state.copy(
+            proactiveLead = resolvedLead,
+            quietDeskDispatches = quietDesk,
+            focusOverview = overview,
+            proactiveCallbacks = proactiveHomeCallbacks,
+        )
+    }
+
+    private fun resolveProactiveLead(
+        conversationId: String?,
+        existing: ProactiveConversationLeadUi?,
+    ): ProactiveConversationLeadUi? {
+        val entity = existing?.dispatchId?.let(mindDispatchesById::get)
+            ?: conversationId?.let(mindDispatchesByConversationId::get)
+        if (entity == null && existing == null) return null
+        val dispatchId = entity?.id ?: existing?.dispatchId
+        val dismissed = (dispatchId != null && dispatchId in locallyDismissedDispatchIds) ||
+            entity?.status == ProactiveDispatchStatus.DISMISSED.wireValue ||
+            existing?.isDismissed == true
+        val proposal = entity?.pendingActionJson?.let(PendingActionProposal::decodeOrNull)
+        val pendingActionUi = when {
+            proposal != null -> ProactivePendingActionUi(
+                id = proposal.id,
+                title = proposal.title,
+                summary = proposal.summary,
+                toolName = proposal.toolName,
+                evidenceBriefSlug = proposal.evidenceBriefSlug?.takeIf { it.isNotBlank() },
+                status = proposal.status,
+                isBusy = dispatchId != null && dispatchId in busyPendingActionDispatchIds,
+                resultMessage = dispatchId?.let(pendingActionResultMessages::get),
+            )
+            existing?.pendingAction != null -> existing.pendingAction.copy(
+                isBusy = dispatchId != null && dispatchId in busyPendingActionDispatchIds,
+                resultMessage = dispatchId?.let(pendingActionResultMessages::get)
+                    ?: existing.pendingAction.resultMessage,
+            )
+            else -> null
+        }
+        return ProactiveConversationLeadUi(
+            dispatchId = dispatchId,
+            originSummary = entity?.originSummary?.takeIf { it.isNotBlank() }
+                ?: existing?.originSummary.orEmpty(),
+            briefSlug = entity?.briefSlug?.takeIf { it.isNotBlank() }
+                ?: existing?.briefSlug?.takeIf { it.isNotBlank() },
+            isDismissed = dismissed,
+            pendingAction = pendingActionUi,
+        )
+    }
+
+    private fun buildProactiveLeadFromArchivePayload(
+        payload: AgentExternalArchivePayload,
+        fallback: ProactiveConversationLeadUi?,
+    ): ProactiveConversationLeadUi {
+        val proposal = PendingActionProposal.decodeOrNull(payload.pendingActionJson)
+        return ProactiveConversationLeadUi(
+            dispatchId = payload.dispatchId ?: fallback?.dispatchId,
+            originSummary = payload.originSummary?.takeIf { it.isNotBlank() }
+                ?: fallback?.originSummary.orEmpty(),
+            briefSlug = payload.briefSlug?.takeIf { it.isNotBlank() }
+                ?: fallback?.briefSlug,
+            isDismissed = fallback?.isDismissed == true,
+            pendingAction = proposal?.let {
+                ProactivePendingActionUi(
+                    id = it.id,
+                    title = it.title,
+                    summary = it.summary,
+                    toolName = it.toolName,
+                    evidenceBriefSlug = it.evidenceBriefSlug?.takeIf { slug -> slug.isNotBlank() },
+                    status = it.status,
+                )
+            } ?: fallback?.pendingAction,
+        )
+    }
+
+    private suspend fun materializeOrSyncProactiveConversation(
+        entity: MindProactiveDispatchEntity,
+        conversationId: String,
+    ) {
+        withContext(Dispatchers.Main.immediate) {
+            mindDispatchesById = mindDispatchesById + (entity.id to entity)
+            mindDispatchesByConversationId = mindDispatchesByConversationId + (conversationId to entity)
+            val existing = conversationsById[conversationId]
+            if (existing == null) {
+                val body = entity.preview.ifBlank { entity.title }
+                val messageId = "assistant-mind-${entity.id}"
+                val transcript = listOf(
+                    AgentModelClient.ConversationMessage(
+                        role = "assistant",
+                        content = body,
+                        messageId = messageId,
+                    ),
+                )
+                val created = emptyChatState(defaultReasoningEffort().enablesReasoning)
+                    .withCurrentReasoningCapabilities()
+                    .copy(
+                        messages = listOf(AgentMessageUi(id = messageId, content = body)),
+                        history = transcript,
+                        journal = transcript,
+                    )
+                conversationTitles = conversationTitles + (conversationId to entity.title)
+                conversationUpdatedAt = conversationUpdatedAt + (conversationId to entity.createdAt)
+                updateConversation(conversationId, created, updateTimestamp = false)
+                refreshConversationSummaries()
+                persistConversations()
+            } else {
+                updateConversation(conversationId, existing, updateTimestamp = false)
+            }
+        }
+    }
+
+    fun openProactiveDispatch(dispatchId: String) {
+        if (dispatchId.isBlank()) return
+        scope.launch {
+            val entity = withContext(Dispatchers.IO) {
+                runCatching { io.github.mangi.eta.data.db.EtaDatabase.get(appContext).mindDao().getDispatch(dispatchId) }.getOrNull()
+            } ?: withContext(Dispatchers.Main.immediate) { mindDispatchesById[dispatchId] } ?: return@launch
+            importArchivedExternalRuns()
+            val conversationId = resolveDispatchTargetConversationId(entity)
+                ?: archiveConversationId(AgentRuntimeWire.ETA_MIND_PULSE_HANDOFF_SOURCE, "mind_dispatch:${entity.id}")
+            materializeOrSyncProactiveConversation(entity, conversationId)
+            ensureConversationLoaded(conversationId)
+            withContext(Dispatchers.Main.immediate) {
+                selectConversation(conversationId)
+            }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    MindPulseCoordinator.markDispatchOpened(appContext, entity.id, conversationId)
+                }
+            }
+        }
+    }
+
+    fun dismissProactiveDispatch(dispatchId: String) {
+        if (dispatchId.isBlank()) return
+        locallyDismissedDispatchIds = locallyDismissedDispatchIds + dispatchId
+        latestUnreadProactiveDispatches = latestUnreadProactiveDispatches.filterNot { it.id == dispatchId }
+        conversationPaneState = conversationPaneState.copy(
+            proactiveDispatches = latestUnreadProactiveDispatches.take(3),
+        )
+        syncActiveProactiveState()
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                MindPulseCoordinator.dismissDispatch(appContext, dispatchId)
+            }.onFailure { throwable ->
+                AndroidAgentLogger.warnThrottled("mind_dispatch_dismiss_failed") {
+                    "Mind proactive dispatch dismiss failed: type=${throwable.safeLogType()}"
+                }
+            }
+        }
+    }
+
+    private fun muteProactiveDispatchTopic(dispatchId: String) {
+        if (dispatchId.isBlank()) return
+        locallyDismissedDispatchIds = locallyDismissedDispatchIds + dispatchId
+        latestUnreadProactiveDispatches = latestUnreadProactiveDispatches.filterNot { it.id == dispatchId }
+        conversationPaneState = conversationPaneState.copy(
+            proactiveDispatches = latestUnreadProactiveDispatches.take(3),
+        )
+        syncActiveProactiveState()
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                MindPulseCoordinator.muteDispatchTopic(appContext, dispatchId)
+            }.onFailure { throwable ->
+                AndroidAgentLogger.warnThrottled("mind_dispatch_mute_failed") {
+                    "Mind proactive dispatch mute failed: type=${throwable.safeLogType()}"
+                }
+            }
+        }
+    }
+
+    private fun approveProactivePendingAction(dispatchId: String) {
+        if (dispatchId.isBlank() || dispatchId in busyPendingActionDispatchIds) return
+        busyPendingActionDispatchIds = busyPendingActionDispatchIds + dispatchId
+        syncActiveProactiveState()
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { MindPulseCoordinator.approvePendingAction(appContext, dispatchId) }
+                    .getOrElse { Result.failure(it) }
+            }
+            val updatedEntity = withContext(Dispatchers.IO) {
+                runCatching { io.github.mangi.eta.data.db.EtaDatabase.get(appContext).mindDao().getDispatch(dispatchId) }.getOrNull()
+            }
+            withContext(Dispatchers.Main.immediate) {
+                busyPendingActionDispatchIds = busyPendingActionDispatchIds - dispatchId
+                if (updatedEntity != null) {
+                    mindDispatchesById = mindDispatchesById + (dispatchId to updatedEntity)
+                    resolveDispatchTargetConversationId(updatedEntity)?.let { convId ->
+                        mindDispatchesByConversationId = mindDispatchesByConversationId + (convId to updatedEntity)
+                    }
+                }
+                val latestStatus = updatedEntity?.pendingActionJson
+                    ?.let(PendingActionProposal::decodeOrNull)
+                    ?.status
+                val feedback = outcome.fold(
+                    onSuccess = { summary ->
+                        summary.trim().ifEmpty {
+                            appContext.getString(R.string.mind_proactive_pending_executed)
+                        }
+                    },
+                    onFailure = { throwable ->
+                        AndroidAgentLogger.warnThrottled("mind_pending_action_approve_failed") {
+                            "Mind pending action approve failed: type=${throwable.safeLogType()}"
+                        }
+                        if (latestStatus == PendingActionProposal.STATUS_EXPIRED) {
+                            appContext.getString(R.string.mind_proactive_pending_expired)
+                        } else {
+                            appContext.getString(R.string.mind_proactive_pending_failed)
+                        }
+                    },
+                )
+                pendingActionResultMessages = pendingActionResultMessages + (dispatchId to feedback)
+                syncActiveProactiveState()
+            }
+        }
+    }
+
+    private fun rejectProactivePendingAction(dispatchId: String) {
+        if (dispatchId.isBlank() || dispatchId in busyPendingActionDispatchIds) return
+        busyPendingActionDispatchIds = busyPendingActionDispatchIds + dispatchId
+        syncActiveProactiveState()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { MindPulseCoordinator.rejectPendingAction(appContext, dispatchId) }
+                    .onFailure { throwable ->
+                        AndroidAgentLogger.warnThrottled("mind_pending_action_reject_failed") {
+                            "Mind pending action reject failed: type=${throwable.safeLogType()}"
+                        }
+                    }
+            }
+            val updatedEntity = withContext(Dispatchers.IO) {
+                runCatching { io.github.mangi.eta.data.db.EtaDatabase.get(appContext).mindDao().getDispatch(dispatchId) }.getOrNull()
+            }
+            withContext(Dispatchers.Main.immediate) {
+                busyPendingActionDispatchIds = busyPendingActionDispatchIds - dispatchId
+                if (updatedEntity != null) {
+                    mindDispatchesById = mindDispatchesById + (dispatchId to updatedEntity)
+                    resolveDispatchTargetConversationId(updatedEntity)?.let { convId ->
+                        mindDispatchesByConversationId = mindDispatchesByConversationId + (convId to updatedEntity)
+                    }
+                }
+                syncActiveProactiveState()
+            }
+        }
+    }
+
+    private suspend fun loadProactiveBrief(slug: String): MindBriefReaderUi? = withContext(Dispatchers.IO) {
+        runCatching {
+            MindVaultRepository.readBrief(appContext, slug)?.let { doc ->
+                MindBriefReaderUi(
+                    slug = doc.slug,
+                    title = doc.title,
+                    summary = doc.summary,
+                    content = doc.content,
+                    updatedAtMs = doc.updatedAtMs,
+                )
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun exportProactiveBriefToWorkspace(slug: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            MindVaultRepository.exportBriefToWorkspace(appContext, slug)
+            slug
+        }.getOrNull()
     }
 
     private companion object {

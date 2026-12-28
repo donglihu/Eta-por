@@ -788,6 +788,11 @@ internal object AgentMemoryRepository {
         return snapshot
     }
 
+    fun replaceAllIfRevision(content: String, expectedRevision: String): AgentMemoryWriteResult {
+        ensureInitialized()
+        return store.replaceAllIfRevision(content, expectedRevision)
+    }
+
     /**
      * 备份恢复专用：用户显式恢复自己的记忆，不受注入预算闸门限制。
      *

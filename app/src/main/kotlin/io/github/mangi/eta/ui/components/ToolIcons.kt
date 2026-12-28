@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ContentPasteGo
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Download
@@ -98,8 +99,11 @@ internal fun iconForTool(toolId: String): ImageVector = when (toolId) {
     "scheduled_tasks", "scheduled_task_update_memo", "scheduled_task_report" -> Icons.Rounded.Schedule
     "image_generation", "image_generation_call", "generate_image", "图像生成" -> Icons.Rounded.Image
     "mcp_call", "MCP 工具" -> Icons.Rounded.Extension
-    "memory_get", "memory_write", "character_memory_get", "character_memory_write" ->
-        Icons.Rounded.Psychology
+    "memory_get", "memory_write", "character_memory_get", "character_memory_write",
+    "mind_read", "mind_update",
+        -> Icons.Rounded.Psychology
+    "mind_write_brief" -> Icons.Rounded.Description
+    "mind_forget" -> Icons.Rounded.Clear
     "press_key" -> Icons.Rounded.KeyboardCommandKey
     "open_system_panel" -> Icons.Rounded.WebAsset
     "read_image" -> Icons.Rounded.Image

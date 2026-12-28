@@ -64,7 +64,10 @@ internal object AgentToolCatalog {
                 githubInstall = skillGitHubInstall,
                 authoring = memoryWritable,
             )
-            if (memoryTools) AgentMemoryToolCatalog.appendTo(tools, writable = memoryWritable)
+            if (memoryTools) {
+                AgentMemoryToolCatalog.appendTo(tools, writable = memoryWritable)
+                AgentMindToolCatalog.appendTo(tools, writable = memoryWritable)
+            }
             // 定时任务管理工具：会写全局任务表，因此与 memory_write 同档，只给可写记忆的主对话。
             if (memoryWritable) {
                 io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.appendManageTool(tools)

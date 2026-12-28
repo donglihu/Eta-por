@@ -1,9 +1,15 @@
 package io.github.mangi.eta.agent.runtime
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityKeeper
+import io.github.mangi.eta.agent.browser.AgentBrowserSession
 import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
+import io.github.mangi.eta.agent.mind.MindPulseSandboxRegistry
+import io.github.mangi.eta.agent.mind.ProactiveActionGate
 import io.github.mangi.eta.agent.model.AgentConversationCodec
+import io.github.mangi.eta.agent.model.AgentMindToolCatalog
 import io.github.mangi.eta.agent.model.AgentConversationToolCatalog
 import io.github.mangi.eta.agent.tool.ConversationHistoryTool
 import io.github.mangi.eta.data.db.EtaDatabase
@@ -112,6 +118,9 @@ internal class AgentRuntimeRunExecutor(
         var toolExecutor: AutoCloseable? = null
         var toolsBinding: AgentRunController.ResourceBinding? = null
         var browserRunBinding: AutoCloseable? = null
+        var isolatedProactiveBrowser: AgentBrowserSession? = null
+        val proactiveBrowserDisposeRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+        var pulseGate: ProactiveActionGate? = null
         var response: AgentModelClient.ModelResponse.Text? = null
         var cancelled = false
         var roleplayRun = false
@@ -169,6 +178,11 @@ internal class AgentRuntimeRunExecutor(
                 ?.takeIf { it.source == AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE }
                 ?.let { AgentExternalArchivePayload.from(it.payload)?.adapterPayload }
                 ?.let(io.github.mangi.eta.agent.scheduler.ScheduledTaskRunContext::fromAdapterPayload)
+            val isMindPulseRun = request.handoff?.source == AgentRuntimeWire.ETA_MIND_PULSE_HANDOFF_SOURCE
+            if (isMindPulseRun) {
+                pulseGate = MindPulseSandboxRegistry.get(request.runId)?.gate
+                    ?: ProactiveActionGate(initiallyTainted = true)
+            }
             val conversationId = uiPayload?.conversationId
                 ?.takeIf { it.isNotBlank() }
             memoryConversationId = conversationId
@@ -233,7 +247,7 @@ internal class AgentRuntimeRunExecutor(
             timing.stage("root_probe", mark)
             mark = stageMark()
             val pendingSkillConflict = PendingSkillConflictCapabilityParser.parse(request.history)
-            val mcpSnapshot = if (scheduledRunContext?.capabilities?.mcpTools == false) {
+            val mcpSnapshot = if (isMindPulseRun || scheduledRunContext?.capabilities?.mcpTools == false) {
                 // 任务显式关掉 MCP：连快照都不加载，省掉一次全量工具枚举。
                 McpRunSnapshot.EMPTY
             } else {
@@ -295,8 +309,26 @@ internal class AgentRuntimeRunExecutor(
             mark = stageMark()
             // 浏览器引擎 2.0 把会话收归 BrowserSessionRegistry；本地沿用旧版「全局单一会话」语义，统一用 MANUAL 键。
             val browserKey = BrowserSessionRegistry.MANUAL_SESSION_KEY
-            browserRunBinding = BrowserSessionRegistry.acquireRun(browserKey, request.runId)
-            val browserSession = BrowserSessionRegistry.get(browserKey)
+            val browserSession = if (isMindPulseRun) {
+                AgentBrowserSession(
+                    onIdle = {
+                        if (proactiveBrowserDisposeRequested.get()) {
+                            Handler(Looper.getMainLooper()).post {
+                                runCatching {
+                                    if (isolatedProactiveBrowser?.releaseIdlePage(dispose = true) == true) {
+                                        io.github.mangi.eta.agent.browser.BrowserWebViewController
+                                            .clearIsolatedProfileData(ProactiveActionGate.ISOLATED_BROWSER_PROFILE)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    isolatedProfileName = ProactiveActionGate.ISOLATED_BROWSER_PROFILE,
+                ).also { isolatedProactiveBrowser = it }
+            } else {
+                browserRunBinding = BrowserSessionRegistry.acquireRun(browserKey, request.runId)
+                BrowserSessionRegistry.get(browserKey)
+            }
             val executor = AgentLocalTools(
                 context = appContext,
                 logger = AndroidAgentLogger,
@@ -410,8 +442,9 @@ internal class AgentRuntimeRunExecutor(
             mark = stageMark()
             // 手动压缩复用主会话工具目录以保持 Provider 前缀缓存，必须暴露与 OP_CHAT 一致的 conversation_history。
             val historyTool = if (
-                request.operation == AgentRuntimeWire.OP_CHAT ||
-                request.operation == AgentRuntimeWire.OP_COMPACT
+                !isMindPulseRun &&
+                (request.operation == AgentRuntimeWire.OP_CHAT ||
+                request.operation == AgentRuntimeWire.OP_COMPACT)
             ) {
                 val id = conversationId
                 if (id != null) {
@@ -432,7 +465,7 @@ internal class AgentRuntimeRunExecutor(
                 }
             } else null
             val subagentAllowed = {
-                request.config.subagentTools && currentPermissions().subagentTools
+                !isMindPulseRun && request.config.subagentTools && currentPermissions().subagentTools
             }
             val subagentExecutor = SubagentExecutor(
                 // 子代理会话按「对话」隔离；无对话（外部入口）时退回 runId。
@@ -482,8 +515,10 @@ internal class AgentRuntimeRunExecutor(
             // ① 未开 GUI 时摘掉所有会接管屏幕的工具——只在执行层拒绝不够，模型仍会看到 schema 反复尝试；
             // ② 摘掉 scheduled_tasks 管理工具——它由 AgentToolCatalog 在常规对话里统一注入，
             //    无人值守运行不该有它，否则任务能自我繁殖（执行层也拒，但目录侧先摘更省 token）。
-            val scheduledToolFilter: ((JSONArray) -> JSONArray)? =
-                if (scheduledRunContext != null) {
+            val pulseFilter = pulseGate?.let { gate -> { sourceTools: JSONArray -> gate.filterTools(sourceTools) } }
+            val scheduledToolFilter: ((JSONArray) -> JSONArray)? = when {
+                pulseFilter != null -> pulseFilter
+                scheduledRunContext != null -> {
                     { sourceTools ->
                         JSONArray().also { filtered ->
                             for (index in 0 until sourceTools.length()) {
@@ -496,10 +531,10 @@ internal class AgentRuntimeRunExecutor(
                             }
                         }
                     }
-                } else {
-                    null
                 }
-            val imageGenEnabled = runBlocking {
+                else -> null
+            }
+            val imageGenEnabled = !isMindPulseRun && runBlocking {
                 runCatching { ImageGenSettingsRepository.settings().enabled }.getOrDefault(false)
             } && request.operation == AgentRuntimeWire.OP_CHAT
             val isVoiceOverlay = request.handoff?.source == AgentRuntimeWire.ETA_VOICE_HANDOFF_SOURCE
@@ -553,11 +588,11 @@ internal class AgentRuntimeRunExecutor(
                 if (characterMemoryTools != null && memoryEnabled) CharacterMemoryTools.appendSchemas(tools)
                 // 管理工具 scheduled_tasks 由 AgentToolCatalog 在常规对话里统一注入（这里再加会重复声明），
                 // 定时任务执行期只补自作用域工具：改记事本、上报结论。
-                if (scheduledRunContext != null) {
+                if (!isMindPulseRun && scheduledRunContext != null) {
                     io.github.mangi.eta.agent.scheduler.ScheduledTaskToolCatalog.appendSelfRunTools(tools)
                 }
             }
-            val runToolExecutor = AgentModelClient.ToolExecutor { call ->
+            val baseRunToolExecutor = AgentModelClient.ToolExecutor { call ->
                 // Runtime 包装的三个前置分支（subagent / history / character_memory）不经过 routingExecutor，
                 // 分发前统一过一次逐工具开关守卫；拒绝码与文案复用 AgentToolGuard 单一定义。
                 AgentToolGuard.rejectionOrNull(call.name)?.let { return@ToolExecutor it }
@@ -608,12 +643,20 @@ internal class AgentRuntimeRunExecutor(
                 } else if (call.name in CharacterMemoryTools.NAMES && characterMemoryTools != null) {
                     characterMemoryTools.execute(call)
                 } else routingExecutor.execute(call).also { result ->
-                    if (call.name == "memory_write") {
+                    if (call.name == "memory_write" || call.name == AgentMindToolCatalog.UPDATE) {
                         runCatching { JSONObject(result.content) }.getOrNull()
-                            ?.takeIf { it.optBoolean("ok") }
+                            ?.takeIf { it.optBoolean("ok") && (call.name == "memory_write" || it.optString("volume") == "memory") }
                             ?.let { ConversationMemoryPins.recordOwnWrite(conversationId, it.optString("revision")) }
                     }
                 }
+            }
+            val activePulseGate = pulseGate
+            val runToolExecutor = if (activePulseGate != null) {
+                AgentModelClient.ToolExecutor { call ->
+                    activePulseGate.executeThroughGate(call, baseRunToolExecutor::execute)
+                }
+            } else {
+                baseRunToolExecutor
             }
             // 专家可以覆盖模型：指定了 provider+model 就用它跑这一轮；
             // 解析失败（模型被删/停用）时退回会话配置，不因为一个过期字段让整轮发不出去。
@@ -644,7 +687,7 @@ internal class AgentRuntimeRunExecutor(
                 compactOnly = request.operation == AgentRuntimeWire.OP_COMPACT,
                 // 按需加载只在这里打开：主 run 的目录最全（约 150 个 schema），收益最大；
                 // 子代理、体验复盘、手动压缩都不参与（理由见 complete 的 KDoc）。
-                toolGroupLoading = request.operation == AgentRuntimeWire.OP_CHAT,
+                toolGroupLoading = request.operation == AgentRuntimeWire.OP_CHAT && !isMindPulseRun,
                 // 快照超限时被丢掉的那部分工具没进任何目录：把说明并进组索引讲一次，
                 // 否则模型会把「单 run 上限」误当成「该 server 只有这么多工具」。
                 mcpTruncationNotice = mcpSnapshot.truncationNotice(),
@@ -779,6 +822,19 @@ internal class AgentRuntimeRunExecutor(
             runCatching { toolsBinding?.close() }
             runCatching { browserRunBinding?.close() }
             runCatching { toolExecutor?.close() }
+            isolatedProactiveBrowser?.let { sessionToDispose ->
+                proactiveBrowserDisposeRequested.set(true)
+                runCatching {
+                    Handler(Looper.getMainLooper()).post {
+                        runCatching {
+                            if (sessionToDispose.releaseIdlePage(dispose = true)) {
+                                io.github.mangi.eta.agent.browser.BrowserWebViewController
+                                    .clearIsolatedProfileData(ProactiveActionGate.ISOLATED_BROWSER_PROFILE)
+                            }
+                        }
+                    }
+                }
+            }
             // 收尾冲刷：onTranscript 走增量节流，最后一次不足阈值的小尾巴不会落库，
             // 崩溃恢复时就会缺最近这一段。这里用会话里的最终 transcript 强制写一次。
             // 只冲刷、不改变返回值，失败只留痕（收尾阶段不应因持久化问题覆盖真实运行结果）。
@@ -819,6 +875,10 @@ internal class AgentRuntimeRunExecutor(
                     "Agent runtime request snapshot failed: type=${throwable.safeLogType()}"
                 )
                 request
+            }
+            .let { snapped ->
+                val gate = pulseGate
+                if (gate != null) enrichPulseArchivePayload(snapped, gate) else snapped
             }
         val committed = session.complete(result) {
             runCatching { checkpointRecorder?.seal() }
@@ -939,6 +999,33 @@ internal class AgentRuntimeRunExecutor(
                 }
             }
     }
+    private fun enrichPulseArchivePayload(
+        request: AgentRuntimeWire.RunRequest,
+        gate: ProactiveActionGate,
+    ): AgentRuntimeWire.RunRequest {
+        val handoff = request.handoff ?: return request
+        val payload = AgentExternalArchivePayload.from(handoff.payload) ?: return request
+        val briefSlug = gate.writtenBriefSlug ?: payload.briefSlug
+        val proposal = gate.pendingProposal?.let { prop ->
+            if (prop.evidenceBriefSlug == null && briefSlug != null) {
+                prop.copy(evidenceBriefSlug = briefSlug)
+            } else {
+                prop
+            }
+        }
+        val pendingJson = proposal?.encode() ?: payload.pendingActionJson
+        if (briefSlug == payload.briefSlug && pendingJson == payload.pendingActionJson) {
+            return request
+        }
+        val updated = payload.copy(
+            briefSlug = briefSlug,
+            pendingActionJson = pendingJson,
+        )
+        return request.copy(
+            handoff = handoff.copy(payload = updated.toJson()),
+        )
+    }
+
     private fun snapshotArchivedEvents(archivedEvents: MutableList<AgentEvent>?): List<AgentEvent> {
         if (archivedEvents == null) return emptyList()
         return synchronized(archivedEvents) { archivedEvents.toList() }

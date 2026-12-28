@@ -553,7 +553,8 @@ private fun SettingsPageContent(
                 EtaPreferenceGroupTitle(stringResource(R.string.settings_section_extensions))
                 EtaPreferenceGroup {
                     EtaArrowPreference(
-                        title = stringResource(R.string.ui_memory_b55ff5),
+                        title = stringResource(R.string.mind_studio_title),
+                        summary = stringResource(R.string.mind_settings_entry_summary),
                         startAction = {
                             EtaPreferenceIcon(
                                 icon = Icons.AutoMirrored.Rounded.MenuBook,

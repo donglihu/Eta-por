@@ -9,13 +9,14 @@ import android.service.notification.StatusBarNotification
 import io.github.mangi.eta.agent.display.dashboard.AgentControlMode
 import io.github.mangi.eta.agent.display.dashboard.AgentLiveActivityBridge
 import io.github.mangi.eta.agent.display.dashboard.AgentLiveCoordinator
+import io.github.mangi.eta.agent.mind.MindPulseCoordinator
 import io.github.mangi.eta.data.repository.NotificationHistoryRepository
 
 class AgentNotificationHistoryService : NotificationListenerService() {
     private val repository by lazy { NotificationHistoryRepository(this) }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        record(sbn)
+        record(sbn, notifyPulse = true)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -48,7 +49,7 @@ class AgentNotificationHistoryService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         connectedService = this
-        activeNotifications?.forEach(::record)
+        activeNotifications?.forEach { record(it, notifyPulse = false) }
     }
 
     override fun onListenerDisconnected() {
@@ -61,7 +62,7 @@ class AgentNotificationHistoryService : NotificationListenerService() {
         super.onDestroy()
     }
 
-    private fun record(sbn: StatusBarNotification) {
+    private fun record(sbn: StatusBarNotification, notifyPulse: Boolean = false) {
         val extras = sbn.notification.extras
         repository.record(
             key = sbn.key,
@@ -71,6 +72,15 @@ class AgentNotificationHistoryService : NotificationListenerService() {
             subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
             postedAt = sbn.postTime,
         )
+        if (notifyPulse) {
+            val isOngoing = sbn.isOngoing ||
+                (sbn.notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+            MindPulseCoordinator.notifyIncomingNotificationTail(
+                context = applicationContext,
+                packageName = sbn.packageName,
+                isOngoing = isOngoing,
+            )
+        }
     }
 
     companion object {

@@ -1275,7 +1275,6 @@ fun AgentAppRoot(
                             AgentMemoryAction.DismissNotice -> memory.dismissMemoryNotice()
                         }
                     },
-                    onOpenDocument = { pushRoute(AppRoute.MemoryDocument) },
                 )
             }
             entry<AppRoute.MemoryDocument>(swipeDismiss = swipeDismiss) {

@@ -207,6 +207,7 @@ internal fun ConversationSidePaneScaffold(
                         onOpenSkills = onOpenSkills,
                         onOpenCharacters = onOpenCharacters,
                         onOpenPermissions = onOpenPermissions,
+                        onRequestCloseDrawer = { closePane() },
                         onOpenTasks = onOpenTasks,
                         onCreateCategory = onCreateCategory,
                         onRenameCategory = onRenameCategory,

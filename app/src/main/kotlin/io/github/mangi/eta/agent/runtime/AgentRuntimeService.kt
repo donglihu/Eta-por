@@ -936,9 +936,11 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         // Root 入口保留原有绑定服务生命周期；新增 FGS 不能成为厂商后台入口的新前置权限。
         // 定时任务显式关闭运行进度通知且设备具备后台豁免（前台/已授权 Root/电池无限制）时，
         // 连 FGS 都不拉，实现运行时 0 通知；否则照常取得前台执行资格。
-        val silentScheduledRun = isSilentScheduledRun(request)
-        val skipForegroundLease = silentScheduledRun &&
-            io.github.mangi.eta.agent.scheduler.ScheduledTaskRunner.canRunSilentlyWithoutForegroundService(this)
+        val silentBackgroundRun = isSilentBackgroundRun(request)
+        val isMindPulseRun = request.handoff?.source == AgentRuntimeWire.ETA_MIND_PULSE_HANDOFF_SOURCE
+        val skipForegroundLease = isMindPulseRun ||
+            (silentBackgroundRun &&
+                io.github.mangi.eta.agent.scheduler.ScheduledTaskRunner.canRunSilentlyWithoutForegroundService(this))
         val allowBoundFallback = RootAccess.isGranted || automated
         if (!skipForegroundLease) {
         val executionHeld = AgentExecutionService.acquire(
@@ -1401,7 +1403,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         events: List<AgentEvent>
     ) {
         val handoff = request.handoff ?: return
-        AgentExternalArchivePayload.from(handoff.payload) ?: return
+        val archivePayload = AgentExternalArchivePayload.from(handoff.payload) ?: return
+        if (!archivePayload.hasArchivableOutput(result.content, result.transcript)) return
         val userImagePreviews = if (
             handoff.source == AgentRuntimeWire.ETA_VOICE_HANDOFF_SOURCE
         ) {
@@ -2492,7 +2495,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             sessions.values.any { session ->
                 !session.isTerminal &&
                     !session.controller.isCancelled &&
-                    !RunControl.state.value.isPaused(session.runId)
+                    !RunControl.state.value.isPaused(session.runId) &&
+                    !isSilentBackgroundRun(session.request)
             }
         setKeepScreenOn(enabled)
     }
@@ -2537,6 +2541,10 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
      * 只有 handoff 来源是 scheduled_task、且运行上下文里 showRunningNotification=false 才算；
      * 解析不出来时按「不静默」处理：宁可多一条通知，也不要让用户看不到正在跑的任务。
      */
+    private fun isSilentBackgroundRun(request: AgentRuntimeWire.RunRequest): Boolean =
+        request.handoff?.source == AgentRuntimeWire.ETA_MIND_PULSE_HANDOFF_SOURCE ||
+            isSilentScheduledRun(request)
+
     private fun isSilentScheduledRun(request: AgentRuntimeWire.RunRequest): Boolean =
         scheduledRunContext(request)?.showRunningNotification == false
 
