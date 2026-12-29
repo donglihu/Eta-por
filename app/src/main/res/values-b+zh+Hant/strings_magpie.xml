@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 本機 Magpie 閘道 -->
+    <string name="magpie_auto_start_title">隨 Eta 啟動</string>
+    <string name="magpie_auto_start_summary">Eta 啟動時自動啟動本機 Magpie 閘道（需已安裝 Magpie）。</string>
+</resources>

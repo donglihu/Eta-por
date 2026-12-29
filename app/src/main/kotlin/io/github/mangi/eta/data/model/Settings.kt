@@ -80,7 +80,7 @@ data class Settings(
     val autoBackupLastError: String = "",
     /** 上一次自动备份失败的时间（毫秒）。 */
     val autoBackupLastErrorAt: Long = 0L,
-    /** 自定义自动备份目录；空串表示默认的「外部存储/Eta备份」。 */
+    /** 自定义自动备份目录；空串表示默认的应用私有目录「filesDir/Eta备份」，自定义到共享位置时整包加密。 */
     val autoBackupDirectory: String = "",
     /**
      * 通过 SAF 授权的备份文件夹（tree URI）；非空时优先于 [autoBackupDirectory]。

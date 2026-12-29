@@ -295,9 +295,19 @@ internal class AgentTraceFormatter {
             }.joinToString(" · ")
         }.getOrDefault("更新记忆")
 
-    /** 结果成败供事件与 UI 状态使用，不再依赖摘要文本里的标记。 */
+    /**
+     * 结果成败供事件与 UI 状态使用，不再依赖摘要文本里的标记。
+     * 有 `ok` 以它为准；无 `ok` 但带非空 `code` 的是错误信封，判失败；
+     * 两者都没有的普通数据 JSON 判成功。
+     */
     fun isSuccessResult(result: AgentModelClient.ToolResult): Boolean =
-        parseResultJson(result)?.optBoolean("ok", true) ?: true
+        parseResultJson(result)?.let(::isSuccessJson) ?: true
+
+    private fun isSuccessJson(json: JSONObject): Boolean = when {
+        json.has("ok") -> json.optBoolean("ok", true)
+        json.optString("code").isNotBlank() -> false
+        else -> true
+    }
 
     fun summarizeResult(
         toolName: String,
@@ -348,7 +358,7 @@ internal class AgentTraceFormatter {
     private fun summarizeWebResult(toolName: String, json: JSONObject?): String {
         val label = if (toolName == "web_search") "网页搜索" else "网页读取"
         if (json == null) return "完成"
-        if (!json.optBoolean("ok", true)) {
+        if (!isSuccessJson(json)) {
             val code = json.optString("code").takeIf { it.matches(Regex("[A-Z][A-Z0-9_]{0,79}")) }
             return listOfNotNull("${label}失败", code?.let { "code=$it" }).joinToString(" · ")
         }
@@ -500,7 +510,7 @@ internal class AgentTraceFormatter {
 
     private fun summarizeAppFunctionsResult(json: JSONObject?): String {
         if (json == null) return "完成"
-        if (!json.optBoolean("ok", true)) {
+        if (!isSuccessJson(json)) {
             val code = json.optString("code").takeIf { it.matches(Regex("[A-Z][A-Z0-9_]{0,79}")) }
             return listOfNotNull("失败", code?.let { "code=$it" }).joinToString(" · ")
         }
@@ -538,7 +548,7 @@ internal class AgentTraceFormatter {
         if (json.optString("code").isNotBlank()) return summarizeFailure(json)
         if (!json.has("exit_code") || json.isNull("exit_code")) {
             val action = terminalActionLabel(toolName, json.optString("action"))
-            return if (json.optBoolean("ok", true)) "${terminalLabel(toolName)} · $action" else "失败 · $action"
+            return if (isSuccessJson(json)) "${terminalLabel(toolName)} · $action" else "失败 · $action"
         }
         val exitCode = json.optInt("exit_code")
         val timedOut = json.optBoolean("timed_out", false)

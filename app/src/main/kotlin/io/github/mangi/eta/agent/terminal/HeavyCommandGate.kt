@@ -121,13 +121,13 @@ internal object HeavyCommandGate {
                 } else {
                     "当前有编译在跑，本条已排队，结束后自动执行"
                 }
-                EtaTrace.log("heavy.queue", "$notice：${command.take(60)}")
+                EtaTrace.log("heavy.queue", "$notice：${heavyCommandLogSummary(command)}")
                 onNotice?.invoke(notice)
             }
             if (System.currentTimeMillis() >= deadline) {
                 EtaTrace.log(
                     "heavy.reject",
-                    "等待 ${waitMs / 1000}s 未获槽位（内存紧张=$blockedByMemory）：${command.take(60)}",
+                    "等待 ${waitMs / 1000}s 未获槽位（内存紧张=$blockedByMemory）：${heavyCommandLogSummary(command)}",
                 )
                 throw IllegalStateException(
                     if (blockedByMemory) TIMEOUT_MEMORY_MESSAGE else timeoutMessage,
@@ -137,7 +137,7 @@ internal object HeavyCommandGate {
         }
         val acquired = Holder(Thread.currentThread(), System.currentTimeMillis())
         holder = acquired
-        EtaTrace.log("heavy.start", command.take(80))
+        EtaTrace.log("heavy.start", heavyCommandLogSummary(command))
         return try {
             block()
         } finally {
@@ -145,7 +145,17 @@ internal object HeavyCommandGate {
             // 这里也不会再归还一次（槽位绝不留给自己以外的下一次调用，也绝不多还）。
             if (holder === acquired) holder = null
             acquired.releaseOnce()
-            EtaTrace.log("heavy.end", command.take(80))
+            EtaTrace.log("heavy.end", heavyCommandLogSummary(command))
         }
     }
+}
+
+/**
+ * 重命令日志摘要：只记长度与首词，命令原文（含路径、参数、可能的凭据）不进日志。
+ * 首词只放行纯标识形态；带 `=`（环境变量赋值）、路径分隔符等一律记 `other`。
+ */
+internal fun heavyCommandLogSummary(command: String): String {
+    val head = command.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+    val safeHead = head.takeIf { it.matches(Regex("[A-Za-z0-9_.-]{1,32}")) } ?: "other"
+    return "len=${command.length} head=$safeHead"
 }

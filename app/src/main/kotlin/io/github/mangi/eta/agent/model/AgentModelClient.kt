@@ -15,6 +15,7 @@ import io.github.mangi.eta.agent.tool.AgentToolRequirements
 import io.github.mangi.eta.agent.tool.GoalModePolicy
 import io.github.mangi.eta.agent.tool.PlanModePolicy
 import io.github.mangi.eta.core.StableLogType
+import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.model.AnthropicProviderSetting
 import io.github.mangi.eta.data.model.CustomBody
 import io.github.mangi.eta.data.model.CustomHeader
@@ -608,14 +609,17 @@ internal object AgentModelClient {
                     // 记忆或 MCP 同名工具硬调，这里必须同样拒绝，否则非计划会话仍会冒出计划面板。
                     if (!planToolsEnabled) {
                         ToolResult(
-                            JSONObject().put("ok", false).put("code", "PLAN_TOOL_DISABLED")
-                                .put("message", "计划清单只由主会话维护，本次调用未生效。").toString(),
+                            AgentToolErrorEnvelope.json(
+                                "PLAN_TOOL_DISABLED", "计划清单只由主会话维护，本次调用未生效。",
+                            ),
                         )
                     } else if (!initialCapabilities.planMode) {
                         ToolResult(
-                            JSONObject().put("ok", false).put("code", "PLAN_MODE_OFF")
-                                .put("message", "本次运行未启用计划模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
-                                    "直接按用户要求推进任务，不要输出计划清单，也不要用文字代替清单。").toString(),
+                            AgentToolErrorEnvelope.json(
+                                "PLAN_MODE_OFF",
+                                "本次运行未启用计划模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
+                                    "直接按用户要求推进任务，不要输出计划清单，也不要用文字代替清单。",
+                            ),
                         )
                     } else {
                         val published = publishPlan(call, onEvent)
@@ -630,8 +634,10 @@ internal object AgentModelClient {
                     // 所以这里不能借用 planGate 的 accepted 语义，只做「谁有权写这块面板」的校验。
                     if (!goalToolsEnabled) {
                         ToolResult(
-                            JSONObject().put("ok", false).put("code", GoalModePolicy.CODE_GOAL_TOOL_DISABLED)
-                                .put("message", GoalModePolicy.goalToolDisabledMessage()).toString(),
+                            AgentToolErrorEnvelope.json(
+                                GoalModePolicy.CODE_GOAL_TOOL_DISABLED,
+                                GoalModePolicy.goalToolDisabledMessage(),
+                            ),
                         )
                     } else {
                         // 普通模式下模型也可能自己建目标（对齐 Nexo 的 goal_manage(create)）：
@@ -647,16 +653,18 @@ internal object AgentModelClient {
                 } else if (!goalGate.allowsTool(call.name)) {
                     // 目标模式首步：先把终点钉住，别先动手（与计划闸门同一个思路）。
                     ToolResult(
-                        JSONObject().put("ok", false)
-                            .put("code", GoalModePolicy.CODE_GOAL_REQUIRED_FIRST)
-                            .put("message", GoalModePolicy.goalRequiredFirstMessage(call.name)).toString(),
+                        AgentToolErrorEnvelope.json(
+                            GoalModePolicy.CODE_GOAL_REQUIRED_FIRST,
+                            GoalModePolicy.goalRequiredFirstMessage(call.name),
+                        ),
                     )
                 } else if (!planGate.allowsTool(call.name)) {
                     // Plan 模式首步：先给清单，别先动手。拒绝理由写清楚，模型下一轮就会改走 update_plan。
                     ToolResult(
-                        JSONObject().put("ok", false)
-                            .put("code", PlanModePolicy.CODE_PLAN_REQUIRED_FIRST)
-                            .put("message", PlanModePolicy.planRequiredFirstMessage(call.name)).toString(),
+                        AgentToolErrorEnvelope.json(
+                            PlanModePolicy.CODE_PLAN_REQUIRED_FIRST,
+                            PlanModePolicy.planRequiredFirstMessage(call.name),
+                        ),
                     )
                 } else if (activeExpert != null && activeExpert.restrictsTools &&
                     call.name == AgentExpertToolCatalog.TOOL_NAME &&
@@ -664,17 +672,21 @@ internal object AgentModelClient {
                 ) {
                     // 受限专家防自我提权：除 action=list 外一律拒绝创建/修改/召唤/删除专家，
                     // 改专家定义是用户权限，模型不得借 expert_manage 绕开自身工具边界。
-                    ToolResult(JSONObject().put("ok", false).put("code", "TOOL_NOT_ALLOWED_BY_EXPERT")
-                        .put("message", "受限专家不得创建、修改、召唤或删除专家（防自我提权）；如需调整请用户手动操作").toString())
+                    ToolResult(AgentToolErrorEnvelope.json(
+                        "TOOL_NOT_ALLOWED_BY_EXPERT",
+                        "受限专家不得创建、修改、召唤或删除专家（防自我提权）；如需调整请用户手动操作",
+                    ))
                 } else if (activeExpert != null && !activeExpert.toolAllowed(call.name)) {
-                    ToolResult(JSONObject().put("ok", false).put("code", "TOOL_NOT_ALLOWED_BY_EXPERT")
-                        .put("message", "该工具不在当前专家的工具集内，未执行；要放宽请改专家定义或取消召唤").toString())
+                    ToolResult(AgentToolErrorEnvelope.json(
+                        "TOOL_NOT_ALLOWED_BY_EXPERT",
+                        "该工具不在当前专家的工具集内，未执行；要放宽请改专家定义或取消召唤",
+                    ))
                 } else if (!toolPolicy.allows(call.name) && !isOpenedMcpTool(call.name)) {
-                    ToolResult(JSONObject().put("ok", false).put("code", "TOOL_NOT_ALLOWED_BY_POLICY")
-                        .put("message", "该工具不在本次工具白名单中，未执行").toString())
+                    ToolResult(AgentToolErrorEnvelope.json(
+                        "TOOL_NOT_ALLOWED_BY_POLICY", "该工具不在本次工具白名单中，未执行",
+                    ))
                 } else if (restrictedToolNames != null && call.name !in restrictedToolNames) {
-                    ToolResult(JSONObject().put("ok", false).put("code", "REVIEW_TOOL_DENIED")
-                        .put("message", "此工具不属于自动复盘能力").toString())
+                    ToolResult(AgentToolErrorEnvelope.json("REVIEW_TOOL_DENIED", "此工具不属于自动复盘能力"))
                 } else {
                     val unavailable = AgentToolRequirements.find(call.name)
                         ?.let { capabilitiesProvider().unavailableCode(call.name) }
@@ -682,8 +694,9 @@ internal object AgentModelClient {
                         toolExecutor.execute(call)
                     } else {
                         ToolResult(
-                            JSONObject().put("ok", false).put("code", unavailable)
-                                .put("message", "该工具当前不可用（$unavailable），本次未执行").toString(),
+                            AgentToolErrorEnvelope.json(
+                                unavailable, "该工具当前不可用（$unavailable），本次未执行",
+                            ),
                         )
                     }
                 }
@@ -764,8 +777,7 @@ internal object AgentModelClient {
         val root = runCatching { JSONObject(call.argumentsJson) }.getOrNull()
         if (root == null) {
             return ToolResult(
-                JSONObject().put("ok", false).put("code", "PLAN_ARGS_INVALID")
-                    .put("message", "计划参数不是合法 JSON，计划未更新").toString(),
+                AgentToolErrorEnvelope.json("PLAN_ARGS_INVALID", "计划参数不是合法 JSON，计划未更新"),
             )
         }
         val steps = root.optJSONArray("steps")
@@ -773,8 +785,7 @@ internal object AgentModelClient {
             ?: root.optJSONArray("plan")
         if (steps == null) {
             return ToolResult(
-                JSONObject().put("ok", false).put("code", "PLAN_STEPS_MISSING")
-                    .put("message", "缺少 steps 数组，计划未更新").toString(),
+                AgentToolErrorEnvelope.json("PLAN_STEPS_MISSING", "缺少 steps 数组，计划未更新"),
             )
         }
         val normalized = JSONArray()
@@ -790,8 +801,7 @@ internal object AgentModelClient {
         }
         if (normalized.length() == 0) {
             return ToolResult(
-                JSONObject().put("ok", false).put("code", "PLAN_STEPS_EMPTY")
-                    .put("message", "计划步骤为空，计划未更新").toString(),
+                AgentToolErrorEnvelope.json("PLAN_STEPS_EMPTY", "计划步骤为空，计划未更新"),
             )
         }
         val payload = normalized.toString()
@@ -820,8 +830,7 @@ internal object AgentModelClient {
         val root = runCatching { JSONObject(call.argumentsJson) }.getOrNull()
         if (root == null) {
             return ToolResult(
-                JSONObject().put("ok", false).put("code", "GOAL_ARGS_INVALID")
-                    .put("message", "目标参数不是合法 JSON，目标未更新").toString(),
+                AgentToolErrorEnvelope.json("GOAL_ARGS_INVALID", "目标参数不是合法 JSON，目标未更新"),
             )
         }
         val goal = root.optString("goal")
@@ -830,8 +839,10 @@ internal object AgentModelClient {
             .take(GoalModePolicy.MAX_GOAL_TEXT_CHARS)
         if (goal.isEmpty()) {
             return ToolResult(
-                JSONObject().put("ok", false).put("code", "GOAL_TEXT_MISSING")
-                    .put("message", "缺少 goal（一句话写清最终交付结果与验收标准），目标未更新").toString(),
+                AgentToolErrorEnvelope.json(
+                    "GOAL_TEXT_MISSING",
+                    "缺少 goal（一句话写清最终交付结果与验收标准），目标未更新",
+                ),
             )
         }
         val steps = root.optJSONArray("steps") ?: root.optJSONObject("goal")?.optJSONArray("steps")
@@ -869,8 +880,10 @@ internal object AgentModelClient {
         // 否则「完成」没有可核对的判据，模型很容易把「做了一部分」当成做完。
         if (criteria.length() == 0) {
             return ToolResult(
-                JSONObject().put("ok", false).put("code", GoalModePolicy.CODE_GOAL_CRITERIA_REQUIRED)
-                    .put("message", GoalModePolicy.goalCriteriaRequiredMessage()).toString(),
+                AgentToolErrorEnvelope.json(
+                    GoalModePolicy.CODE_GOAL_CRITERIA_REQUIRED,
+                    GoalModePolicy.goalCriteriaRequiredMessage(),
+                ),
             )
         }
         onEvent(
@@ -1072,7 +1085,7 @@ internal class AgentModelExecutionException(
     val reasoningContent: String,
     val transcript: List<AgentModelClient.ConversationMessage>,
     val contextSnapshot: AgentContextSnapshot? = null,
-) : RuntimeException(cause.message ?: cause.javaClass.simpleName, cause), StableLogType {
+) : RuntimeException(cause.message ?: cause.safeLogType(), cause), StableLogType {
 
     /** R8 会重命名类名，日志类型走固定 token，避免线上出现 `type=sp`。 */
     override val stableLogType: String get() = "AgentModelExecutionException"

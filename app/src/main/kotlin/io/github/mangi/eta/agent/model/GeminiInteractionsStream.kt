@@ -21,6 +21,12 @@ internal class GeminiInteractionsStream(
         val arguments: StringBuilder = StringBuilder(),
         var hasArgumentDelta: Boolean = false,
         var stopped: Boolean = false,
+        /**
+         * 无法解析为 JSON object 的原始 arguments。非 null 时降级为普通工具调用：
+         * 原文只进 tool_calls 供 Loop 参数校验回灌（INVALID_TOOL_ARGUMENTS），
+         * step 里的 arguments 保持 `{}` 占位，避免回放原生步骤时把坏类型再发给上游。
+         */
+        var invalidArguments: String? = null,
     ) {
         val type: String get() = step.getString("type")
         val kind: AssistantBlockKind? get() = when (type) {
@@ -103,7 +109,12 @@ internal class GeminiInteractionsStream(
                 val id = string(step, "id")
                 val name = string(step, "name")
                 if (steps.values.any { it !== state && it.type == type && it.step.optString("id") == id }) malformed()
-                if (step.has("arguments") && step.optJSONObject("arguments") == null) malformed()
+                if (step.has("arguments") && step.optJSONObject("arguments") == null) {
+                    // 坏 arguments 不整轮失败；后续 arguments_delta 若到达会在 stop 时覆盖此记录。
+                    state.invalidArguments = (step.opt("arguments") as? String)
+                        ?: step.opt("arguments")?.toString().orEmpty()
+                    step.put("arguments", JSONObject())
+                }
                 onEvent(ProviderEvent.BlockStart(AssistantBlockKind.TOOL_CALL, index, id, name))
             }
             "google_search_call" -> {
@@ -187,9 +198,28 @@ internal class GeminiInteractionsStream(
         val state = steps[index]?.takeUnless { it.stopped } ?: malformed()
         state.stopped = true
         if (state.type == "function_call") {
-            val args = if (state.hasArgumentDelta) parseObject(state.arguments.toString())
-                else state.step.optJSONObject("arguments") ?: malformed()
-            state.step.put("arguments", args)
+            when {
+                state.hasArgumentDelta -> {
+                    val raw = state.arguments.toString()
+                    val parsed = tryParseObject(raw)
+                    if (parsed != null) {
+                        state.invalidArguments = null
+                        state.step.put("arguments", parsed)
+                    } else {
+                        // 坏参数降级为普通工具调用走校验回灌，不再整轮失败。
+                        state.invalidArguments = raw
+                        state.step.put("arguments", JSONObject())
+                    }
+                }
+                state.invalidArguments != null -> state.step.put("arguments", JSONObject())
+                else -> state.step.put(
+                    "arguments",
+                    state.step.optJSONObject("arguments") ?: JSONObject().also {
+                        // 缺失 arguments 同样交给校验回灌（空白按 {} 校验必填项）。
+                        state.invalidArguments = ""
+                    },
+                )
+            }
         }
         if (state.type == "google_search_result") {
             if (!state.step.has("result")) state.step.put("result", JSONArray())
@@ -203,7 +233,8 @@ internal class GeminiInteractionsStream(
                 content = when (kind) {
                     AssistantBlockKind.TEXT -> formattedText(state.step.getJSONArray("content"))
                     AssistantBlockKind.THINKING -> plainText(state.step.getJSONArray("summary"))
-                    AssistantBlockKind.TOOL_CALL -> state.step.getJSONObject("arguments").toString()
+                    AssistantBlockKind.TOOL_CALL -> state.invalidArguments
+                        ?: state.step.getJSONObject("arguments").toString()
                 },
                 replaceContent = kind == AssistantBlockKind.TEXT,
             ))
@@ -259,7 +290,8 @@ internal class GeminiInteractionsStream(
                 calls.forEach { call -> target.put(JSONObject()
                     .put("id", call.step.getString("id")).put("type", "function")
                     .put("function", JSONObject().put("name", call.step.getString("name"))
-                        .put("arguments", call.step.getJSONObject("arguments").toString()))) }
+                        .put("arguments", call.invalidArguments
+                            ?: call.step.getJSONObject("arguments").toString()))) }
             })
         }
         GeminiEphemeralState.attachSteps(result, rawSteps)
@@ -355,14 +387,15 @@ internal class GeminiInteractionsStream(
     private fun string(value: JSONObject, key: String, allowEmpty: Boolean = false): String =
         (value.opt(key) as? String)?.takeIf { allowEmpty || it.isNotBlank() } ?: malformed()
 
-    private fun parseObject(value: String): JSONObject = try {
+    private fun parseObject(value: String): JSONObject = tryParseObject(value) ?: malformed()
+
+    private fun tryParseObject(value: String): JSONObject? = try {
         val parsed = Json.parseToJsonElement(value)
-        if (parsed !is JsonObject) malformed()
-        JSONObject(parsed.toString())
+        if (parsed !is JsonObject) null else JSONObject(parsed.toString())
     } catch (_: IllegalArgumentException) {
-        malformed()
+        null
     } catch (_: org.json.JSONException) {
-        malformed()
+        null
     }
 
     private fun malformed(code: String = "GEMINI_STREAM_INVALID"): Nothing =

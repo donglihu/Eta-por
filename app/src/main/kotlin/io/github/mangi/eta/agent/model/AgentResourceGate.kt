@@ -4,6 +4,7 @@ import io.github.mangi.eta.agent.tool.AgentToolRequirements
 import io.github.mangi.eta.agent.tool.ToolDomain
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.EtaTrace
+import io.github.mangi.eta.core.safeLogType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -51,8 +52,8 @@ internal object AgentResourceGate {
         } catch (error: RuntimeException) {
             // 具名 catch + 留痕：开关读失败必须可见，但不能因此把闸门静默关掉。
             EtaTrace.log(
-                "perf.gate.prefs_failed",
-                "key=${Prefs.Keys.AGENT_RESOURCE_GATE_ENABLED} err=${error.message}",
+                "gate.prefs_failed",
+                "key=${Prefs.Keys.AGENT_RESOURCE_GATE_ENABLED} err=${error.safeLogType()}",
             )
             null
         }
@@ -163,7 +164,7 @@ internal object AgentResourceGate {
             // 槽位键带上工具名：早先所有未登记工具共用 `DEVICE:fallback` 一个槽位，
             // 等于让互不相关的工具互相排队，与「按资源并行」的设计目标相反。
             EtaTrace.log(
-                "perf.gate.unregistered",
+                "gate.unregistered",
                 "tool=$toolName conv=$conversationKey action=${action ?: "-"}",
             )
             return DomainTicket(ToolDomain.DEVICE, "$DOMAIN_DEVICE_FALLBACK:$toolName")
@@ -221,7 +222,7 @@ internal object AgentResourceGate {
         val held = heldDomains()
         if (key in held) {
             val previous = slot.holder ?: Thread.currentThread().name
-            EtaTrace.log("perf.gate.reentrant", "domain=$key tool=$toolName holder=$previous conv=$conversationKey")
+            EtaTrace.log("gate.reentrant", "domain=$key tool=$toolName holder=$previous conv=$conversationKey")
             throw GateReentrant(key, previous)
         }
 
@@ -231,7 +232,7 @@ internal object AgentResourceGate {
         try {
             while (true) {
                 if (isCancelled()) {
-                    EtaTrace.log("perf.gate.cancelled", "domain=$key tool=$toolName conv=$conversationKey")
+                    EtaTrace.log("gate.cancelled", "domain=$key tool=$toolName conv=$conversationKey")
                     throw GateCancelled(key)
                 }
                 val remaining = waitMs - (clockMs() - startedAt)
@@ -239,7 +240,7 @@ internal object AgentResourceGate {
                     val waitedMs = clockMs() - startedAt
                     val holder = slot.holder
                     EtaTrace.log(
-                        "perf.gate.timeout",
+                        "gate.timeout",
                         "domain=$key tool=$toolName waited_ms=$waitedMs holder=${holder ?: "无"} " +
                             "queued=${slot.queued.get()} conv=$conversationKey",
                     )

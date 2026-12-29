@@ -267,8 +267,9 @@ internal object AgentPromptBuilder {
                     "可调用 runtime_inspect 只读目标应用的 ART 内存与原生 View 树；它不产生 observation_id，" +
                     "节点动作仍先用 observe_screen 获取 observation_id，或用坐标 tap / tap_area 并写明 coordinate_space；操作后重新 observe_screen 复核。" +
                     "package_name 与 pid 二选一即可；结果先读 summary_text / summary 判断是否够用，effective 是实际生效参数。" +
-                    "报错时先按结果里的 next_step（若有）处理：retryable=false 不要同参数重试，先改参数或处理前置条件；" +
-                    "retryable=true 也只同参数重试一次，仍失败就换 observe_screen 等其它路径。同参数 2 秒内可能返回 cached:true 的缓存快照，不要当实时界面。"
+                    "报错时先按结果里的 next_step（若有）处理：retryable=true 表示可修正后重发——参数错先按 next_step 修正、不要原样重发，" +
+                    "瞬态失败同参数最多重试一次，仍失败就换 observe_screen 等其它路径；retryable=false 不要重试，先处理前置条件或告知用户。" +
+                    "同参数 2 秒内可能返回 cached:true 的缓存快照，不要当实时界面。"
             ))
         }
         if (config.terminalTools) {

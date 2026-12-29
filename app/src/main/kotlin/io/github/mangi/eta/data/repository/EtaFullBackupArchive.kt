@@ -220,17 +220,79 @@ internal object EtaFullBackupArchive {
             QUARANTINE_MARKERS.any { relativePath.contains(it, ignoreCase = true) }
 
     /**
+     * Linux 容器里的凭据文件（相对 dataDir 路径判定，纯逻辑）。
+     *
+     * 全量包含 Linux 环境时，`files/terminal*` 下的 home 里可能有
+     * `.git-credentials`（明文 token）、`gh/hosts.yml`（GitHub token）、
+     * SSH 私钥等。这些文件一律排除、不进任何备份包（哪怕外层已加密）：
+     * 备份的用途是还原 Eta 数据，不是搬运可直接冒用的长期凭据；
+     * 还原后重新登录/重新生成即可。manifest 会注明已排除及数量。
+     * 旧包里若已含这些文件，还原时同样丢弃（见 [restoreDecision]），
+     * 不把明文凭据从旧包铺回容器。
+     */
+    internal fun isLinuxCredentialPath(relative: String): Boolean {
+        val segments = relative.split('/').filter { it.isNotEmpty() }
+        if (segments.size < 2) return false
+        val name = segments.last().lowercase()
+        val parent = segments.getOrNull(segments.size - 2)?.lowercase().orEmpty()
+        val grandParent = segments.getOrNull(segments.size - 3)?.lowercase().orEmpty()
+        return when {
+            name in setOf(
+                ".git-credentials", ".netrc", ".npmrc", ".pypirc",
+                ".gitconfig-credentials",
+            ) -> true
+            // gh CLI：~/.config/gh/hosts.yml 存 OAuth token。
+            name == "hosts.yml" && parent == "gh" -> true
+            // SSH 私钥（.pub 公钥无害，保留）。
+            parent == ".ssh" && name.startsWith("id_") && !name.endsWith(".pub") -> true
+            parent == ".ssh" && (name.endsWith(".pem") || name.endsWith(".key")) -> true
+            // 云厂商 / 容器凭据。
+            parent == ".aws" && name == "credentials" -> true
+            parent == ".docker" && name == "config.json" -> true
+            parent == ".kube" && name == "config" -> true
+            grandParent == ".config" && parent == "gcloud" &&
+                (name.contains("credential") || name.endsWith(".json")) -> true
+            // GnuPG 私钥环整目录排除。
+            segments.any { it.lowercase() == ".gnupg" } -> true
+            else -> false
+        }
+    }
+
+    /**
+     * 存放凭据密文的 shared_prefs 文件（相对 dataDir）。
+     * 「不含密钥」导出时排除；含密钥（自动备份/加密导出）时保留，
+     * 里面是 Keystore 密文，换设备解不开、按未配置处理。
+     */
+    private val secretPreferencePaths = setOf(
+        "shared_prefs/eta_provider_secrets.xml",
+        "shared_prefs/eta_mcp_secrets.xml",
+        "shared_prefs/eta_github_account.xml",
+        "shared_prefs/eta_image_gen_secrets.xml",
+        "shared_prefs/eta_speech_secrets.xml",
+        "shared_prefs/eta_web_tools_secrets.xml",
+    )
+
+    internal fun isSecretPreferencePath(relative: String): Boolean =
+        relative in secretPreferencePaths
+
+    /**
      * 导出时是否收录这个相对路径（纯逻辑，可直接在 JVM 上断言）。
      *
      * 伴生文件一律不收：`-wal` 里是还没 checkpoint 进主库的最近提交，把它和主库一起
      * 打进包，还原时等于拿旧日志去盖当前库的日志。主库内容的完整性由导出前的
      * `PRAGMA wal_checkpoint(TRUNCATE)` 保证，不靠把日志一起搬。
      */
-    internal fun shouldExport(relative: String, includeLinuxEnvironment: Boolean = false): Boolean =
+    internal fun shouldExport(
+        relative: String,
+        includeLinuxEnvironment: Boolean = false,
+        secrets: BackupSecretInclusion = BackupSecretInclusion.ENCRYPTED_SNAPSHOT,
+    ): Boolean =
         relative.isNotBlank() &&
             !relative.contains("..") &&
             !isSqliteSidecar(relative) &&
             !isQuarantinedDatabase(relative) &&
+            !isLinuxCredentialPath(relative) &&
+            !(secrets == BackupSecretInclusion.EXCLUDE && isSecretPreferencePath(relative)) &&
             !excluded(relative, includeLinuxEnvironment)
 
     /** 还原时对单个归档条目的处置。 */
@@ -248,6 +310,8 @@ internal object EtaFullBackupArchive {
     /** 单个归档条目的处置（纯逻辑）。 */
     internal fun restoreDecision(relative: String, includeLinuxEnvironment: Boolean = false): RestoreDecision = when {
         relative.isBlank() || relative.contains("..") -> RestoreDecision.DROP_OTHER
+        // 旧明文全量包里可能带 Linux 凭据文件：不铺回容器，避免旧包继续扩散明文 token。
+        isLinuxCredentialPath(relative) -> RestoreDecision.DROP_OTHER
         isQuarantinedDatabase(relative) -> RestoreDecision.DROP_OTHER
         isSqliteSidecar(relative) -> RestoreDecision.DROP_SIDECAR
         excluded(relative, includeLinuxEnvironment) -> RestoreDecision.DROP_OTHER
@@ -507,6 +571,7 @@ internal object EtaFullBackupArchive {
         context: Context,
         output: OutputStream,
         includeLinuxEnvironment: Boolean = false,
+        secrets: BackupSecretInclusion = BackupSecretInclusion.ENCRYPTED_SNAPSHOT,
         onPhase: (String) -> Unit = {},
     ): EtaFullBackupSummary = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
@@ -536,7 +601,7 @@ internal object EtaFullBackupArchive {
         try {
             onPhase("full_json")
             zip.putNextEntry(ZipEntry(JSON_ENTRY).apply { time = System.currentTimeMillis() })
-            val summary = EtaBackupRepository.export(appContext, zip)
+            val summary = EtaBackupRepository.export(appContext, zip, secrets)
             conversations = summary.conversationCount
             zip.closeEntry()
 
@@ -547,6 +612,20 @@ internal object EtaFullBackupArchive {
                 AndroidAgentLogger.warn("Full backup db snapshot failed: type=${error.safeLogType()}")
                 null
             }
+            // 不含密钥模式：private/databases/eta.db 是库原文件，迁移失败残留的
+            // 明文列会绕过 JSON 的剥列直接进包。快照副本上擦掉凭据列再 VACUUM
+            // 清 freelist；擦不掉就整库文件不进包（JSON 里数据仍完整）。
+            var excludeDatabaseFile = false
+            if (secrets == BackupSecretInclusion.EXCLUDE) {
+                val snapshot = dbSnapshot
+                excludeDatabaseFile = snapshot == null || !scrubDatabaseSecrets(snapshot)
+                if (excludeDatabaseFile) {
+                    AndroidAgentLogger.warn(
+                        "Full backup without secrets: database file excluded (scrub unavailable)",
+                    )
+                }
+            }
+            var excludedCredentialFiles = 0
 
             onPhase("full_private")
             includeTop.forEach { top ->
@@ -558,8 +637,10 @@ internal object EtaFullBackupArchive {
                 for (file in files) {
                     currentCoroutineContext().ensureActive()
                     val relative = file.relativeTo(dataDir).invariantSeparatorsPath
+                    if (isLinuxCredentialPath(relative)) excludedCredentialFiles++
+                    if (excludeDatabaseFile && relative == "databases/eta.db") continue
                     // 跳过 -wal/-shm/-journal：主库内容已 checkpoint，日志进包只会污染还原。
-                    if (!shouldExport(relative, includeLinuxEnvironment)) continue
+                    if (!shouldExport(relative, includeLinuxEnvironment, secrets)) continue
                     try {
                         val sourceFile = if (relative == "databases/eta.db" && dbSnapshot != null) dbSnapshot else file
                         zip.putNextEntry(ZipEntry("$PRIVATE_DIR/$relative").apply { time = file.lastModified() })
@@ -591,6 +672,8 @@ internal object EtaFullBackupArchive {
                     privateFiles = fileCount,
                     privateBytes = byteCount,
                     appVersion = appVersionName(appContext),
+                    secretsIncluded = secrets == BackupSecretInclusion.ENCRYPTED_SNAPSHOT,
+                    excludedCredentialFiles = excludedCredentialFiles,
                 ).toByteArray(Charsets.UTF_8),
             )
             zip.closeEntry()
@@ -809,6 +892,8 @@ internal object EtaFullBackupArchive {
         privateFiles: Int,
         privateBytes: Long,
         appVersion: String,
+        secretsIncluded: Boolean = true,
+        excludedCredentialFiles: Int = 0,
     ): String = buildString {
         append('{')
         append("\"format\":\"eta-fullbackup\",")
@@ -817,8 +902,37 @@ internal object EtaFullBackupArchive {
         append("\"appVersion\":\"").append(appVersion.replace("\"", "")).append("\",")
         append("\"conversationCount\":").append(conversationCount).append(',')
         append("\"privateFiles\":").append(privateFiles).append(',')
-        append("\"privateBytes\":").append(privateBytes)
+        append("\"privateBytes\":").append(privateBytes).append(',')
+        // 注明凭据处置：secretsIncluded=false 表示不含任何密钥（还原后重填）；
+        // Linux 凭据文件（.git-credentials、gh/hosts.yml、SSH 私钥等）恒排除。
+        append("\"secretsIncluded\":").append(secretsIncluded).append(',')
+        append("\"excludedLinuxCredentialFiles\":").append(excludedCredentialFiles)
         append('}')
+    }
+
+    /**
+     * 在数据库快照副本上擦掉 Provider 明文凭据列并 VACUUM（清 freelist 残留页）。
+     * 只动副本、不动活库；表/列不存在（旧库）时按失败处理，调用方排除整库文件。
+     */
+    private fun scrubDatabaseSecrets(snapshot: File): Boolean = runCatching {
+        val database = android.database.sqlite.SQLiteDatabase.openDatabase(
+            snapshot.absolutePath,
+            null,
+            android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+        )
+        try {
+            database.execSQL(
+                "UPDATE model_providers SET api_key = '', custom_headers_json = '[]'",
+            )
+            database.execSQL("UPDATE provider_models SET custom_headers_json = '[]'")
+            database.execSQL("VACUUM")
+        } finally {
+            database.close()
+        }
+        true
+    }.getOrElse { error ->
+        AndroidAgentLogger.warn("Full backup db scrub failed: type=${error.safeLogType()}")
+        false
     }
 
     private fun appVersionName(context: Context): String = runCatching {

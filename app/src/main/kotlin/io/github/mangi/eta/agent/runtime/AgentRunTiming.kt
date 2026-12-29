@@ -2,6 +2,8 @@ package io.github.mangi.eta.agent.runtime
 
 import android.os.SystemClock
 import io.github.mangi.eta.core.AgentLogger
+import io.github.mangi.eta.core.AppLogLevel
+import io.github.mangi.eta.core.EtaTrace
 import io.github.mangi.eta.core.UNKNOWN_LOG_TOKEN
 import io.github.mangi.eta.core.toSafeLogToken
 import org.json.JSONObject
@@ -127,6 +129,15 @@ internal class AgentRunTiming(
     private fun onToolFinished(event: AgentEvent.ToolFinished) {
         val spent = toolStartedAt.remove(event.toolCallId)
             ?.let { SystemClock.elapsedRealtime() - it }
+        // perf.* 打点已关闭不落盘：失败单独走非 perf 前缀真落盘，成功不记，避免日志膨胀。
+        if (event.success == false) {
+            EtaTrace.log(
+                "tool.fail",
+                "name=${event.name} ms=${spent ?: -1} " +
+                    "code=${toolFailureLogCode(event.resultSummary, event.success).orEmpty()}",
+                AppLogLevel.ERROR,
+            )
+        }
         AgentPerfTrace.trace(
             "perf.tool.finished",
             buildString {

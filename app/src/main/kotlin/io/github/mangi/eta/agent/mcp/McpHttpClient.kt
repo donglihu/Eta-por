@@ -6,6 +6,8 @@ import io.github.mangi.eta.data.model.McpProtocolMode
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import okhttp3.Call
 import okhttp3.Callback
@@ -31,12 +33,15 @@ internal class McpHttpClient(
         val tools: List<McpToolDefinition>,
         val cacheTtlMs: Long?,
         val truncation: McpDiscoveryTruncation? = null,
+        /** 被去重丢弃的工具名（重名保留首个；空名记为 ""），供上层记录而非静默消失。 */
+        val droppedToolNames: List<String> = emptyList(),
     )
 
     private data class ToolList(
         val tools: List<McpToolDefinition>,
         val cacheTtlMs: Long?,
         val truncation: McpDiscoveryTruncation? = null,
+        val droppedToolNames: List<String> = emptyList(),
     )
 
     private data class WireResponse(
@@ -126,7 +131,7 @@ internal class McpHttpClient(
         negotiatedVersion = McpProtocolMode.LATEST
         return try {
             val listed = listTools(McpProtocolMode.LATEST, sessionId = null)
-            Discovery(McpProtocolMode.LATEST, listed.tools, listed.cacheTtlMs, listed.truncation)
+            Discovery(McpProtocolMode.LATEST, listed.tools, listed.cacheTtlMs, listed.truncation, listed.droppedToolNames)
         } catch (failure: McpHttpStatusException) {
             if (
                 failure.code in setOf(400, 404, 405) &&
@@ -152,6 +157,7 @@ internal class McpHttpClient(
             tools = listed.tools,
             cacheTtlMs = null,
             truncation = listed.truncation,
+            droppedToolNames = listed.droppedToolNames,
         )
     }
 
@@ -217,6 +223,10 @@ internal class McpHttpClient(
 
     private fun listTools(protocolVersion: String, sessionId: String?): ToolList {
         val tools = mutableListOf<McpToolDefinition>()
+        // 重名/空名去重：同名保留首个（模型名由 serverId+工具名派生，重名会互相覆盖、
+        // 调用可能改投到后一个定义）；丢弃名单随 Discovery 上报记录，不静默消失。
+        val seenToolNames = hashSetOf<String>()
+        val droppedToolNames = mutableListOf<String>()
         val seenCursors = hashSetOf<String>()
         var cursor: String? = null
         var cacheTtlMs: Long? = null
@@ -249,12 +259,16 @@ internal class McpHttpClient(
             for (index in 0 until page.length()) {
                 val rawTool = page.optJSONObject(index) ?: continue
                 if (tools.size >= MAX_DISCOVERED_TOOLS) {
-                    return ToolList(tools, cacheTtlMs, McpDiscoveryTruncation.TOOL_LIMIT)
+                    return ToolList(tools, cacheTtlMs, McpDiscoveryTruncation.TOOL_LIMIT, droppedToolNames)
                 }
                 val parsed = parseTool(rawTool)
+                if (parsed.name.isBlank() || !seenToolNames.add(parsed.name)) {
+                    droppedToolNames += parsed.name
+                    continue
+                }
                 val estimatedChars = estimatedToolChars(parsed)
                 if (tools.isNotEmpty() && catalogChars + estimatedChars > MAX_CATALOG_CHARS) {
-                    return ToolList(tools, cacheTtlMs, McpDiscoveryTruncation.SIZE_LIMIT)
+                    return ToolList(tools, cacheTtlMs, McpDiscoveryTruncation.SIZE_LIMIT, droppedToolNames)
                 }
                 tools += parsed
                 catalogChars += estimatedChars
@@ -264,13 +278,13 @@ internal class McpHttpClient(
                 result.optString("nextCursor")
             } else {
                 null
-            } ?: return ToolList(tools, cacheTtlMs)
+            } ?: return ToolList(tools, cacheTtlMs, droppedToolNames = droppedToolNames)
             if (!seenCursors.add(nextCursor)) {
-                return ToolList(tools, cacheTtlMs, McpDiscoveryTruncation.CURSOR_LOOP)
+                return ToolList(tools, cacheTtlMs, McpDiscoveryTruncation.CURSOR_LOOP, droppedToolNames)
             }
             cursor = nextCursor
         }
-        return ToolList(tools, cacheTtlMs, McpDiscoveryTruncation.PAGE_LIMIT)
+        return ToolList(tools, cacheTtlMs, McpDiscoveryTruncation.PAGE_LIMIT, droppedToolNames)
     }
 
     private fun estimatedToolChars(tool: McpToolDefinition): Int =
@@ -422,8 +436,12 @@ internal class McpHttpClient(
                 if (!response.isSuccessful) {
                     throw McpHttpStatusException(
                         code = response.code,
-                        safeMessage = response.safeErrorSummary(),
+                        // 透传净化后的 error 摘要（截断、去敏感字段），只报 reason phrase
+                        // 时模型无从判断是参数错、限流还是服务端故障。
+                        safeMessage = sanitizeMcpErrorSummary(json) ?: response.safeErrorSummary(),
                         jsonRpcCode = json?.optJSONObject("error")?.optInt("code"),
+                        retryAfterMs = response.header("Retry-After")?.trim()?.toLongOrNull()
+                            ?.takeIf { it >= 0 }?.times(1_000L),
                     )
                 }
                 if (json == null) throw IOException("MCP 响应正文为空")
@@ -433,11 +451,19 @@ internal class McpHttpClient(
                 json.optJSONObject("error")?.let { error ->
                     throw McpJsonRpcException(
                         code = error.optInt("code"),
-                        safeMessage = error.optString("message").take(MAX_ERROR_CHARS),
+                        safeMessage = sanitizeMcpErrorSummary(json) ?: "无错误详情",
                     )
                 }
                 return WireResponse(json, sessionId)
             }
+        } catch (failure: InterruptedIOException) {
+            // callTimeout(60s)/readTimeout 到点：单独编码成 McpTimeoutException，
+            // 上层才能报 MCP_TIMEOUT 并提示「结果未知勿盲重试」，而不是笼统的调用失败。
+            // 主动 close() 取消走 IOException("Canceled")，不进这里。
+            if (failure is SocketTimeoutException || failure.message?.contains("timeout", ignoreCase = true) == true) {
+                throw McpTimeoutException()
+            }
+            throw failure
         } finally {
             synchronized(lifecycleLock) {
                 if (activeCall === call) activeCall = null
@@ -501,7 +527,7 @@ internal class McpHttpClient(
             }
             buffer.readByteArray()
         }
-        require(bytes.size <= MAX_RESPONSE_BYTES) { "MCP 响应超过大小限制" }
+        if (bytes.size > MAX_RESPONSE_BYTES) throw McpResponseTooLargeException(MAX_RESPONSE_BYTES)
         return bytes.toString(Charsets.UTF_8)
     }
 
@@ -525,7 +551,7 @@ internal class McpHttpClient(
         while (true) {
             val line = source.readBoundedSseLine(MAX_RESPONSE_BYTES - totalBytes) ?: break
             totalBytes += line.toByteArray().size + 1L
-            require(totalBytes <= MAX_RESPONSE_BYTES) { "MCP 响应超过大小限制" }
+            if (totalBytes > MAX_RESPONSE_BYTES) throw McpResponseTooLargeException(MAX_RESPONSE_BYTES)
             when {
                 line.isEmpty() -> consumeEvent()?.let { return it }
                 line.startsWith(":") -> Unit
@@ -536,14 +562,14 @@ internal class McpHttpClient(
     }
 
     private fun okio.BufferedSource.readBoundedSseLine(remainingBytes: Long): String? {
-        require(remainingBytes > 0L) { "MCP 响应超过大小限制" }
+        if (remainingBytes <= 0L) throw McpResponseTooLargeException(MAX_RESPONSE_BYTES)
         val newline = indexOf('\n'.code.toByte(), 0L, remainingBytes + 1L)
         if (newline >= 0L) {
             val line = readUtf8(newline)
             skip(1L)
             return line.removeSuffix("\r")
         }
-        if (request(remainingBytes + 1L)) throw IOException("MCP 响应超过大小限制")
+        if (request(remainingBytes + 1L)) throw McpResponseTooLargeException(MAX_RESPONSE_BYTES)
         if (exhausted()) return null
         val tail = readUtf8().removeSuffix("\r")
         return tail.ifEmpty { null }
@@ -562,7 +588,12 @@ internal class McpHttpClient(
         const val HEADER_METHOD = "Mcp-Method"
         const val HEADER_NAME = "Mcp-Name"
         const val HEADER_SESSION_ID = "Mcp-Session-Id"
-        const val MAX_RESPONSE_BYTES = 1_048_576L
+        /**
+         * wire 上限与图片上限对齐：单图上限 2 MiB（解码后），base64 后约 2.67 MiB，
+         * 旧 1 MiB wire 上限会让合法图片结果在解析前整段失败。取 4 MiB 覆盖
+         * 「2 MiB 图片 + 文本/信封」；单 client 同时只有一个在途请求，内存仍有界。
+         */
+        const val MAX_RESPONSE_BYTES = 4L * 1_048_576L
         const val MAX_ERROR_CHARS = 200
         const val MAX_TITLE_CHARS = 160
         const val MAX_DESCRIPTION_CHARS = 2_000
@@ -587,12 +618,34 @@ internal class McpHttpClient(
  * 不再统一归为 `MCP_CALL_FAILED`（模型会误判成永久故障而改用别的服务器工具，
  * 用户看到的就是「引用 A 检索 B」）。
  */
-internal class McpBusyException(message: String) : IOException(message)
+internal class McpBusyException(
+    message: String,
+    /** 建议等待毫秒数：上层以 retry_after/retry_after_ms 透传给模型。 */
+    val retryAfterMs: Long = 2_000L,
+) : IOException(message)
+
+/**
+ * MCP 请求超时（callTimeout 60s 或读超时）。
+ *
+ * 与普通失败的区别：服务端可能已经执行完工具、只是响应没回来，
+ * 结果未知。上层映射 MCP_TIMEOUT + retryable=false，提示勿盲重试。
+ */
+internal class McpTimeoutException :
+    IOException("MCP 请求超时（60s 上限），服务端可能已执行，结果未知")
+
+/** 响应超过 wire 上限：工具可能已执行，同参数重试只会再次超限，须分页/缩小范围。 */
+internal class McpResponseTooLargeException(val limitBytes: Long) :
+    IOException(
+        "MCP 响应超过大小限制（上限 ${limitBytes / 1_048_576L} MiB）；" +
+            "请缩小查询范围或用分页/limit 参数分段取结果，不要同参数重试",
+    )
 
 internal class McpHttpStatusException(
     val code: Int,
     safeMessage: String,
     val jsonRpcCode: Int? = null,
+    /** 服务端 Retry-After（秒）换算的毫秒数；无此头为 null。 */
+    val retryAfterMs: Long? = null,
 ) : IOException("MCP 请求失败：HTTP $code ${safeMessage.take(200)}")
 
 internal class McpJsonRpcException(
@@ -601,6 +654,90 @@ internal class McpJsonRpcException(
 ) : IOException("MCP 协议错误：code=$code ${safeMessage.take(200)}")
 
 private class McpProtocolCompatibilityException(cause: Throwable) : IOException(cause.message, cause)
+
+/** error 摘要里绝不透传的字段名片段（小写匹配）。 */
+private val MCP_SENSITIVE_KEY_PARTS = listOf(
+    "token", "password", "passwd", "secret", "authorization", "api_key", "apikey",
+    "access_key", "private_key", "credential", "cookie", "session_id", "refresh",
+)
+
+private fun isSensitiveMcpKey(key: String): Boolean {
+    val lowered = key.lowercase()
+    return MCP_SENSITIVE_KEY_PARTS.any { it in lowered }
+}
+
+/**
+ * 从 HTTP/JSON-RPC 错误体提取可透传给模型的 error 摘要：截断 + 去敏感字段。
+ *
+ * 只取 `error.message`、`error.data`（递归删敏感键、限深限宽）、顶层 `message`/`error` 字符串；
+ * 摘要正文再过一遍凭据形态脱敏（Bearer/Basic、key=value、URL 查询参数）。
+ * 无可用详情返回 null，由调用方退回 HTTP reason phrase。
+ */
+internal fun sanitizeMcpErrorSummary(json: JSONObject?): String? {
+    if (json == null) return null
+    val parts = mutableListOf<String>()
+    val errorObject = json.optJSONObject("error")
+    if (errorObject != null) {
+        errorObject.optString("message").takeIf { it.isNotBlank() }?.let(parts::add)
+        errorObject.opt("data")?.takeUnless { it == JSONObject.NULL }?.let { data ->
+            sanitizeMcpErrorValue(data, depth = 0)?.let(parts::add)
+        }
+    }
+    if (parts.isEmpty()) {
+        json.optString("message").takeIf { it.isNotBlank() }?.let(parts::add)
+        json.optString("error").takeIf { it.isNotBlank() }?.let(parts::add)
+        json.optString("detail").takeIf { it.isNotBlank() }?.let(parts::add)
+    }
+    val joined = parts.joinToString("；") { redactMcpSecrets(it) }
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    return joined.takeIf { it.isNotBlank() }?.take(McpHttpClient.MAX_ERROR_CHARS)
+}
+
+/** 递归净化 error.data：删敏感键、限深 3 层、每层最多 8 项，标量转字符串。 */
+private fun sanitizeMcpErrorValue(value: Any, depth: Int): String? = when (value) {
+    is JSONObject -> {
+        if (depth >= 3) {
+            "{…}"
+        } else {
+            val entries = mutableListOf<String>()
+            val keys = value.keys()
+            while (keys.hasNext() && entries.size < 8) {
+                val key = keys.next()
+                if (isSensitiveMcpKey(key)) continue
+                val child = value.opt(key)?.takeUnless { it == JSONObject.NULL } ?: continue
+                sanitizeMcpErrorValue(child, depth + 1)?.let { entries += "$key=$it" }
+            }
+            entries.takeIf { it.isNotEmpty() }?.joinToString(", ", "{", "}")
+        }
+    }
+    is JSONArray -> {
+        if (depth >= 3) {
+            "[…]"
+        } else {
+            val items = (0 until minOf(value.length(), 8)).mapNotNull { index ->
+                value.opt(index)?.takeUnless { it == JSONObject.NULL }
+                    ?.let { sanitizeMcpErrorValue(it, depth + 1) }
+            }
+            items.takeIf { it.isNotEmpty() }?.joinToString(", ", "[", "]")
+        }
+    }
+    is String -> value.takeIf { it.isNotBlank() }
+    is Number, is Boolean -> value.toString()
+    else -> null
+}
+
+/** 正文形态脱敏：Authorization 头、敏感 key=value / "key":"value"、URL 查询参数。 */
+internal fun redactMcpSecrets(text: String): String {
+    var out = text
+    out = out.replace(Regex("(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+"), "$1 [redacted]")
+    val keys = MCP_SENSITIVE_KEY_PARTS.joinToString("|")
+    out = out.replace(
+        Regex("(?i)([\"']?[A-Za-z0-9_-]*(?:$keys)[A-Za-z0-9_-]*[\"']?\\s*[:=]\\s*[\"']?)[^\\s,;&\"'}]+"),
+        "$1[redacted]",
+    )
+    return out
+}
 
 internal fun validateMcpEndpoint(raw: String): okhttp3.HttpUrl {
     return raw.trim().toHttpUrlOrNull() ?: error("MCP 地址无效")

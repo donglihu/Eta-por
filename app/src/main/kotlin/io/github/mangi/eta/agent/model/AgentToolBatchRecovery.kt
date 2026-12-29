@@ -1,7 +1,6 @@
 package io.github.mangi.eta.agent.model
 
 import org.json.JSONArray
-import org.json.JSONObject
 
 /** 中断记录中的未知结果显式标记，避免恢复时重放已执行工具或提交悬空 tool call。 */
 internal object AgentToolBatchRecovery {
@@ -11,8 +10,10 @@ internal object AgentToolBatchRecovery {
         fun closeBatch() {
             open.forEach { id ->
                 recovered += AgentModelClient.ConversationMessage(role = "tool", toolCallId = id,
-                    content = JSONObject().put("ok", false).put("code", "TOOL_INTERRUPTED")
-                        .put("message", "工具批次已中断，未取得该调用的完整结果；执行状态未知，请先核实，不要自动重放。").toString())
+                    content = AgentToolErrorEnvelope.json(
+                        "TOOL_INTERRUPTED",
+                        "工具批次已中断，未取得该调用的完整结果；执行状态未知，请先核实，不要自动重放。",
+                    ))
             }
             open.clear()
         }

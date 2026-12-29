@@ -145,6 +145,10 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
         XposedServiceHelper.registerListener(this)
         applicationScope.launch {
             LinuxEnvironmentSettingsRepository.initialize(this@EtaApp)
+            // Magpie「随 Eta 启动」：开关开且已安装才自动拉起网关。放在 Linux 环境
+            // 选择缓存就绪之后、后台协程里执行，不阻塞进程启动；失败只记日志。
+            // 只在主进程走到这里（上方 full runtime 门禁），hook 进程不会触发。
+            io.github.mangi.eta.agent.magpie.MagpieGatewayHost.autoStartIfEnabled(this@EtaApp)
             runCatching {
                 SkillRuntime.createIndexService(this@EtaApp).listInstalledSkills()
             }.onFailure { throwable ->

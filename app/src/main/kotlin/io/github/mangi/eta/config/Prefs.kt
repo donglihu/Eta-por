@@ -152,6 +152,18 @@ internal object Prefs {
         const val AGENT_RUNTIME_INSPECTOR_ENABLED = "agent_runtime_inspector_enabled"
 
         /**
+         * Magpie 本机网关「随 Eta 启动」：打开后 Eta 主进程启动时若 Magpie 已安装，
+         * 自动启动网关。默认 `false`，只在 Magpie 设置页由用户显式开启。
+         *
+         * 与 [TOOL_SEARCH_NARROW_TO_HITS] 同口径：布尔键但不在 [BOOLEAN_DEFAULTS] /
+         * [LOCAL_AGENT_KEYS] 里——它只在 App 主进程消费，Hook 进程不读、无需同步到
+         * RemotePreferences，登记进默认值表还会连带改动设置页的默认值快照。
+         * 因此**不要**用 [isEnabled] 读它（未登记键回退 `true`），一律走
+         * [Prefs.magpieAutoStartWithEta]。
+         */
+        const val MAGPIE_AUTO_START_WITH_ETA = "magpie_auto_start_with_eta"
+
+        /**
          * 悬浮胶囊的窗口坐标（像素）；-1 表示还没拖动过，用默认的「状态栏下方居中」。
          *
          * 拖动只在收起态生效，位置跨进程重启保留：下次建窗直接落在用户放手的地方，
@@ -293,6 +305,21 @@ internal object Prefs {
     fun toolSearchNarrowToHits(preferences: SharedPreferences? = localAgent ?: remote): Boolean =
         runCatching {
             preferences?.getBoolean(Keys.TOOL_SEARCH_NARROW_TO_HITS, false) ?: false
+        }.getOrDefault(false)
+
+    /**
+     * Magpie 网关是否「随 Eta 启动」。默认 `false`；读本地 Agent 配置，
+     * 读失败按 `false`，不让一次读盘失败在进程启动时擅自拉起网关。
+     */
+    fun magpieAutoStartWithEta(preferences: SharedPreferences? = localAgent ?: remote): Boolean =
+        runCatching {
+            preferences?.getBoolean(Keys.MAGPIE_AUTO_START_WITH_ETA, false) ?: false
+        }.getOrDefault(false)
+
+    /** 写入「随 Eta 启动」开关；返回是否真的提交成功，写失败时 UI 不能假装已生效。 */
+    fun putMagpieAutoStartWithEta(preferences: SharedPreferences, enabled: Boolean): Boolean =
+        runCatching {
+            preferences.edit().putBoolean(Keys.MAGPIE_AUTO_START_WITH_ETA, enabled).commit()
         }.getOrDefault(false)
 
     /**

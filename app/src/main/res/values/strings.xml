@@ -1198,7 +1198,7 @@
   <string name="data_backup_title">数据备份</string>
   <string name="data_backup_actions">备份</string>
   <string name="data_backup_warning_title">请妥善保管备份文件</string>
-  <string name="data_backup_warning_summary">文件包含模型提供商 API Key，仅包含对话、模型提供商和 MEMORY.md。</string>
+  <string name="data_backup_warning_summary">导出默认不含 API Key；加密导出含密钥且只能在本机还原。文件仍含对话等私人数据，请妥善保管。</string>
   <string name="data_backup_export">导出数据</string>
   <string name="data_backup_export_summary">将对话、模型提供商和 MEMORY.md 保存为 JSON 文件</string>
   <string name="data_backup_import">导入数据</string>

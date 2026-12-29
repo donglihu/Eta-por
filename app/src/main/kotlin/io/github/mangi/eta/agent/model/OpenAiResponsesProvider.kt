@@ -1,6 +1,7 @@
 package io.github.mangi.eta.agent.model
 
 import io.github.mangi.eta.agent.runtime.AgentRunController
+import io.github.mangi.eta.core.EtaTrace
 import io.github.mangi.eta.agent.runtime.AgentTokenUsage
 import io.github.mangi.eta.data.model.OpenAiEndpointMode
 import okhttp3.MediaType.Companion.toMediaType
@@ -10,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object OpenAiResponsesProvider : AgentProviderClient {
-    private const val MAX_ERROR_CHARS = 600
+    private val SAFE_ERROR_TOKEN = Regex("[A-Za-z0-9_.-]{1,64}")
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     override val id: String = "openai_responses"
@@ -200,7 +201,7 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
             val payload = data.trim()
             if (payload == "[DONE]") return@readProviderSse true
             sawEvent = true
-            val event = JSONObject(payload)
+            val event = parseProviderSseObject(payload)
             throwEventError(event)
             when (val type = event.optString("type").ifBlank { eventName }) {
                 "response.output_text.delta" -> {
@@ -633,23 +634,41 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
         ).takeUnless { it.isEmpty }
     }
 
+    // 服务端 error.message 原文不直达用户（可能回显请求内容/凭据）：策划文案只带
+    // 安全形状的 code/type，原文截断脱敏进日志。与 Anthropic 侧口径一致。
+    private fun logSseError(kind: String, rawMessage: String) {
+        EtaTrace.log(
+            "provider.sse_error",
+            "kind=$kind msg=${AgentToolErrorEnvelope.sanitize(rawMessage, 200)}",
+        )
+    }
+
     private fun throwEventError(event: JSONObject) {
         val error = event.optJSONObject("error") ?: return
-        val message = error.optString("message").ifBlank { "未提供错误信息" }.compactError()
-        val type = error.optString("type").takeIf { it.isNotBlank() }
-        throw AgentModelFailure.stream(error, "模型接口 SSE 返回错误${type?.let { " (type=$it)" }.orEmpty()}：$message")
+        logSseError("responses_event", error.optString("message"))
+        val type = error.optString("type").takeIf { it.matches(SAFE_ERROR_TOKEN) }
+        throw AgentModelFailure.stream(
+            error,
+            "模型接口 SSE 返回错误${type?.let { " (type=$it)" }.orEmpty()}，请检查网络或模型配置后重试。",
+        )
     }
 
     private fun throwTopLevelEventError(event: JSONObject): Nothing {
-        val message = event.optString("message").ifBlank { "未提供错误信息" }.compactError()
-        val code = event.optString("code").takeIf { it.isNotBlank() }
-        throw AgentModelFailure.stream(event, "模型接口 SSE 返回错误${code?.let { " (code=$it)" }.orEmpty()}：$message")
+        logSseError("responses_top", event.optString("message"))
+        val code = event.optString("code").takeIf { it.matches(SAFE_ERROR_TOKEN) }
+        throw AgentModelFailure.stream(
+            event,
+            "模型接口 SSE 返回错误${code?.let { " (code=$it)" }.orEmpty()}，请检查网络或模型配置后重试。",
+        )
     }
 
     private fun throwResponseFailure(response: JSONObject): Nothing {
         val error = response.optJSONObject("error")
-        val message = error?.optString("message").orEmpty().ifBlank { "未提供错误信息" }
-        throw AgentModelFailure.stream(error ?: JSONObject(), "模型接口 Responses 请求失败：${message.compactError()}")
+        logSseError("responses_failed", error?.optString("message").orEmpty())
+        throw AgentModelFailure.stream(
+            error ?: JSONObject(),
+            "模型接口 Responses 请求失败，请检查网络或模型配置后重试。",
+        )
     }
 
     private fun JSONObject.intValue(vararg keys: String): Int? {
@@ -695,9 +714,6 @@ internal object OpenAiResponsesProvider : AgentProviderClient {
         target.append(value)
     }
 
-    private fun String.compactError(): String =
-        replace('\n', ' ').replace('\r', ' ')
-            .let { if (it.length > MAX_ERROR_CHARS) it.take(MAX_ERROR_CHARS) + "..." else it }
 
     private data class StreamingFunctionCall(
         val itemId: String,

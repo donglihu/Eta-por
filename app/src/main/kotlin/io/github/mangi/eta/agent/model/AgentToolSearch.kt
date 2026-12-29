@@ -268,11 +268,18 @@ internal object AgentToolSearchCatalog {
                     "其余情况检查拼写、换更宽泛的关键词（支持下划线原样抄名与中文描述词），" +
                     "或明确知道要哪一组时用 " + AgentToolGroupCatalog.USE_GROUP + " 直接整组打开。",
             )
+            .put("retryable", true)
+            .put(
+                "next_step",
+                "换更宽泛的关键词重新 tools_search，或明确知道组时用 tools_use_group 整组打开；" +
+                    "已开组工具直接按全名调用。",
+            )
             .toString()
 
-    fun invalidQuery(): String = JSONObject()
-        .put("ok", false)
-        .put("code", "INVALID_TOOL_ARGUMENTS")
-        .put("message", "query 必须是非空字符串；示例：{\"query\":\"发送文本\"} 或 {\"query\":\"select:tap,terminal\"}。")
-        .toString()
+    fun invalidQuery(): String = AgentToolErrorEnvelope.json(
+        code = "INVALID_TOOL_ARGUMENTS",
+        message = "query 必须是非空字符串；示例：{\"query\":\"发送文本\"} 或 {\"query\":\"select:tap,terminal\"}。",
+        retryable = true,
+        nextStep = "把 query 改成非空字符串后重新调用 tools_search；不要原样重发。",
+    )
 }

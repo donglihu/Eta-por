@@ -204,6 +204,8 @@ internal object McpCatalogTools {
             .put("ok", false)
             .put("code", "AMBIGUOUS_MCP_TOOL")
             .put("message", "多个 MCP 服务器存在同名工具，请使用精确 tool 标识或指定 server")
+            .put("retryable", false)
+            .put("next_step", "从 candidates 里选定确切的 tool 全名（或带 server 参数）再调用，不要猜服务器")
             .put(
                 "candidates",
                 JSONArray().apply {

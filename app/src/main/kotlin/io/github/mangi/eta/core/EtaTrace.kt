@@ -43,9 +43,23 @@ internal object EtaTrace {
         log("app", "onCreate")
     }
 
-    fun log(area: String, message: String, level: AppLogLevel = AppLogLevel.INFO) {
+    /** 单条日志 message 上限：中央兜底，调用方传再长也不撑爆日志行。 */
+    internal const val MAX_MESSAGE_CHARS = 500
+
+    /**
+     * 中央压平：换行/控制字符一律变空格、超长截断。
+     * 一条日志永远一行，异常原文、命令输出之类带换行的内容进不来伪造新行。
+     */
+    internal fun sanitizeMessage(message: String): String =
+        message.replace(CONTROL_OR_BREAK, " ").take(MAX_MESSAGE_CHARS)
+
+    private val CONTROL_OR_BREAK = Regex("[\u0000-\u001F\u007F]+")
+
+    fun log(area: String, rawMessage: String, level: AppLogLevel = AppLogLevel.INFO) {
         // 2026-11-23 诊断打点关闭：perf.* 一律不落盘（阶段名 + 毫秒那套已撤，避免日志膨胀）。
+        // 失败类事件必须用非 perf 前缀（mcp.call.failed、gate.timeout、tool.fail 等），否则等于没记。
         if (area.startsWith("perf")) return
+        val message = sanitizeMessage(rawMessage)
         val context = appContext ?: return
         // 同一份内容也写进日志文件：日志页读文件，不再依赖 logcat 的 2 分钟缓冲。
         // 等级不靠调用方逐个标注（几百个调用点不可能都改），这里按事件名与措辞推断：
@@ -76,12 +90,20 @@ internal object EtaTrace {
      * 只做保守判断：明确的失败/异常归 ERROR，需要留意的归 WARN，其余 INFO。
      * 宁可少标，也不要把正常流程刷成一片红。
      *
-     * **只看 message，不看 area**：area 是事件路由名（`completion.skip`、
+     * **措辞只看 message**（area 仅认 `.fail`/`.failed`/`.error` 后缀）：area 是事件路由名（`completion.skip`、
      * `heavy.start`），里面的 `skip` 表示「这一步被有意跳过」，不是严重度。
      * 早先把 area 拼进去一起匹配，结果「前台且在看该会话，所以不弹通知」这种
      * 完全正常的分支被记成 WARN——日志里 38 条 WARN 全是它，等级筛选形同虚设。
      */
     internal fun inferLevel(area: String, message: String): AppLogLevel {
+        // 事件名本身就是失败语义的（run.fail、mcp.call.failed、tool.error）至少 ERROR，
+        // 不依赖 message 里恰好带 fail/error 字样。
+        val areaLower = area.lowercase()
+        if (areaLower.endsWith(".fail") || areaLower.endsWith(".failed") ||
+            areaLower.endsWith(".error")
+        ) {
+            return AppLogLevel.ERROR
+        }
         val lower = message.lowercase()
         if (ERROR_MARKERS.any { lower.contains(it) }) return AppLogLevel.ERROR
         if (WARN_MARKERS.any { lower.contains(it) }) return AppLogLevel.WARN

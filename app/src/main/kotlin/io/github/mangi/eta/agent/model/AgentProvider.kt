@@ -68,8 +68,45 @@ internal data class ProviderRequest(
 internal data class ProviderResponse(
     val assistantMessage: JSONObject
 ) {
+    /**
+     * 终止原因的唯一归一层：部分兼容端点带完整工具调用却报 stop / 空 / 未知原因
+     * （含 Responses 的 incomplete），此时以可解析的调用为准归一为 [AssistantStopReason.TOOL_USE]，
+     * 否则完整调用会被 Loop 当意外调用整批拒绝。OUTPUT_LIMIT / CONTENT_FILTER 表示参数可能
+     * 被截断或回复被拦截，永不归一，仍由 Loop 拒绝执行。
+     */
     val stopReason: AssistantStopReason
-        get() = AssistantStopReason.fromWireValue(assistantMessage.optString("finish_reason"))
+        get() {
+            val wire = AssistantStopReason.fromWireValue(assistantMessage.optString("finish_reason"))
+            return if (
+                (wire == AssistantStopReason.END_TURN || wire == AssistantStopReason.UNKNOWN) &&
+                assistantMessage.hasCompleteParseableToolCalls()
+            ) {
+                AssistantStopReason.TOOL_USE
+            } else {
+                wire
+            }
+        }
+}
+
+/**
+ * 每个调用都须有非空函数名，且 arguments 为 JSON object（或可解析为 object 的字符串；
+ * 缺失/空白按下游约定视为 `{}`，再由参数校验回灌缺失的必填项）。任一调用不完整则整批不归一。
+ */
+private fun JSONObject.hasCompleteParseableToolCalls(): Boolean {
+    val calls = optJSONArray("tool_calls") ?: return false
+    if (calls.length() == 0) return false
+    for (index in 0 until calls.length()) {
+        val function = calls.optJSONObject(index)?.optJSONObject("function") ?: return false
+        if ((function.opt("name") as? String).isNullOrBlank()) return false
+        val complete = when (val arguments = function.opt("arguments")) {
+            null, JSONObject.NULL -> true
+            is JSONObject -> true
+            is String -> arguments.isBlank() || runCatching { JSONObject(arguments) }.isSuccess
+            else -> false
+        }
+        if (!complete) return false
+    }
+    return true
 }
 
 internal enum class AssistantStopReason {

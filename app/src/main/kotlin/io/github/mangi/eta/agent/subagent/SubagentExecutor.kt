@@ -16,6 +16,7 @@ import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import io.github.mangi.eta.agent.tool.AgentToolGuard
 import io.github.mangi.eta.agent.tool.AgentToolRequirements
 import io.github.mangi.eta.agent.tool.ToolDomain
+import io.github.mangi.eta.core.safeLogType
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
@@ -304,8 +305,8 @@ internal class SubagentExecutor(
             val args = runCatching { JSONObject(subCall.argumentsJson.ifBlank { "{}" }) }
                 .onFailure { failure ->
                     io.github.mangi.eta.core.EtaTrace.log(
-                        "perf.tool.args_invalid",
-                        "scope=subagent name=${subCall.name} err=${failure.message}",
+                        "tool.args_invalid",
+                        "scope=subagent name=${subCall.name} err=${failure.safeLogType()}",
                     )
                 }
                 .getOrNull()

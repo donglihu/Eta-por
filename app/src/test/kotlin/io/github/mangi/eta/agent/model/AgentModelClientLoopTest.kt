@@ -694,14 +694,75 @@ class AgentModelClientLoopTest {
     }
 
     @Test
-    fun contradictoryStopReasonNeverExecutesToolCalls() {
-        listOf("stop").forEach { finishReason ->
+    fun completeToolCallsExecuteDespiteStopOrUnknownFinishReason() {
+        // 兼容端点常带完整调用却报 stop / 空 / 未知原因（含 Responses incomplete）：
+        // 归一为 TOOL_USE 后正常执行，而不是整批按意外调用拒绝。
+        listOf("stop", "end_turn", "", "incomplete", "some_unknown_reason").forEach { finishReason ->
             val provider = ScriptedProvider(
                 assistant(
                     finishReason = finishReason,
-                    toolCalls = listOf(toolCall("call-1", "tap", "{\"x\":1,\"y\":2}")),
+                    toolCalls = listOf(toolCall("call-1", "get_current_context", "{}")),
                 ),
-                assistant(content = "已安全结束", finishReason = "stop"),
+                assistant(content = "完成", finishReason = "stop"),
+            )
+            var executions = 0
+
+            val result = AgentModelClient.complete(
+                config = modelConfig(),
+                prompt = "开始",
+                toolExecutor = AgentModelClient.ToolExecutor {
+                    executions += 1
+                    AgentModelClient.ToolResult("{\"ok\":true}")
+                },
+                provider = provider,
+            )
+
+            assertEquals("finish_reason=$finishReason", 1, executions)
+            assertEquals("完成", result.content)
+        }
+    }
+
+    @Test
+    fun incompleteToolCallsAreNotNormalizedIntoExecution() {
+        // 参数不可解析时不归一：stop 下的半截调用仍按意外调用拒绝、回灌模型重新规划。
+        val provider = ScriptedProvider(
+            assistant(
+                finishReason = "stop",
+                toolCalls = listOf(toolCall("call-1", "tap", "{\"x\":")),
+            ),
+            assistant(content = "已重新规划", finishReason = "stop"),
+        )
+        var executed = false
+
+        AgentModelClient.complete(
+            config = modelConfig(),
+            prompt = "开始",
+            toolExecutor = AgentModelClient.ToolExecutor {
+                executed = true
+                AgentModelClient.ToolResult("unexpected")
+            },
+            provider = provider,
+        )
+
+        assertFalse(executed)
+        assertTrue(
+            provider.requests[1]
+                .getJSONObjectFromEnd(1)
+                .getString("content")
+                .contains("UNEXPECTED_TOOL_CALL")
+        )
+    }
+
+    @Test
+    fun outputLimitWithCompleteToolCallStillNeverExecutes() {
+        // OUTPUT_LIMIT 永不归一：即使参数看似完整，也可能只是截断点恰好落在闭合处。
+        listOf("length", "max_tokens").forEach { finishReason ->
+            val provider = ScriptedProvider(
+                assistant(
+                    finishReason = finishReason,
+                    toolCalls = listOf(toolCall("call-1", "get_current_context", "{}")),
+                ),
+                assistant(content = "已重新规划", finishReason = "stop"),
             )
             var executed = false
 
@@ -715,12 +776,12 @@ class AgentModelClientLoopTest {
                 provider = provider,
             )
 
-            assertFalse(executed)
+            assertFalse("finish_reason=$finishReason", executed)
             assertTrue(
                 provider.requests[1]
                     .getJSONObjectFromEnd(1)
                     .getString("content")
-                    .contains("UNEXPECTED_TOOL_CALL")
+                    .contains("TRUNCATED_TOOL_CALL")
             )
         }
     }

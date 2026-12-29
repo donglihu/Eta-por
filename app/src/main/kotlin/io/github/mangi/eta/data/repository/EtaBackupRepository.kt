@@ -92,7 +92,26 @@ internal data class EtaBackupSummary(
     val memoryBytes: Int,
     val characterCount: Int = 0,
     val mcpServerCount: Int = 0,
+    /**
+     * 导入的包是旧明文备份且行内带明文凭据（schema < 6 的常态）。
+     * 界面据此在导入后提示用户清理/轮换旧包里的 Key；新包恒为 false。
+     */
+    val legacyPlaintextSecrets: Boolean = false,
 )
+
+/**
+ * 导出时凭据的处置（H5）。
+ *
+ * 明文 Key 不再有任何导出路径：要么完全不带（换设备导入后重填），
+ * 要么只带 Keystore 密文快照（且包本身应再走外层加密或落应用私有目录）。
+ */
+internal enum class BackupSecretInclusion {
+    /** 不带任何凭据：providerSecrets / mcpSecrets 写空，行内列清空。手动导出默认。 */
+    EXCLUDE,
+
+    /** 带 Keystore 密文快照：同机还原可解密。自动备份与加密导出用。 */
+    ENCRYPTED_SNAPSHOT,
+}
 
 internal class EtaBackupException(message: String, cause: Throwable? = null) :
     IllegalArgumentException(message, cause)
@@ -100,7 +119,11 @@ internal class EtaBackupException(message: String, cause: Throwable? = null) :
 internal object EtaBackupRepository {
     private const val EXPORT_PAGE_SIZE = 64
 
-    suspend fun export(context: Context, output: OutputStream): EtaBackupSummary = withContext(Dispatchers.IO) {
+    suspend fun export(
+        context: Context,
+        output: OutputStream,
+        secrets: BackupSecretInclusion = BackupSecretInclusion.ENCRYPTED_SNAPSHOT,
+    ): EtaBackupSummary = withContext(Dispatchers.IO) {
         var phase = "prepare_export"
         try {
             val appContext = context.applicationContext
@@ -109,12 +132,22 @@ internal object EtaBackupRepository {
             val settings = SettingsDataStore.settings()
             val catalogRevision = SettingsDataStore.officialModelCatalogRevision()
             // 先全量读一次 Provider，把可能还留在旧明文列的凭据迁移进加密存储，
-            // 否则导出剥列后这部分 key 会丢。迁移失败的旧列在下方保留原样导出，
-            // 与旧版行为一致，不为剥列牺牲可恢复性。
+            // 否则导出剥列后这部分 key 会丢。
             ProviderRepository.allProviders()
             // 凭据快照读的是 SharedPreferences，放事务外取，缩短 DB 事务持锁时间。
-            val mcpSecrets = McpSecretStore(appContext).snapshotEncrypted()
-            val providerSecrets = ProviderSecretStore(appContext).snapshotEncrypted()
+            // EXCLUDE 时写空快照而不是省略字段：导入侧据此明确清掉同 id 的现存凭据，
+            // 不让「不含密钥的备份」还原后旧 Key 从加密存储里复活。
+            val includeSecrets = secrets == BackupSecretInclusion.ENCRYPTED_SNAPSHOT
+            val mcpSecrets = if (includeSecrets) {
+                McpSecretStore(appContext).snapshotEncrypted()
+            } else {
+                emptyMap()
+            }
+            val providerSecrets = if (includeSecrets) {
+                ProviderSecretStore(appContext).snapshotEncrypted()
+            } else {
+                emptyMap()
+            }
             EtaBackupJsonStreams.export(appContext, output, onPhase = { phase = it }) { writer ->
                 database.withTransaction {
                     val dao = database.conversationDao()
@@ -203,7 +236,12 @@ internal object EtaBackupRepository {
         var phase = "stage_import"
         try {
             val appContext = context.applicationContext
-            EtaBackupJsonStreams.stage(appContext, input) { phase = it }.use { staged ->
+            // 加密包先解密再进原有导入链；旧明文包原样兼容，是否带明文凭据
+            // 在校验后记进 summary，界面导入后提示清理/轮换。stage 会把流读完，
+            // GCM tag 在提交任何数据之前就已校验。
+            var plaintextInput = false
+            val plainInput = EtaBackupCrypto.maybeDecrypt(input) { plaintextInput = true }
+            EtaBackupJsonStreams.stage(appContext, plainInput) { phase = it }.use { staged ->
                 phase = "validate_import"
                 val summary = EtaBackupValidation.validate(staged)
                 val document = staged.header
@@ -402,7 +440,11 @@ internal object EtaBackupRepository {
                         throw IllegalStateException("数据已导入，但默认模型设置未完全恢复，请重新选择服务商和模型。", failure)
                     }
                 }
-                summary
+                if (plaintextInput && document.hasPlaintextSecrets()) {
+                    summary.copy(legacyPlaintextSecrets = true)
+                } else {
+                    summary
+                }
             }
         } catch (failure: Throwable) {
             logFailure("import", phase, failure)
@@ -411,8 +453,28 @@ internal object EtaBackupRepository {
     }
 
     suspend fun inspect(context: Context, input: InputStream): EtaBackupSummary = withContext(Dispatchers.IO) {
-        EtaBackupJsonStreams.stage(context.applicationContext, input).use { EtaBackupValidation.validate(it) }
+        var plaintextInput = false
+        val plainInput = EtaBackupCrypto.maybeDecrypt(input) { plaintextInput = true }
+        EtaBackupJsonStreams.stage(context.applicationContext, plainInput).use { staged ->
+            val summary = EtaBackupValidation.validate(staged)
+            if (plaintextInput && staged.header.hasPlaintextSecrets()) {
+                summary.copy(legacyPlaintextSecrets = true)
+            } else {
+                summary
+            }
+        }
     }
+
+    /** 旧明文备份的识别：行内凭据列非空（schema 6 起导出恒为空）。 */
+    private fun EtaBackupDocument.hasPlaintextSecrets(): Boolean =
+        providers.any { backup ->
+            backup.provider.apiKey.isNotBlank() ||
+                (backup.provider.customHeadersJson.isNotBlank() &&
+                    backup.provider.customHeadersJson != "[]") ||
+                backup.models.any { model ->
+                    model.customHeadersJson.isNotBlank() && model.customHeadersJson != "[]"
+                }
+        }
 
     private suspend fun <T> exportRows(load: suspend (Int) -> List<T>, write: suspend (T) -> Unit) {
         var offset = 0
@@ -432,28 +494,17 @@ internal object EtaBackupRepository {
         if (authMode == ProviderAuthModes.API_KEY) this else copy(apiKey = "")
 
     /**
-     * 导出剥列：凭据已在 providerSecrets 密文快照里，行内只留空列。
-     * 唯一例外是迁移失败仍留在旧列的明文（api_key 非空 / 请求头非空数组）：
-     * 那部分不在密文快照里，剥掉就丢了，保留原样导出与旧版一致。
-     * OAuth 行的旧列 key 永远剥掉（订阅凭据不进备份的既有口径）。
+     * 导出剥列（H5 后无例外）：行内明文凭据一律清空，凭据只经 providerSecrets
+     * 密文快照走。旧实现为「迁移失败仍留在旧列的明文」保留原样导出，等于在
+     * Keystore 恰好出问题时把明文 Key 写进共享目录的备份包——那正是要堵的洞。
+     * 代价：迁移失败的那部分 Key 不进备份（本机库里仍在，不受影响），
+     * 还原后需重填；宁可重填，不可明文落盘。
      */
-    private fun ProviderEntity.withoutPlaintextSecrets(): ProviderEntity {
-        val stripped = withoutOAuthSecrets()
-        return if (stripped.apiKey.isNotBlank() ||
-            (stripped.customHeadersJson.isNotBlank() && stripped.customHeadersJson != "[]")
-        ) {
-            stripped
-        } else {
-            stripped.copy(apiKey = "", customHeadersJson = "[]")
-        }
-    }
+    private fun ProviderEntity.withoutPlaintextSecrets(): ProviderEntity =
+        copy(apiKey = "", customHeadersJson = "[]")
 
     private fun ProviderModelEntity.withoutPlaintextSecrets(): ProviderModelEntity =
-        if (customHeadersJson.isNotBlank() && customHeadersJson != "[]") {
-            this
-        } else {
-            copy(customHeadersJson = "[]")
-        }
+        copy(customHeadersJson = "[]")
 
     private fun ProviderEntity.awaitingCredentialCleanup(): ProviderEntity =
         if (ProviderAuthModes.isOAuth(authMode)) {

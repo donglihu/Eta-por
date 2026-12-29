@@ -20,6 +20,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -603,6 +604,67 @@ class OpenAiResponsesProviderTest {
         assertTrue(formatted.contains("[[1]]"))
         assertTrue(formatted.contains("来源："))
         assertTrue(formatted.contains("https://example.com/b"))
+    }
+
+    @Test
+    fun malformedSseLineIsRetryableStreamFailure() {
+        withSseServer("data: {broken\n\n") { baseUrl ->
+            val failure = assertThrows(AgentModelFailure::class.java) {
+                OpenAiResponsesProvider.complete(
+                    ProviderRequest(
+                        config(baseUrl),
+                        JSONArray().put(JSONObject().put("role", "user").put("content", "你好")),
+                        JSONArray(),
+                    ),
+                    AgentRunController(),
+                )
+            }
+            assertEquals("STREAM_INCOMPLETE", failure.code)
+            assertTrue(failure.retryable)
+        }
+    }
+
+    @Test
+    fun incompleteWithCompleteToolCallNormalizesToToolUse() {
+        // incomplete 且无长度/过滤原因时，完整可解析的调用不陪葬：归一为 TOOL_USE 可执行；
+        // max_output_tokens 仍是 OUTPUT_LIMIT，Loop 继续拒绝。
+        fun body(incompleteReason: String?): String {
+            val response = JSONObject()
+                .put("status", "incomplete")
+                .put(
+                    "output",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "fc_1")
+                            .put("type", "function_call")
+                            .put("call_id", "call_1")
+                            .put("name", "device_info")
+                            .put("arguments", "{\"detail\":true}"),
+                    ),
+                )
+            if (incompleteReason != null) {
+                response.put("incomplete_details", JSONObject().put("reason", incompleteReason))
+            }
+            return event("response.incomplete", JSONObject().put("response", response))
+        }
+        listOf(null to AssistantStopReason.TOOL_USE, "max_output_tokens" to AssistantStopReason.OUTPUT_LIMIT)
+            .forEach { (reason, expected) ->
+                withSseServer(body(reason)) { baseUrl ->
+                    val result = OpenAiResponsesProvider.complete(
+                        ProviderRequest(
+                            config(baseUrl),
+                            JSONArray().put(JSONObject().put("role", "user").put("content", "你好")),
+                            JSONArray(),
+                        ),
+                        AgentRunController(),
+                    )
+                    assertEquals("reason=$reason", expected, result.stopReason)
+                    assertEquals(
+                        "call_1",
+                        result.assistantMessage.getJSONArray("tool_calls").getJSONObject(0).getString("id"),
+                    )
+                }
+            }
     }
 
     private fun config(baseUrl: String) = AgentModelClient.ModelConfig(

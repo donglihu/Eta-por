@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 本机 Magpie 网关 -->
+    <string name="magpie_auto_start_title">随 Eta 启动</string>
+    <string name="magpie_auto_start_summary">Eta 启动时自动启动本机 Magpie 网关（需已安装 Magpie）。</string>
+</resources>

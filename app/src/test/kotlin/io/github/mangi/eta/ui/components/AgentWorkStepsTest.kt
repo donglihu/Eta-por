@@ -90,6 +90,23 @@ class AgentWorkStepsTest {
     }
 
     @Test
+    fun failedToolWithoutSummaryStillShowsFailure() {
+        assertEquals(
+            "失败",
+            tool("t1", "tap", status = ToolActivityStatusUi.Failed, resultSummary = null).outcomeLine(),
+        )
+        assertEquals(
+            "失败",
+            tool("t2", "tap", status = ToolActivityStatusUi.Failed, resultSummary = "失败").outcomeLine(),
+        )
+        assertEquals(
+            "失败",
+            tool("t3", "tap", status = ToolActivityStatusUi.Unknown, resultSummary = "  ").outcomeLine(),
+        )
+        assertNull(tool("t4", "tap", resultSummary = null).outcomeLine())
+    }
+
+    @Test
     fun runningToolHasNoOutcome() {
         assertNull(tool("t1", "read_file", status = ToolActivityStatusUi.Running, resultSummary = "x").outcomeLine())
     }

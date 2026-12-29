@@ -17,6 +17,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -574,6 +575,17 @@ class AnthropicMessagesProviderTest {
             val request = JSONObject(requestBody.get())
             assertEquals("adaptive", request.getJSONObject("thinking").getString("type"))
             assertEquals("medium", request.getJSONObject("output_config").getString("effort"))
+        }
+    }
+
+    @Test
+    fun malformedSseLineIsRetryableStreamFailure() {
+        withAnthropicServer("event: message_start\ndata: {broken\n\n") { baseUrl ->
+            val failure = assertThrows(AgentModelFailure::class.java) {
+                AnthropicMessagesProvider.complete(providerRequest(baseUrl), AgentRunController())
+            }
+            assertEquals("STREAM_INCOMPLETE", failure.code)
+            assertTrue(failure.retryable)
         }
     }
 

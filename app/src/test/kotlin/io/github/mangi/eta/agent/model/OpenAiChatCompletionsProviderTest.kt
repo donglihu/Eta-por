@@ -12,7 +12,9 @@ import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -225,7 +227,7 @@ class OpenAiChatCompletionsProviderTest {
 
             assertNotNull(thrown)
             assertTrue(thrown is IllegalStateException)
-            assertTrue(thrown?.message.orEmpty().contains("Provider disconnected unexpectedly"))
+            assertFalse(thrown?.message.orEmpty().contains("Provider disconnected unexpectedly"))
             assertTrue(thrown?.message.orEmpty().contains("provider_unavailable"))
         }
     }
@@ -470,6 +472,17 @@ class OpenAiChatCompletionsProviderTest {
             val thinking = JSONObject(requestBody.get()).getJSONObject("thinking")
             assertEquals("enabled", thinking.getString("type"))
             assertEquals("all", thinking.getString("keep"))
+        }
+    }
+
+    @Test
+    fun malformedSseLineIsRetryableStreamFailure() {
+        withSseServer("data: {broken\n\n") { baseUrl ->
+            val failure = assertThrows(AgentModelFailure::class.java) {
+                OpenAiChatCompletionsProvider.complete(providerRequest(baseUrl), AgentRunController())
+            }
+            assertEquals("STREAM_INCOMPLETE", failure.code)
+            assertTrue(failure.retryable)
         }
     }
 

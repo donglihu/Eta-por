@@ -55,7 +55,9 @@ class AgentToolCallValidatorExtraSchemasTest {
             AgentModelClient.ToolCall(id = "c4", name = "make_coffee", argumentsJson = "{}"),
         )
         assertNotNull(message)
-        assertEquals(true, message!!.contains("不在本次运行的工具目录里"))
+        assertEquals(true, message!!.contains("不在本轮工具目录里"))
+        // 不再误导切工具档。
+        assertEquals(false, message.contains("全部工具"))
     }
 
     @Test

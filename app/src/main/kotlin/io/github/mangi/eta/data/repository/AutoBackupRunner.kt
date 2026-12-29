@@ -41,10 +41,16 @@ internal sealed interface BackupDirectoryCheck {
 }
 
 /**
- * 定期自动备份：把 Eta 数据导出到共享目录的 `Eta备份/` 下，并按保留份数删掉最旧的。
+ * 定期自动备份：把 Eta 数据导出到 `Eta备份/` 下，并按保留份数删掉最旧的。
  *
- * 复用「数据备份」页同一份导出实现（[EtaBackupRepository.export]），产物与手动导出完全一致，
- * 需要还原时直接走「数据备份 → 导入」即可。
+ * 落点与加密（H5）：默认目录是应用私有目录（filesDir/Eta备份），包在私有目录里
+ * 以明文存放（与库本身同等保护）；用户把目录改到共享位置（自定义路径 / SAF
+ * 授权文件夹）时，整包先经 [EtaBackupCrypto] 信封加密再落盘，共享目录里只有
+ * `.enc` 密文。旧版本写进共享目录的明文包不会被自动删除（只按同形态保留份数
+ * 轮换新包），界面会提示用户手动清理。
+ *
+ * 复用「数据备份」页同一份导出实现（[EtaBackupRepository.export]），
+ * 需要还原时直接走「数据备份 → 导入」即可（加密包导入时自动解密）。
  *
  * 省电策略：先比较一份轻量指纹（会话数 / 消息数 / 用量记录数），内容没变就只推进检查时间、
  * 不写文件，避免一天一次的白写盘。到点唤醒由 [io.github.mangi.eta.agent.automation.AutoBackupAlarm] 负责。
@@ -69,28 +75,64 @@ internal object AutoBackupRunner {
     private val mutex = Mutex()
 
     /**
-     * 默认备份目录：应用专属外部目录 `/storage/emulated/0/Android/data/<pkg>/files/Eta备份`。
+     * 默认备份目录：应用私有目录 `filesDir/Eta备份`（H5）。
      *
-     * 旧默认值是公共存储根目录下的 `/storage/emulated/0/ETA`。Android 11 起分区存储禁止应用
-     * 在公共根目录新建目录，于是每次备份都以「无法创建备份目录」失败；应用专属目录不需要
-     * 任何存储权限，也不需要 MANAGE_EXTERNAL_STORAGE。
+     * 旧默认值是应用专属外部目录（Android/data/<pkg>/files/Eta备份）：它在共享
+     * 存储上，文件管理器与拿到存储权限的应用都能读，含明文会话与私有目录文件的
+     * 全量包不该默认落那里。私有目录不需要任何存储权限，其他应用也读不到。
+     * 拿不到上下文时退回公共存储根——那种落点会被判为共享并强制加密（见 runNow）。
      */
     fun defaultDirectory(): File {
         val context = SettingsDataStore.appContextOrNull()
             ?: return File(Environment.getExternalStorageDirectory(), DIR_NAME)
-        val externalRoot = context.getExternalFilesDir(null) ?: context.filesDir
-        return File(externalRoot, DIR_NAME)
+        return File(context.filesDir, DIR_NAME)
     }
 
-    /** 相对路径的解析根：优先应用专属外部目录，拿不到上下文才退回公共存储根。 */
+    /** 相对路径的解析根：应用私有目录，拿不到上下文才退回公共存储根（会被加密）。 */
     private fun relativeRoot(): File {
         val context = SettingsDataStore.appContextOrNull()
-        return context?.getExternalFilesDir(null) ?: context?.filesDir
-            ?: Environment.getExternalStorageDirectory()
+        return context?.filesDir ?: Environment.getExternalStorageDirectory()
     }
 
     /**
-     * 备份目录：自定义路径优先——绝对路径直接用，相对路径按应用专属外部目录解析；为空时用默认目录。
+     * 目录是否在应用私有区内（filesDir / dataDir 之下）。
+     * 私有区外一律按共享目录处理：自动备份落盘前整包加密。
+     * 纯路径判定，可在 JVM 单测里直接断言。
+     */
+    internal fun isPrivateDirectory(dir: File, privateRoots: List<File>): Boolean {
+        val target = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+        return privateRoots.any { root ->
+            val rootPath = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+            target == rootPath || target.startsWith(rootPath + File.separator)
+        }
+    }
+
+    /** 本机私有根目录清单；拿不到上下文时为空（一切落点按共享处理、强制加密）。 */
+    private fun privateRoots(context: Context?): List<File> =
+        context?.let { listOf(it.filesDir, it.dataDir) }.orEmpty()
+
+    /** 自动备份文件名：共享落点带 `.enc` 后缀，私有落点保持原名。 */
+    internal fun targetName(full: Boolean, stamp: String, encrypted: Boolean): String {
+        val base = if (full) "$FULL_PREFIX$stamp$FULL_SUFFIX" else "$FILE_PREFIX$stamp$FILE_SUFFIX"
+        return if (encrypted) base + EtaBackupCrypto.ENCRYPTED_SUFFIX else base
+    }
+
+    /** 是否自动备份产物名（明文与加密两种形态都认，供列表/最近备份展示）。 */
+    internal fun isAutoBackupName(name: String, full: Boolean): Boolean {
+        val plain = if (full) {
+            name.startsWith(FULL_PREFIX) && EtaFullBackupArchive.isFullBackup(name)
+        } else {
+            name.startsWith(FILE_PREFIX) && name.endsWith(FILE_SUFFIX)
+        }
+        return plain || isEncryptedAutoBackupName(name, full)
+    }
+
+    internal fun isEncryptedAutoBackupName(name: String, full: Boolean): Boolean =
+        EtaBackupCrypto.isEncryptedName(name) &&
+            isAutoBackupName(name.dropLast(EtaBackupCrypto.ENCRYPTED_SUFFIX.length), full)
+
+    /**
+     * 备份目录：自定义路径优先——绝对路径直接用，相对路径按应用私有目录解析；为空时用默认目录。
      *
      * 关键：配置的目录不可写时自动回落到默认目录。旧配置 `/storage/emulated/0/ETA/` 在分区存储下
      * 永远不可写，如果只在写入时回退、读列表还用配置路径，界面就会「备份成功但列表永远为空」。
@@ -112,7 +154,7 @@ internal object AutoBackupRunner {
     }
 
     /**
-     * 备份目录：自定义路径优先——绝对路径直接用，相对路径按应用专属外部目录解析；为空时用默认目录。
+     * 备份目录：自定义路径优先——绝对路径直接用，相对路径按应用私有目录解析；为空时用默认目录。
      *
      * 关键：配置的目录不可写时自动回落到默认目录。旧配置 `/storage/emulated/0/ETA/` 在分区存储下
      * 永远不可写，如果只在写入时回退、读列表还用配置路径，界面就会「备份成功但列表永远为空」。
@@ -142,7 +184,7 @@ internal object AutoBackupRunner {
     fun checkDirectory(customDirectory: String = SettingsDataStore.cachedAutoBackupDirectory()): BackupDirectoryCheck {
         val target = configuredDirectory(customDirectory)
         val path = target.absolutePath
-        val suggestion = "留空使用默认目录 " + defaultDirectory().absolutePath + "（应用专属目录，不需要任何存储权限）"
+        val suggestion = "留空使用默认目录 " + defaultDirectory().absolutePath + "（应用私有目录，不需要任何存储权限；改到共享文件夹时备份会自动加密）"
 
         if (target.exists() && !target.isDirectory) {
             return BackupDirectoryCheck.Unusable(path, "该路径是一个文件，不是文件夹", suggestion)
@@ -242,7 +284,7 @@ internal object AutoBackupRunner {
     }
 
     private fun suggestionText(): String =
-        "留空使用默认目录 " + defaultDirectory().absolutePath + "（应用专属目录，不需要任何存储权限）"
+        "留空使用默认目录 " + defaultDirectory().absolutePath + "（应用私有目录，不需要任何存储权限；改到共享文件夹时备份会自动加密）"
 
     /**
      * 保存 SAF 目录前的真实判定：建探针文件写 0 字节再删掉。
@@ -270,20 +312,20 @@ internal object AutoBackupRunner {
         return BackupDirectoryCheck.Usable(label, created = false)
     }
 
-    /** 已存在的自动备份条目（JSON），最新在前。 */
+    /** 已存在的自动备份条目（JSON，含加密形态），最新在前。 */
     fun entries(
         customDirectory: String = SettingsDataStore.cachedAutoBackupDirectory(),
         treeUri: String = SettingsDataStore.cachedAutoBackupTreeUri(),
     ): List<BackupEntry> = storage(customDirectory, treeUri)?.entries().orEmpty()
-        .filter { it.name.startsWith(FILE_PREFIX) && it.name.endsWith(FILE_SUFFIX) }
+        .filter { isAutoBackupName(it.name, full = false) }
         .sortedByDescending { it.name }
 
-    /** 已存在的全量包条目（.eta-fullbackup.zip），最新在前。 */
+    /** 已存在的全量包条目（.eta-fullbackup.zip，含加密形态），最新在前。 */
     fun fullEntries(
         customDirectory: String = SettingsDataStore.cachedAutoBackupDirectory(),
         treeUri: String = SettingsDataStore.cachedAutoBackupTreeUri(),
     ): List<BackupEntry> = storage(customDirectory, treeUri)?.entries().orEmpty()
-        .filter { EtaFullBackupArchive.isFullBackup(it.name) }
+        .filter { isAutoBackupName(it.name, full = true) }
         .sortedByDescending { it.name }
 
     /** JSON 备份 + 全量包，按文件名倒序（两套命名的时间戳格式一致，可以直接混排）。 */
@@ -439,12 +481,14 @@ internal object AutoBackupRunner {
             }
             .forEach { storage.deleteName(it.name) }
 
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))
-        val targetName = if (full) {
-            "$FULL_PREFIX$stamp$FULL_SUFFIX"
-        } else {
-            "$FILE_PREFIX$stamp$FILE_SUFFIX"
+        // H5：落点不在应用私有区（自定义共享路径 / SAF 文件夹 / 无上下文兜底）
+        // 就整包加密后再写，共享目录里不出现明文包。
+        val encrypted = when (storage) {
+            is FileBackupStorage -> !isPrivateDirectory(storage.dir, privateRoots(context))
+            else -> true
         }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))
+        val targetName = targetName(full, stamp, encrypted)
         val tempName = targetName + TEMP_SUFFIX
         // SAF 目录里 createDocument 遇到同名会自动加 " (1)" 后缀，先删掉同名残留保证名字稳定。
         storage.deleteName(tempName)
@@ -473,9 +517,19 @@ internal object AutoBackupRunner {
                 handle.delete()
                 return fail(now, "备份文件不可写：" + storage.label)
             }
-            val conversationCount = output.use { stream ->
-                if (full) EtaFullBackupArchive.export(context, stream, includeLinuxEnvironment = includeLinux).conversationCount
-                else EtaBackupRepository.export(context, stream).conversationCount
+            val conversationCount = output.use { raw ->
+                // 加密流 close 时写 GCM tag；导出中途失败抛错，.part 按失败清理，
+                // 不会把半截密文改名成正式备份。
+                val stream = if (encrypted) EtaBackupCrypto.encryptingOutputStream(raw) else raw
+                stream.use {
+                    if (full) {
+                        EtaFullBackupArchive.export(
+                            context, it, includeLinuxEnvironment = includeLinux,
+                        ).conversationCount
+                    } else {
+                        EtaBackupRepository.export(context, it).conversationCount
+                    }
+                }
             }
             // 落正式名之前先 fsync：不落盘就 rename，断电时会出现「名字对、内容截断」的包。
             if (!handle.syncBeforeRename()) {
@@ -484,7 +538,14 @@ internal object AutoBackupRunner {
             // 落正式名之前先验一次结构。全量包是流式写的 zip，导出中途被杀会留下
             // 「没有中央目录」的残包；逻辑备份是流式 JSON，截断后同样解析不出。
             // 早先只对 full 校验，非 full 完全没校验（2026-11-26 审核）。
-            if (full) {
+            if (encrypted) {
+                // 密文无法做 zip 尾部校验（也不该为校验把几 GB 包解密一遍）；
+                // 完整性由导入时的 GCM tag 保证，这里只确认不是空/截断到只剩文件头。
+                if (handle.size < EtaBackupCrypto.MIN_ENCRYPTED_BYTES) {
+                    handle.delete()
+                    return fail(now, "加密备份文件不完整；已丢弃，未写入备份目录")
+                }
+            } else if (full) {
                 val check = handle.verifyFullBackup(context)
                 if (!check.ok) {
                     AndroidAgentLogger.warn("Full backup incomplete: entries=" + check.entries + " bytes=" + check.bytes)
@@ -501,7 +562,7 @@ internal object AutoBackupRunner {
                 return fail(now, "备份文件落盘失败 " + storage.label + "/" + targetName)
             }
             committed = true
-            val kept = prune(keep, storage, full)
+            val kept = prune(keep, storage, full, encrypted)
             runCatching {
                 SettingsDataStore.setAutoBackupState(
                     lastAt = System.currentTimeMillis(),
@@ -585,12 +646,12 @@ internal object AutoBackupRunner {
         return AutoBackupResult.Failed(message)
     }
 
-    private fun prune(keep: Int, storage: BackupStorage, full: Boolean): Int {
-        fun belongs(name: String): Boolean = if (full) {
-            EtaFullBackupArchive.isFullBackup(name)
-        } else {
-            name.startsWith(FILE_PREFIX) && name.endsWith(FILE_SUFFIX)
-        }
+    private fun prune(keep: Int, storage: BackupStorage, full: Boolean, encrypted: Boolean): Int {
+        // 只轮换同形态的包：旧版本写进共享目录的明文包不由这里擅自删除，
+        // 等用户按界面提示手动清理（H5）。
+        fun belongs(name: String): Boolean =
+            isAutoBackupName(name, full) &&
+                EtaBackupCrypto.isEncryptedName(name) == encrypted
         val pool = storage.entries().map { it.name }.filter { belongs(it) }.sortedDescending()
         pool.drop(keep.coerceAtLeast(1)).forEach { stale ->
             if (!storage.deleteName(stale)) {

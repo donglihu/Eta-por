@@ -43,6 +43,7 @@ import io.github.mangi.eta.data.model.Settings
 import io.github.mangi.eta.data.repository.AutoBackupResult
 import io.github.mangi.eta.data.repository.AutoBackupRunner
 import io.github.mangi.eta.data.repository.BackupDirectoryCheck
+import io.github.mangi.eta.data.repository.EtaBackupCrypto
 import io.github.mangi.eta.data.repository.EtaBackupSummary
 import io.github.mangi.eta.data.repository.EtaFullBackupSummary
 import io.github.mangi.eta.data.repository.EtaFullBackupArchive
@@ -78,8 +79,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun DataBackupScreen(
     context: Context,
     onBack: () -> Unit,
-    onExport: suspend (OutputStream) -> EtaBackupSummary,
-    onExportFull: suspend (OutputStream, Boolean) -> EtaFullBackupSummary = { _, _ ->
+    onExport: suspend (OutputStream, Boolean) -> EtaBackupSummary,
+    onExportFull: suspend (OutputStream, Boolean, Boolean) -> EtaFullBackupSummary = { _, _, _ ->
         error("full backup not wired")
     },
     onImport: suspend (InputStream) -> EtaBackupSummary,
@@ -116,6 +117,7 @@ internal fun DataBackupScreen(
     var intervalInput by remember { mutableStateOf("") }
     var showKeepDialog by remember { mutableStateOf(false) }
     var keepInput by remember { mutableStateOf("") }
+    var showExportDialog by remember { mutableStateOf(false) }
 
     fun showFailure(throwable: Throwable) {
         if (throwable is CancellationException) throw throwable
@@ -128,7 +130,7 @@ internal fun DataBackupScreen(
     }
 
     /** 统一导出实现：JSON 与全量 zip 共用一套失败提示与忙碌标记。 */
-    fun performExport(uri: Uri, full: Boolean) {
+    fun performExport(uri: Uri, full: Boolean, encrypted: Boolean) {
         scope.launch {
             busy = true
             try {
@@ -136,30 +138,41 @@ internal fun DataBackupScreen(
                     ?: error(context.getString(R.string.data_backup_file_open_failed))
                 if (full) {
                     // 勾了「含完整 Linux 环境」就必须产全量 zip，而不是只写一份 JSON。
-                    val summary = output.use { onExportFull(it, true) }
-                    // 只看「写完了」不够：流式 zip 被截断时不会抛异常，导入才发现包是坏的。
-                    // 这里回读一次尾部结构，确认中央目录与条目数都在，再报成功。
-                    val check = EtaFullBackupArchive.verify(context, uri)
-                    if (!check.ok) {
-                        AndroidAgentLogger.error("Full backup verify failed: bytes=" + check.bytes + " entries=" + check.entries)
-                        error("全量包导出后校验失败：" + check.reason)
+                    val summary = output.use { onExportFull(it, true, encrypted) }
+                    if (encrypted) {
+                        // 密文无法回读 zip 尾部校验；完整性由导入时 GCM tag 保证。
+                        Toast.makeText(
+                            context,
+                            "已导出加密全量包（含 Linux 环境与密钥，仅本机可还原）：" +
+                                "${summary.conversationCount} 个会话 / ${summary.privateFiles} 个文件",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    } else {
+                        // 只看「写完了」不够：流式 zip 被截断时不会抛异常，导入才发现包是坏的。
+                        // 这里回读一次尾部结构，确认中央目录与条目数都在，再报成功。
+                        val check = EtaFullBackupArchive.verify(context, uri)
+                        if (!check.ok) {
+                            AndroidAgentLogger.error("Full backup verify failed: bytes=" + check.bytes + " entries=" + check.entries)
+                            error("全量包导出后校验失败：" + check.reason)
+                        }
+                        Toast.makeText(
+                            context,
+                            "已导出全量包（含 Linux 环境，不含密钥）：" +
+                                "${summary.conversationCount} 个会话 / " +
+                                "${summary.privateFiles} 个文件 / ${formatBytes(summary.totalBytes)} / " +
+                                "${check.entries} 个 zip 条目",
+                            Toast.LENGTH_LONG,
+                        ).show()
                     }
-                    Toast.makeText(
-                        context,
-                        "已导出全量包（含 Linux 环境）：${summary.conversationCount} 个会话 / " +
-                            "${summary.privateFiles} 个文件 / ${formatBytes(summary.totalBytes)} / " +
-                            "${check.entries} 个 zip 条目",
-                        Toast.LENGTH_LONG,
-                    ).show()
                 } else {
-                    val summary = output.use { onExport(it) }
+                    val summary = output.use { onExport(it, encrypted) }
                     Toast.makeText(
                         context,
                         context.getString(
                             R.string.data_backup_exported,
                             summary.conversationCount,
                             summary.providerCount,
-                        ),
+                        ) + if (encrypted) "（加密包含密钥，仅本机可还原）" else "（不含密钥）",
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -176,13 +189,36 @@ internal fun DataBackupScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        if (uri != null) performExport(uri, full = false)
+        if (uri != null) performExport(uri, full = false, encrypted = false)
     }
 
     val exportFullLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
-        if (uri != null) performExport(uri, full = true)
+        if (uri != null) performExport(uri, full = true, encrypted = false)
+    }
+
+    // 加密包是二进制密文，MIME 用 octet-stream，避免 ROM 按 json/zip 追加扩展名。
+    val exportEncryptedLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) performExport(uri, full = false, encrypted = true)
+    }
+
+    val exportFullEncryptedLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) performExport(uri, full = true, encrypted = true)
+    }
+
+    fun launchExport(encrypted: Boolean) {
+        val full = settings.autoBackupIncludeLinux
+        when {
+            full && encrypted -> exportFullEncryptedLauncher.launch(defaultFullBackupFileName() + ".enc")
+            full -> exportFullLauncher.launch(defaultFullBackupFileName())
+            encrypted -> exportEncryptedLauncher.launch(defaultBackupFileName() + ".enc")
+            else -> exportLauncher.launch(defaultBackupFileName())
+        }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -329,6 +365,13 @@ internal fun DataBackupScreen(
                     title = stringResource(R.string.data_backup_warning_title),
                     summary = stringResource(R.string.data_backup_warning_summary),
                 )
+                EtaPreferenceDivider(hasLeading = true)
+                EtaPreference(
+                    title = "旧明文备份请手动清理",
+                    summary = "新版自动备份默认写应用私有目录，写到共享文件夹时会自动加密；" +
+                        "但旧版本留在共享目录（如 Eta备份/）的明文备份不会被自动删除，" +
+                        "里面可能含 API Key，请自行删除或移到安全位置，并考虑轮换其中的 Key。",
+                )
             }
         }
         item(key = "actions-title") {
@@ -350,13 +393,7 @@ internal fun DataBackupScreen(
                             loading = busy,
                         )
                     },
-                    onClick = {
-                        if (settings.autoBackupIncludeLinux) {
-                            exportFullLauncher.launch(defaultFullBackupFileName())
-                        } else {
-                            exportLauncher.launch(defaultBackupFileName())
-                        }
-                    },
+                    onClick = { showExportDialog = true },
                 )
                 EtaPreferenceDivider(hasLeading = true)
                 EtaArrowPreference(
@@ -530,6 +567,44 @@ internal fun DataBackupScreen(
                         allFilesGranted = Environment.isExternalStorageManager()
                         showDirDialog = true
                     },
+                )
+            }
+        }
+    }
+
+    if (showExportDialog) {
+        EtaWindowDialog(
+            show = true,
+            title = "导出方式",
+            summary = "默认导出不含任何 API Key，可换设备导入后重新填写。" +
+                "加密导出包含密钥并整包加密，只能在本机还原；" +
+                "明文 Key 不提供导出，避免一键把密钥写进共享目录。",
+            onDismissRequest = { showExportDialog = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                EtaTextButton(
+                    text = "导出（不含密钥，推荐）",
+                    onClick = {
+                        showExportDialog = false
+                        launchExport(encrypted = false)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 40.dp,
+                )
+                EtaTextButton(
+                    text = "加密导出（含密钥，仅本机可还原）",
+                    onClick = {
+                        showExportDialog = false
+                        launchExport(encrypted = true)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 40.dp,
+                )
+                EtaTextButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { showExportDialog = false },
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 40.dp,
                 )
             }
         }
@@ -729,11 +804,42 @@ internal fun DataBackupScreen(
                     showImportDialog = false
                     scope.launch {
                         busy = true
+                        // 解密明文只落在应用私有缓存，成功/失败都删，不留明文副本。
+                        val decryptedCache = File(
+                            File(context.cacheDir, "fullbackup"), "incoming-decrypted.bin",
+                        )
                         try {
-                            val input = BufferedInputStream(
+                            val rawInput = BufferedInputStream(
                                 context.contentResolver.openInputStream(uri)
                                     ?: error(context.getString(R.string.data_backup_file_open_failed)),
                             )
+                            // 加密包先完整解密到应用私有缓存（读完即校验 GCM tag，
+                            // 篡改/截断在这里就失败，不会进入还原）；旧明文包原样走原链。
+                            val input: BufferedInputStream = try {
+                                val head = ByteArray(8)
+                                rawInput.mark(8)
+                                var headRead = 0
+                                while (headRead < head.size) {
+                                    val count = rawInput.read(head, headRead, head.size - headRead)
+                                    if (count < 0) break
+                                    headRead += count
+                                }
+                                rawInput.reset()
+                                if (headRead == head.size && EtaBackupCrypto.hasEncryptedMagic(head)) {
+                                    decryptedCache.parentFile?.mkdirs()
+                                    EtaBackupCrypto.decryptingInputStream(rawInput).use { plain ->
+                                        decryptedCache.outputStream().use { target ->
+                                            plain.copyTo(target)
+                                        }
+                                    }
+                                    BufferedInputStream(decryptedCache.inputStream())
+                                } else {
+                                    rawInput
+                                }
+                            } catch (error: Throwable) {
+                                decryptedCache.delete()
+                                throw error
+                            }
                             val head = ByteArray(4)
                             input.mark(4)
                             val headRead = input.read(head)
@@ -764,18 +870,29 @@ internal fun DataBackupScreen(
                             } else {
                                 input.use { onImport(it) }
                             }
+                            decryptedCache.delete()
                             Toast.makeText(
                                 context,
                                 context.getString(
                                     R.string.data_backup_imported,
                                     summary.conversationCount,
                                     summary.providerCount,
-                                ),
-                                Toast.LENGTH_SHORT,
+                                ) + if (summary.legacyPlaintextSecrets) {
+                                    "。注意：这是旧明文备份，里面含明文 API Key，" +
+                                        "请删除该文件并考虑轮换其中的 Key。"
+                                } else {
+                                    ""
+                                },
+                                if (summary.legacyPlaintextSecrets) {
+                                    Toast.LENGTH_LONG
+                                } else {
+                                    Toast.LENGTH_SHORT
+                                },
                             ).show()
                         } catch (throwable: Throwable) {
                             showFailure(throwable)
                         } finally {
+                            decryptedCache.delete()
                             pendingImportUri = null
                             busy = false
                         }

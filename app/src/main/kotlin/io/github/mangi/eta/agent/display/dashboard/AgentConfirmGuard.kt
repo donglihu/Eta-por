@@ -11,6 +11,7 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.runtime.AgentRuntimeClient
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.EtaTrace
+import io.github.mangi.eta.core.safeLogType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -570,6 +571,28 @@ internal object AgentConfirmGuard {
             .toString()
 
     /**
+     * 等待裁决超时（或 run 已取消 / 卡被收走）仍无有效裁决时的回执。
+     *
+     * 必须是失败语义（ok=false + CONFIRM_TIMEOUT）：早先 ask 超时回
+     * ok=true / AWAITING_USER，模型读到「成功」又没拿到答案，容易自己猜答案、
+     * 重复提问或把同一操作再发起一遍。文案明说不要自动重试、不要重复提问、
+     * 不要换方式重试，停下来说明进度等用户下一步指示。
+     */
+    fun timeoutResult(token: String, title: String = ""): String =
+        JSONObject()
+            .put("ok", false)
+            .put("code", "CONFIRM_TIMEOUT")
+            .put("token", token)
+            .put("title", title)
+            .put(
+                "message",
+                "等待用户确认/回答已超时（或本轮已取消），没有拿到用户裁决，本次没有执行、也没有答案。" +
+                    "不要自动重试，不要重复提问，不要换方式重试，也不要自己猜答案；" +
+                    "请说明当前进度，等待用户下一步指示。",
+            )
+            .toString()
+
+    /**
      * 工具线程等待用户裁决的最长时长：超过则放弃阻塞，以免 run 被永久挂死。
      *
      * 卡片寿命 [PendingApproval.LIFETIME_MS] 直接引用这个值，两边不允许再各写一个数：
@@ -886,24 +909,14 @@ internal object AgentConfirmGuard {
                 source = PendingApproval.SOURCE_ASK,
             )
         val verdict = outcome?.reply
-        if (verdict == null) {
-            // 超时（默认 30 分钟）仍无人应答 / run 被取消：回到旧的 AWAITING_USER 收尾，避免 run 永久挂死。
+        if (verdict.isNullOrBlank()) {
+            // 超时（默认 30 分钟）仍无人应答 / run 被取消 / 回灌为空：没有答案就是失败语义，
+            // 回 CONFIRM_TIMEOUT 并明说勿自动重试。早先回 ok=true / AWAITING_USER，
+            // 模型会把「没人答」读成「已成功暂停」，进而猜答案或重复提问。
             EtaTrace.log("confirm.ask.timeout", "token=${pending.token}")
-            return JSONObject()
-                .put("ok", true)
-                .put("code", "AWAITING_USER")
-                .put("token", pending.token)
-                .put("message", "问题已经展示给用户，本轮已暂停。用户选完会以消息形式告诉你他选了什么，不要自己猜答案，也不要重复提问。")
-                .toString()
+            return timeoutResult(pending.token, pending.title)
         }
-        return if (verdict.isBlank()) {
-            JSONObject()
-                .put("ok", true)
-                .put("code", "AWAITING_USER")
-                .put("token", pending.token)
-                .put("message", "问题已经展示给用户，等待回答。")
-                .toString()
-        } else if (outcome.rejected) {
+        return if (outcome?.rejected == true) {
             JSONObject()
                 .put("ok", false)
                 .put("code", "USER_REJECTED")
@@ -993,9 +1006,9 @@ internal object AgentConfirmGuard {
         runCatching {
             AgentRuntimeClient(app, AndroidAgentLogger).steerByConversation(text, conversationId)
         }.onFailure {
-            AndroidAgentLogger.warn("Confirm steer failed: ${it.message}")
+            AndroidAgentLogger.warn("Confirm steer failed: type=${it.safeLogType()}")
         }
-        EtaTrace.log("confirm.steer", text.take(60))
+        EtaTrace.log("confirm.steer", "len=${text.length}")
     }
 
     /** 每张卡一个通知 id：多会话时不能互相覆盖。 */

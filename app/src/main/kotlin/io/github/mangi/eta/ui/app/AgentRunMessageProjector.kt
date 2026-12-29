@@ -712,7 +712,8 @@ internal class AgentRunMessageProjector(
             if (message is ToolActivityMessageUi && message.id == targetId) {
                 message.copy(
                     status = if (event.success) ToolActivityStatusUi.Success else ToolActivityStatusUi.Failed,
-                    resultSummary = null,
+                    // hosted 失败没有结果体，给默认摘要，避免失败行空白。
+                    resultSummary = if (event.success) null else "失败",
                     startedAtMillis = null,
                 )
             } else {

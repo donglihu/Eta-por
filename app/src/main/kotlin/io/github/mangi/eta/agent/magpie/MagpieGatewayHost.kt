@@ -16,6 +16,7 @@ import io.github.mangi.eta.agent.terminal.InstallerShellRunner
 import io.github.mangi.eta.agent.terminal.LinuxEnvironmentPaths
 import io.github.mangi.eta.agent.terminal.shellQuote
 import io.github.mangi.eta.agent.terminal.terminalEnvironment
+import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.model.OpenAiCompatibleProviderSetting
@@ -30,6 +31,7 @@ import io.github.mangi.eta.data.repository.RemoteModelFetcher
 import java.io.File
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,6 +71,14 @@ internal data class MagpieHostSnapshot(
 internal sealed interface MagpieActionResult {
     data object Success : MagpieActionResult
     data class Failed(val code: String, val message: String? = null) : MagpieActionResult
+}
+
+/** 「随 Eta 启动」的启动决策；纯函数裁决见 [MagpieGatewayHost.decideAutoStart]。 */
+internal enum class MagpieAutoStartDecision {
+    START,
+    SKIP_DISABLED,
+    SKIP_NOT_INSTALLED,
+    SKIP_ALREADY_RUNNING,
 }
 
 internal data class MagpieProviderSyncResult(
@@ -212,6 +222,70 @@ internal object MagpieGatewayHost {
             }
             refresh(app)
             MagpieActionResult.Success
+        }
+    }
+
+    /**
+     * 「随 Eta 启动」决策：开关关、未安装、已运行（含正在启动）都不启动；
+     * 只有开关开 + 已安装 + 已停止才启动。环境未就绪时 [refresh] 的 installed
+     * 为 false，归入未安装跳过，真正的环境错误由手动启动路径报给用户。
+     */
+    internal fun decideAutoStart(
+        enabled: Boolean,
+        installed: Boolean,
+        runState: MagpieRunState,
+    ): MagpieAutoStartDecision = when {
+        !enabled -> MagpieAutoStartDecision.SKIP_DISABLED
+        runState != MagpieRunState.STOPPED -> MagpieAutoStartDecision.SKIP_ALREADY_RUNNING
+        !installed -> MagpieAutoStartDecision.SKIP_NOT_INSTALLED
+        else -> MagpieAutoStartDecision.START
+    }
+
+    /**
+     * Eta 主进程启动时的自动启动入口（由 EtaApp 在后台协程调用，不阻塞启动）。
+     *
+     * 复用 [start] 的既有路径：它自带 lifecycleMutex 串行化与已运行幂等，
+     * 与用户手动启动并发也不会重复拉起。任何失败只记日志、不弹窗、不抛出
+     * （协程取消除外），进程启动绝不能被网关拖垮。
+     */
+    suspend fun autoStartIfEnabled(context: Context) {
+        val app = context.applicationContext
+        try {
+            if (!Prefs.magpieAutoStartWithEta()) {
+                AndroidAgentLogger.info("Magpie host action=auto_start outcome=skipped reason=disabled")
+                return
+            }
+            var current = refresh(app)
+            if (current.requiresRoot) {
+                // Root 探测是异步的：进程刚起时 isGranted 可能还没落定，直接判
+                // requiresRoot 会让 chroot 后端每次都错过随启动。等本轮探测结束
+                // 再刷新一次；探测失败则维持原快照，按未安装跳过并记日志。
+                runCatching { RootAccess.refresh(app).join() }
+                current = refresh(app)
+            }
+            when (val decision = decideAutoStart(
+                enabled = true,
+                installed = current.installed,
+                runState = current.runState,
+            )) {
+                MagpieAutoStartDecision.START -> when (val result = start(app)) {
+                    MagpieActionResult.Success ->
+                        AndroidAgentLogger.info("Magpie host action=auto_start outcome=started")
+                    is MagpieActionResult.Failed ->
+                        AndroidAgentLogger.warn(
+                            "Magpie host action=auto_start outcome=failed code=${result.code}",
+                        )
+                }
+                else -> AndroidAgentLogger.info(
+                    "Magpie host action=auto_start outcome=skipped reason=${decision.name.lowercase()}",
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (throwable: Throwable) {
+            AndroidAgentLogger.warn(
+                "Magpie host action=auto_start outcome=failed errorType=${throwable.safeLogType()}",
+            )
         }
     }
 

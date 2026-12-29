@@ -49,9 +49,11 @@ import io.github.mangi.eta.agent.magpie.MagpieInstaller
 import io.github.mangi.eta.agent.magpie.MagpieReleaseResolver
 import io.github.mangi.eta.agent.magpie.MagpieRunState
 import io.github.mangi.eta.agent.terminal.LinuxExecutionBackend
+import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.ui.app.launchForegroundExecution
 import io.github.mangi.eta.ui.app.rememberExecutionNotificationRequest
 import io.github.mangi.eta.ui.components.DialogActions
+import io.github.mangi.eta.ui.components.EtaSwitchPreference
 import io.github.mangi.eta.ui.components.ScaffoldPage
 import io.github.mangi.eta.ui.components.TopLayer
 import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
@@ -118,6 +120,13 @@ internal fun LocalMagpieScreen(
     var logsText by remember { mutableStateOf("") }
     var showRotateKeyDialog by remember { mutableStateOf(false) }
     var showUninstallDialog by remember { mutableStateOf(false) }
+
+    // 「随 Eta 启动」开关：存本地 Agent 配置，默认关；未安装也可预先开启，
+    // 自动启动时再按已安装与否裁决（见 MagpieGatewayHost.autoStartIfEnabled）。
+    val agentPrefs = remember { Prefs.localAgentPreferences() }
+    var autoStartWithEta by remember(agentPrefs) {
+        mutableStateOf(Prefs.magpieAutoStartWithEta(agentPrefs))
+    }
 
     LaunchedEffect(Unit) {
         MagpieGatewayHost.refresh(appContext)
@@ -525,6 +534,27 @@ internal fun LocalMagpieScreen(
                     }
                 },
             )
+        }
+
+        item(key = "auto-start-card") {
+            Card(
+                modifier = Modifier
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 12.dp),
+            ) {
+                EtaSwitchPreference(
+                    title = stringResource(R.string.magpie_auto_start_title),
+                    summary = stringResource(R.string.magpie_auto_start_summary),
+                    checked = autoStartWithEta,
+                    enabled = agentPrefs != null,
+                    onCheckedChange = { value ->
+                        val target = agentPrefs ?: return@EtaSwitchPreference
+                        if (Prefs.putMagpieAutoStartWithEta(target, value)) {
+                            autoStartWithEta = value
+                        }
+                    },
+                )
+            }
         }
 
         if (snapshot.installed || isExternal) {

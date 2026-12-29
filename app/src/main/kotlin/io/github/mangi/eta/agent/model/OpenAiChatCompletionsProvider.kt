@@ -1,6 +1,7 @@
 package io.github.mangi.eta.agent.model
 
 import io.github.mangi.eta.agent.runtime.AgentRunController
+import io.github.mangi.eta.core.EtaTrace
 import io.github.mangi.eta.agent.runtime.AgentTokenUsage
 import io.github.mangi.eta.data.model.OpenAiEndpointMode
 import io.github.mangi.eta.data.model.ProviderAuthModes
@@ -14,7 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object OpenAiChatCompletionsProvider : AgentProviderClient {
-    private const val MAX_ERROR_CHARS = 600
+    private val SAFE_ERROR_TOKEN = Regex("[A-Za-z0-9_.-]{1,64}")
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     private val COMPACTION_FORBIDDEN_FIELDS = setOf(
@@ -242,7 +243,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
                 sawDone = true
                 return@readProviderSse false
             }
-            val chunk = JSONObject(payload)
+            val chunk = parseProviderSseObject(payload)
             throwStreamingErrorIfPresent(chunk)
             parseUsage(chunk)?.let { parsedUsage ->
                 usage = parsedUsage
@@ -435,16 +436,19 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         val errorType = streamError.optJSONObject("metadata")
             ?.optString("error_type")
             ?.takeIf { it.isNotBlank() && it != "null" }
+        // 服务端 error.message 原文不直达用户（可能回显请求内容/凭据）：策划文案只带
+        // 安全形状的 code/type，原文截断脱敏进日志。与 Anthropic 侧口径一致。
         val context = listOfNotNull(
-            code?.let { "code=$it" },
-            errorType?.let { "type=$it" },
+            code?.takeIf { it.matches(SAFE_ERROR_TOKEN) }?.let { "code=$it" },
+            errorType?.takeIf { it.matches(SAFE_ERROR_TOKEN) }?.let { "type=$it" },
         ).joinToString(", ")
-        val message = streamError.optString("message")
-            .ifBlank { "未提供错误信息" }
-            .compactError()
+        EtaTrace.log(
+            "provider.sse_error",
+            "kind=chat $context msg=${AgentToolErrorEnvelope.sanitize(streamError.optString("message"), 200)}",
+        )
         throw AgentModelFailure.stream(
             streamError,
-            "模型接口 SSE 返回错误${context.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()}：$message",
+            "模型接口 SSE 返回错误${context.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()}，请检查网络或模型配置后重试。",
         )
     }
 
@@ -500,8 +504,4 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
             cachedTokens?.let { json.put("cached_tokens", it) }
         }
 
-    private fun String.compactError(): String =
-        replace('\n', ' ')
-            .replace('\r', ' ')
-            .let { if (it.length > MAX_ERROR_CHARS) it.take(MAX_ERROR_CHARS) + "..." else it }
 }

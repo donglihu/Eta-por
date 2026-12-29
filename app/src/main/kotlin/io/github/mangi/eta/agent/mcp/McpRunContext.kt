@@ -8,6 +8,10 @@ import io.github.mangi.eta.data.model.McpProtocolMode
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
 import io.github.mangi.eta.data.repository.McpServerRepository
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -42,7 +46,19 @@ internal class McpRunSnapshot(
     val omittedToolsByServer: Map<String, Int> = emptyMap(),
     /** 名称索引只用于识别超限目标与歧义；没有 schema、凭据或执行入口。 */
     val omittedToolNames: Map<String, String> = emptyMap(),
+    /** 本轮令牌解析失败被隔离的 server（unavailable 上报）；健康 server 不受影响。 */
+    val unavailableServers: List<UnavailableServer> = emptyList(),
+    /** 投影时去重丢弃的重名/空名工具，按 server 展示名记录（同名保留首个）。 */
+    val droppedDuplicateToolsByServer: Map<String, List<String>> = emptyMap(),
 ) : McpToolProjection {
+
+    /** 一台本轮不可用的 server：只带展示名与净化后的原因码，不带异常正文（可能含凭据/URL）。 */
+    data class UnavailableServer(
+        val serverName: String,
+        val reasonCode: String,
+        val requiresReauthorization: Boolean = false,
+    )
+
     private val byModelName = tools.associateBy(McpRunTool::modelName)
 
     fun resolve(modelName: String): McpRunTool? = byModelName[modelName]
@@ -161,11 +177,33 @@ internal class McpRunSnapshot(
     override fun openedGroupIdsFrom(toolNames: Collection<String>): Set<String> =
         toolNames.mapNotNull { name -> byModelName[name]?.groupId() }.toSet()
 
-    /** 截断上报的一行正文：任一 server 有被丢弃的工具时返回说明，否则 null。 */
-    fun truncationNotice(): String? =
-        omittedToolsByServer.entries.takeIf { it.isNotEmpty() }?.joinToString("；") { (serverId, count) ->
-            "服务器 $serverId 有 $count 个工具超出单 run 上限未加载"
+    /**
+     * 模型侧上报正文（经组索引下发）：截断、unavailable、去重任一发生时返回说明，否则 null。
+     *
+     * unavailable 必须显式讲：否则模型只看到健康 server 的工具，会把失效台的活
+     * 改投到其它服务器的相近工具上冒充完成。
+     */
+    fun truncationNotice(): String? {
+        val lines = mutableListOf<String>()
+        omittedToolsByServer.forEach { (serverId, count) ->
+            lines += "服务器 $serverId 有 $count 个工具超出单 run 上限未加载"
         }
+        unavailableServers.forEach { unavailable ->
+            lines += "MCP 服务器「${unavailable.serverName}」本轮 unavailable" +
+                "（${unavailable.reasonCode}），其工具未加载；不要改用其它服务器的相近工具冒充，" +
+                if (unavailable.requiresReauthorization) {
+                    "请提示用户在 MCP 设置里重新授权该服务器"
+                } else {
+                    "请提示用户检查该服务器的令牌/授权配置"
+                }
+        }
+        droppedDuplicateToolsByServer.forEach { (serverName, dropped) ->
+            val shown = dropped.take(6).joinToString("、") { it.ifBlank { "(空名)" } }
+            val tail = if (dropped.size > 6) " 等 ${dropped.size} 个" else ""
+            lines += "MCP 服务器「$serverName」有重名/空名工具已去重（同名保留首个）：$shown$tail"
+        }
+        return lines.takeIf { it.isNotEmpty() }?.joinToString("；")
+    }
 
     companion object {
         val EMPTY = McpRunSnapshot(emptyList())
@@ -186,9 +224,15 @@ internal class McpRunSnapshot(
          * 超时降级成「本轮没有新发现」，已有缓存照常使用。
          */
         suspend fun load(): McpRunSnapshot {
-            val configured = McpServerRepository.enabledServers()
+            // 逐 server 隔离令牌解析：一台 OAuth 失效/刷新失败只让该台本轮 unavailable，
+            // 健康 server 照常加载。早前整表 map 任一台抛错就拖垮全部 MCP 工具，
+            // 上层只能降级成空快照，模型连健康台也用不了。
+            val (configured, unavailable) = resolveServerTokens(
+                McpServerRepository.enabledServers(),
+            ) { server ->
                 // OAuth 与 Bearer 统一走管理器：OAuth 侧负责过期/401 单飞刷新与撤销。
-                .map { it to McpOAuthManager.resolveAccessToken(it) }
+                McpOAuthManager.resolveAccessToken(server)
+            }
             val now = System.currentTimeMillis()
             val discover = configured.filter { (server, _) ->
                 needsRefresh(server, now) && server.tools.isEmpty()
@@ -201,7 +245,7 @@ internal class McpRunSnapshot(
             //
             // 结构化并发要求 coroutineScope 等所有子协程结束；而 discover 卡在阻塞 socket 读上，
             // 经典 java.net IO 不响应 Thread.interrupt，取消打不断它。用 coroutineScope 包
-            // withTimeoutOrNull，超时只是「取消子协程」，实际仍要等到 callTimeout（120s），
+            // withTimeoutOrNull，超时只是「取消子协程」，实际仍要等到 callTimeout（60s，见 AgentHttpClient.mcpClient），
             // 15s 预算名不副实。
             //
             // 改为：任务派到独立 scope，主流程用 Channel 逐个收结果，超时就停止等待。
@@ -251,7 +295,7 @@ internal class McpRunSnapshot(
             val merged = configured.map { (server, token) -> (refreshed[server.id] ?: server) to token }
             // 刻意不加 sortedBy：project() 的分配额度与省略名单对顺序敏感，
             // 排序会改变「哪台服务器拿到保底份额」并让既有投影测试的断言失效。
-            return project(merged)
+            return project(merged, unavailable)
         }
 
         /**
@@ -307,11 +351,68 @@ internal class McpRunSnapshot(
             }
         }
 
+        /**
+         * 逐台解析令牌并隔离失败：成功台进 configured，失败台进 unavailable 上报。
+         *
+         * 原因只保留净化后的原因码（OAuth 异常码 / 异常类型名），不透传异常正文——
+         * 刷新失败信息可能带 token 端点 URL 或服务端原文。取消信号原样上抛，不算单台失效。
+         */
+        internal fun resolveServerTokens(
+            servers: List<McpServerSetting>,
+            resolver: (McpServerSetting) -> String?,
+        ): Pair<List<Pair<McpServerSetting, String?>>, List<UnavailableServer>> {
+            val configured = mutableListOf<Pair<McpServerSetting, String?>>()
+            val unavailable = mutableListOf<UnavailableServer>()
+            servers.forEach { server ->
+                try {
+                    configured += server to resolver(server)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    val oauth = failure as? McpOAuthException
+                    unavailable += UnavailableServer(
+                        serverName = server.name,
+                        reasonCode = oauth?.code ?: failure.javaClass.simpleName,
+                        requiresReauthorization = oauth?.requiresReauthorization == true,
+                    )
+                    EtaTrace.log(
+                        "mcp.load.unavailable",
+                        "server=${server.id} reason=${unavailable.last().reasonCode}",
+                    )
+                }
+            }
+            return configured to unavailable
+        }
+
         /** 只从已选目录做投影：与发现/联网分开，便于锁定注册上限及执行边界。 */
-        fun project(servers: List<Pair<McpServerSetting, String?>>): McpRunSnapshot {
+        fun project(
+            servers: List<Pair<McpServerSetting, String?>>,
+            unavailableServers: List<UnavailableServer> = emptyList(),
+        ): McpRunSnapshot {
             val projected = mutableListOf<McpRunTool>()
             val omittedToolsByServer = linkedMapOf<String, Int>()
             val omittedToolNames = linkedMapOf<String, String>()
+            // 重名/空名去重（缓存里可能有旧发现留下的重名）：同名保留首个并记录。
+            // 模型名由 serverId+工具名派生，重名不去重会在 byModelName 里互相覆盖，
+            // 调用可能落到后一个定义上。两轮分配都走去重后的名单，口径一致。
+            val droppedDuplicateToolsByServer = linkedMapOf<String, List<String>>()
+            val dedupedServers = servers.map { (server, bearerToken) ->
+                val seen = hashSetOf<String>()
+                val kept = mutableListOf<McpToolDefinition>()
+                val dropped = mutableListOf<String>()
+                server.activeTools.forEach { tool ->
+                    if (tool.name.isBlank() || !seen.add(tool.name)) {
+                        dropped += tool.name
+                    } else {
+                        kept += tool
+                    }
+                }
+                if (dropped.isNotEmpty()) {
+                    droppedDuplicateToolsByServer[server.name] =
+                        droppedDuplicateToolsByServer.getOrDefault(server.name, emptyList()) + dropped
+                }
+                Triple(server, bearerToken, kept)
+            }
             // 按服务器公平分配注册额度，而不是「按顺序吃满」。
             //
             // 早前是纯顺序贪心：排在第一的服务器（本地是「清风」，60 个工具）直接吃掉
@@ -321,7 +422,7 @@ internal class McpRunSnapshot(
             //
             // 现在先给每台有工具的服务器保底 floorShare 个名额，再按原顺序填剩余额度；
             // 保底不足以覆盖时至少保证每台 1 个，仍超限的部分照旧计入 omitted 上报。
-            val serversWithTools = servers.filter { (server, _) -> server.activeTools.isNotEmpty() }
+            val serversWithTools = dedupedServers.filter { (_, _, tools) -> tools.isNotEmpty() }
             val floorShare = if (serversWithTools.isEmpty()) {
                 0
             } else {
@@ -331,10 +432,10 @@ internal class McpRunSnapshot(
             // 第一轮：每台服务器拿保底份额。
             // 必须有硬上限：服务器数 ≥ 65 时 floorShare 被 coerceAtLeast(1) 拉成 1，
             // 无上限会让 projected 直接超过 MAX_SNAPSHOT_TOOLS，且超额部分静默不上报。
-            serversWithTools.forEach { (server, bearerToken) ->
+            serversWithTools.forEach { (server, bearerToken, activeTools) ->
                 var taken = 0
                 var skipped = 0
-                server.activeTools.forEach { tool ->
+                activeTools.forEach { tool ->
                     if (taken >= floorShare) return@forEach
                     val modelName = modelToolName(server.id, tool.name)
                     if (projected.size >= MAX_SNAPSHOT_TOOLS) {
@@ -357,10 +458,10 @@ internal class McpRunSnapshot(
                 }
             }
             // 第二轮：按原顺序把剩余额度补给还有工具的服务器。
-            servers.forEach { (server, bearerToken) ->
+            dedupedServers.forEach { (server, bearerToken, activeTools) ->
                 val already = takenByServer[server.id] ?: 0
                 var omitted = 0
-                server.activeTools.drop(already).forEach toolLoop@ { tool ->
+                activeTools.drop(already).forEach toolLoop@ { tool ->
                     val modelName = modelToolName(server.id, tool.name)
                     // 超限不再静默丢弃：计数并记进 snapshot，让组摘要/回执显式上报截断。
                     if (projected.size >= MAX_SNAPSHOT_TOOLS) {
@@ -380,7 +481,13 @@ internal class McpRunSnapshot(
                     omittedToolsByServer[serverPart] = omittedToolsByServer.getOrDefault(serverPart, 0) + omitted
                 }
             }
-            return McpRunSnapshot(projected, omittedToolsByServer, omittedToolNames)
+            return McpRunSnapshot(
+                projected,
+                omittedToolsByServer,
+                omittedToolNames,
+                unavailableServers,
+                droppedDuplicateToolsByServer,
+            )
         }
 
         /** 目录模式返回的 input_schema：非法 JSON 退化成空 object，不让检索因为一条脏 schema 失败。 */
@@ -446,9 +553,16 @@ internal class McpToolExecutor(
         val tool = snapshot.resolve(toolCall.name) ?: return failure(
             code = "UNKNOWN_MCP_TOOL",
             message = "MCP 工具未在本次运行中启用",
+            nextStep = "先确认工具名是否在本轮目录中（目录模式先检索），不要猜名字或改用其它服务器的相近工具冒充",
         )
         val arguments = runCatching { JSONObject(toolCall.argumentsJson.ifBlank { "{}" }) }
-            .getOrElse { return failure("INVALID_ARGUMENT", "MCP 工具参数不是 JSON object") }
+            .getOrElse {
+                return failure(
+                    "INVALID_ARGUMENT",
+                    "MCP 工具参数不是 JSON object",
+                    nextStep = "把参数改成 JSON object 后再调用",
+                )
+            }
         return invokeTool(tool, arguments)
     }
 
@@ -456,9 +570,10 @@ internal class McpToolExecutor(
         tool: McpRunTool,
         arguments: JSONObject,
     ): AgentModelClient.ToolResult {
+        val startedAtNanos = System.nanoTime()
         return runCatching {
             val client = synchronized(lifecycleLock) {
-                if (closed) return failure("MCP_EXECUTOR_CLOSED", "MCP 工具执行器已关闭")
+                if (closed) return failure("MCP_EXECUTOR_CLOSED", "MCP 工具执行器已关闭", nextStep = "本轮内不要重试，等待下一轮运行再调用")
                 clients[tool.server.id] ?: McpHttpClient(
                     server = tool.server,
                     bearerToken = tool.bearerToken,
@@ -470,31 +585,30 @@ internal class McpToolExecutor(
             }
             adaptResult(tool, client.callTool(tool.definition, arguments))
         }.getOrElse { throwable ->
-            // 先判「暂时忙」：这是可重试的瞬时状态，必须与「工具真的坏了」分开报。
-            // 归到 MCP_CALL_FAILED 时模型会判定该服务器不可用而改用别的服务器的相近工具，
-            // 用户看到的就是「引用 A 检索 B」。
-            (throwable as? McpBusyException)?.let { busy ->
-                EtaTrace.log(
-                    "perf.mcp.call.busy",
-                    "server=${tool.server.id} tool=${tool.definition.name}",
-                )
-                return failure(
-                    code = "MCP_BUSY",
-                    message = "MCP 客户端忙：${busy.message}；稍后重试同一调用即可，不要改用其它服务器的相近工具。",
-                )
-            }
-            // 不能吞异常：底层 McpHttpStatusException/McpJsonRpcException 已带净化后的
-            // 状态码与原因，透传才能让模型与用户下一步有法可依（此前只报「调用失败」）。
-            val reason = throwable.message?.takeIf { it.isNotBlank() } ?: throwable.javaClass.simpleName
-            val unauthorized = (throwable as? McpHttpStatusException)?.code == 401
+            // 失败分类与本地工具对齐：code + retryable + next_step（见 classifyMcpFailure）。
+            // 「暂时忙/超时/超限」必须与「工具真的坏了」分开报，否则模型会判定该服务器
+            // 不可用而改用别的服务器的相近工具，用户看到的就是「引用 A 检索 B」；
+            // 超时更是结果未知，盲重试可能把已执行的副作用再做一遍。
+            val info = classifyMcpFailure(throwable)
+            // 不能吞异常，但异常原文必须净化后才回模型：底层 HTTP/JSON-RPC 摘要已净化，
+            // 通用 IOException 仍可能带 URL 查询串里的令牌等，一律再过脱敏 + 截断。
+            val reason = redactMcpSecrets(
+                throwable.message?.takeIf { it.isNotBlank() } ?: throwable.javaClass.simpleName,
+            ).take(300)
+            // 日志带工具名/服务器/错误码/耗时；参数只记键名不记值，绝不记令牌。
+            val elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000L
+            val argumentKeys = arguments.keys().asSequence().take(16).joinToString(",")
             EtaTrace.log(
-                "perf.mcp.call.failed",
-                "server=${tool.server.name} tool=${tool.modelName} reason=${reason.take(200)}",
+                if (info.code == "MCP_BUSY") "mcp.call.busy" else "mcp.call.failed",
+                "server=${tool.server.name} tool=${tool.definition.name} model_tool=${tool.modelName} " +
+                    "code=${info.code} elapsed_ms=$elapsedMs args_keys=[$argumentKeys] reason=${reason.take(200)}",
             )
             failure(
-                code = if (unauthorized) "MCP_AUTH_FAILED" else "MCP_CALL_FAILED",
-                message = "MCP 工具调用失败（${tool.server.name} / ${tool.definition.name}）：$reason" +
-                    if (unauthorized) "；访问令牌可能已轮换，请在 MCP 设置里更新该服务器令牌或重新配对" else "",
+                code = info.code,
+                message = "MCP 工具调用失败（${tool.server.name} / ${tool.definition.name}）：$reason",
+                retryable = info.retryable,
+                nextStep = info.nextStep,
+                retryAfterMs = info.retryAfterMs,
             )
         }
     }
@@ -505,28 +619,45 @@ internal class McpToolExecutor(
 
     private fun executeCatalogSearch(argumentsJson: String): AgentModelClient.ToolResult {
         if (synchronized(lifecycleLock) { closed }) {
-            return failure("MCP_EXECUTOR_CLOSED", "MCP 工具执行器已关闭")
+            return failure(
+                "MCP_EXECUTOR_CLOSED",
+                "MCP 工具执行器已关闭",
+                nextStep = "本轮内不要重试，等待下一轮运行再调用",
+            )
         }
         val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }
-            .getOrElse { return failure("INVALID_ARGUMENT", "搜索参数不是 JSON object") }
+            .getOrElse {
+                return failure(
+                    "INVALID_ARGUMENT",
+                    "搜索参数不是 JSON object",
+                    nextStep = "把参数改成 JSON object 后再检索",
+                )
+            }
         return AgentModelClient.ToolResult(content = McpCatalogTools.search(snapshot, args).toString())
     }
 
     private fun executeCatalogCall(argumentsJson: String): AgentModelClient.ToolResult {
         val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }
-            .getOrElse { return failure("INVALID_ARGUMENT", "调用参数不是 JSON object") }
+            .getOrElse {
+                return failure(
+                    "INVALID_ARGUMENT",
+                    "调用参数不是 JSON object",
+                    nextStep = "把参数改成 JSON object 后再调用",
+                )
+            }
         val targetName = args.optString("tool").trim()
         if (targetName.isEmpty()) {
             return failure(
                 code = "INVALID_ARGUMENT",
                 message = "缺少必填参数 tool，请先通过 ${McpCatalogTools.SEARCH_TOOL} 查询",
+                nextStep = "先用 ${McpCatalogTools.SEARCH_TOOL} 检索拿到工具全名，再带 tool 参数调用",
             )
         }
         val serverFilter = args.optString("server").trim().takeIf(String::isNotEmpty)
         val toolArguments = when (val raw = args.opt("arguments")) {
             null, JSONObject.NULL -> JSONObject()
             is JSONObject -> raw
-            else -> return failure("INVALID_ARGUMENT", "参数 arguments 必须是 JSON object")
+            else -> return failure("INVALID_ARGUMENT", "参数 arguments 必须是 JSON object", nextStep = "把 arguments 改成 JSON object 后再调用")
         }
         return when (val resolution = McpCatalogTools.resolveTarget(snapshot, targetName, serverFilter)) {
             is McpCatalogTools.Resolution.Matched -> invokeTool(resolution.tool, toolArguments)
@@ -536,6 +667,7 @@ internal class McpToolExecutor(
             McpCatalogTools.Resolution.NotFound -> failure(
                 code = "UNKNOWN_MCP_TOOL",
                 message = "未找到已启用的 MCP 工具，请先调用 ${McpCatalogTools.SEARCH_TOOL} 确认名称",
+                nextStep = "先用 ${McpCatalogTools.SEARCH_TOOL} 检索确认名称与所属服务器，不要猜名字",
             )
         }
     }
@@ -555,12 +687,14 @@ internal class McpToolExecutor(
             return failure(
                 code = "MCP_INPUT_REQUIRED_UNSUPPORTED",
                 message = "当前版本暂不支持 MCP 工具在执行中请求补充输入",
+                nextStep = "不要同参数重试；把补充输入直接写进参数，或改用不需要中途补充输入的工具/路径",
             )
         }
         if (tool.server.lastProtocolVersion == McpProtocolMode.LATEST && resultType != "complete") {
             return failure(
                 code = "MCP_RESULT_TYPE_UNSUPPORTED",
                 message = "MCP 工具返回了不支持的结果类型",
+                nextStep = "不要同参数重试；该服务器协议与当前客户端不兼容，提示用户检查服务器版本",
             )
         }
         val content = result.optJSONArray("content") ?: JSONArray()
@@ -647,15 +781,35 @@ internal class McpToolExecutor(
             .put("content", textItems)
         result.opt("structuredContent")?.takeUnless { it == JSONObject.NULL }?.let { structured ->
             val encoded = structured.toString()
-            if (encoded.toByteArray().size <= MAX_STRUCTURED_BYTES) {
+            val totalBytes = encoded.toByteArray().size
+            if (totalBytes <= MAX_STRUCTURED_BYTES) {
                 payload.put("structured_content", structured)
             } else {
+                // 超限不整段丢：给截断预览 + 总字节，模型能判断要缩小/分页到什么程度。
                 truncated = true
+                payload.put("structured_content_preview", encoded.takeUtf8Bytes(MAX_STRUCTURED_PREVIEW_BYTES))
+                payload.put("structured_content_total_bytes", totalBytes)
+                payload.put("structured_content_truncated", true)
             }
         }
-        if (truncated) payload.put("truncated", true)
+        if (truncated) {
+            payload.put("truncated", true)
+            payload.put(
+                "next_step",
+                "结果已被截断：缩小查询范围或用分页/limit 参数分段取结果，不要同参数重复调用拿全量",
+            )
+        }
         if (omittedItems > 0) payload.put("omitted_items", omittedItems)
-        if (result.optBoolean("isError", false)) payload.put("code", "MCP_TOOL_ERROR")
+        if (result.optBoolean("isError", false)) {
+            // 工具自报错误也走统一信封四字段：code/message/retryable/next_step。
+            payload.put("code", "MCP_TOOL_ERROR")
+            payload.put("message", "MCP 工具返回了错误结果（${tool.server.name} / ${tool.definition.name}），详情见 content")
+            payload.put("retryable", false)
+            payload.put(
+                "next_step",
+                "按 content 里的错误详情修正参数或处理前置条件后再调用，不要同参数盲重试",
+            )
+        }
         return AgentModelClient.ToolResult(
             content = payload.toString(),
             images = images,
@@ -663,15 +817,30 @@ internal class McpToolExecutor(
         )
     }
 
-    private fun failure(code: String, message: String): AgentModelClient.ToolResult =
-        AgentModelClient.ToolResult(
-            content = JSONObject()
-                .put("ok", false)
-                .put("code", code)
-                .put("message", message)
-                .toString(),
-            sensitive = true,
-        )
+    /**
+     * MCP 错误信封与本地工具统一四字段：code/message/retryable/next_step。
+     * retryable 只表示「同参数重试可能成功」；需改参数/先处理前置条件/结果未知的为 false。
+     * retryAfterMs 存在时同时给 retry_after（秒，HTTP 口径）与 retry_after_ms。
+     */
+    private fun failure(
+        code: String,
+        message: String,
+        retryable: Boolean = false,
+        nextStep: String? = null,
+        retryAfterMs: Long? = null,
+    ): AgentModelClient.ToolResult {
+        val payload = JSONObject()
+            .put("ok", false)
+            .put("code", code)
+            .put("message", message)
+            .put("retryable", retryable)
+        nextStep?.let { payload.put("next_step", it) }
+        retryAfterMs?.let { ms ->
+            payload.put("retry_after_ms", ms)
+            payload.put("retry_after", (ms + 999L) / 1_000L)
+        }
+        return AgentModelClient.ToolResult(content = payload.toString(), sensitive = true)
+    }
 
     private fun String.takeUtf8Bytes(maxBytes: Int): String {
         if (toByteArray().size <= maxBytes) return this
@@ -687,7 +856,86 @@ internal class McpToolExecutor(
     private companion object {
         const val MAX_TEXT_BYTES = 64 * 1024
         const val MAX_STRUCTURED_BYTES = 64 * 1024
+        const val MAX_STRUCTURED_PREVIEW_BYTES = 16 * 1024
         const val MAX_IMAGE_BYTES = 2 * 1024 * 1024
+    }
+}
+
+/** MCP 失败分类结果：与本地工具信封同口径（code/retryable/next_step，retryable=同参数重试可能成功）。 */
+internal data class McpFailureInfo(
+    val code: String,
+    val retryable: Boolean,
+    val nextStep: String,
+    val retryAfterMs: Long? = null,
+)
+
+/**
+ * 把 MCP 调用异常分类成模型可行动的错误信封字段。
+ *
+ * 关键区分：
+ * - 超时单独编码 MCP_TIMEOUT 且 retryable=false：服务端可能已执行，结果未知勿盲重试；
+ * - BUSY/429 是未执行的瞬时状态，retryable=true 并带 retry_after；
+ * - 响应超限同参数重试只会再次超限，须分页/缩小；
+ * - 连接未建立（Connect/UnknownHost）请求未送达，稍后同参数重试可能成功；
+ * - 其余（HTTP 4xx/5xx、JSON-RPC error、未知异常）一律 retryable=false，
+ *   先按净化后的 error 摘要改参数/确认状态，避免非幂等副作用重复执行。
+ */
+internal fun classifyMcpFailure(throwable: Throwable): McpFailureInfo {
+    fun chain(): Sequence<Throwable> = generateSequence(throwable) { it.cause }
+    return when {
+        throwable is McpBusyException -> McpFailureInfo(
+            code = "MCP_BUSY",
+            retryable = true,
+            nextStep = "同一服务器已有请求在途、本次未执行；等 retry_after 后重试同一调用即可，不要改用其它服务器的相近工具",
+            retryAfterMs = throwable.retryAfterMs,
+        )
+        throwable is McpTimeoutException ||
+            chain().any {
+                it is SocketTimeoutException ||
+                    (it is InterruptedIOException && it.message?.contains("timeout", ignoreCase = true) == true)
+            } -> McpFailureInfo(
+            code = "MCP_TIMEOUT",
+            retryable = false,
+            nextStep = "请求超时、结果未知勿盲重试：服务端可能已经执行，先用只读查询确认是否已生效，" +
+                "确认未生效后再决定是否重试；有副作用的调用尤其不要直接重发",
+        )
+        throwable is McpResponseTooLargeException -> McpFailureInfo(
+            code = "MCP_RESPONSE_TOO_LARGE",
+            retryable = false,
+            nextStep = "响应超过大小上限、工具可能已执行：缩小查询范围或用分页/limit 参数分段取结果，不要同参数重试",
+        )
+        throwable is McpHttpStatusException && throwable.code in setOf(401, 403) -> McpFailureInfo(
+            code = "MCP_AUTH_FAILED",
+            retryable = false,
+            nextStep = "访问令牌可能已轮换或授权失效：请提示用户在 MCP 设置里更新该服务器令牌或重新授权，不要同参数重试",
+        )
+        throwable is McpHttpStatusException && throwable.code == 429 -> McpFailureInfo(
+            code = "MCP_CALL_FAILED",
+            retryable = true,
+            nextStep = "服务端限流、本次未执行；等 retry_after 后同参数重试一次，仍限流就缩小调用频率/范围",
+            retryAfterMs = throwable.retryAfterMs ?: 5_000L,
+        )
+        throwable is McpHttpStatusException -> McpFailureInfo(
+            code = "MCP_CALL_FAILED",
+            retryable = false,
+            nextStep = "按 message 里的 HTTP 状态与 error 摘要修正参数或确认服务端状态后再调用；" +
+                "5xx 时工具可能已执行，先确认是否生效，不要同参数盲重试",
+        )
+        throwable is McpJsonRpcException -> McpFailureInfo(
+            code = "MCP_CALL_FAILED",
+            retryable = false,
+            nextStep = "按 message 里的 JSON-RPC error 摘要修正参数或处理前置条件后再调用，不要同参数盲重试",
+        )
+        chain().any { it is ConnectException || it is UnknownHostException } -> McpFailureInfo(
+            code = "MCP_CALL_FAILED",
+            retryable = true,
+            nextStep = "连接未建立、请求未送达：确认服务器地址与网络后同参数重试一次；持续失败提示用户检查该 MCP 服务器是否在线",
+        )
+        else -> McpFailureInfo(
+            code = "MCP_CALL_FAILED",
+            retryable = false,
+            nextStep = "按 message 里的净化错误摘要判断下一步；结果不确定时先确认是否已生效，不要同参数盲重试",
+        )
     }
 }
 

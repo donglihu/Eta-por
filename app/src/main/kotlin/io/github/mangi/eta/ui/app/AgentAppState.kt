@@ -65,6 +65,8 @@ import io.github.mangi.eta.data.model.ModelReasoningCapabilities
 import io.github.mangi.eta.data.model.ProviderSetting
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.data.model.enabledModel
+import io.github.mangi.eta.data.repository.BackupSecretInclusion
+import io.github.mangi.eta.data.repository.EtaBackupCrypto
 import io.github.mangi.eta.data.repository.EtaBackupRepository
 import io.github.mangi.eta.data.repository.EtaFullBackupArchive
 import io.github.mangi.eta.data.repository.EtaFullBackupSummary
@@ -638,12 +640,39 @@ internal class AgentAppState(
         }
     }
 
-    suspend fun exportBackup(output: OutputStream): EtaBackupSummary =
-        EtaBackupRepository.export(appContext, output)
+    /**
+     * 手动导出（H5）：默认不含任何密钥（可换设备导入、重填 Key）；
+     * [encrypted] 时整包信封加密且带密文凭据快照，只能在本机还原。
+     * 明文 Key 没有导出路径。
+     */
+    suspend fun exportBackup(output: OutputStream, encrypted: Boolean): EtaBackupSummary {
+        val secrets = if (encrypted) {
+            BackupSecretInclusion.ENCRYPTED_SNAPSHOT
+        } else {
+            BackupSecretInclusion.EXCLUDE
+        }
+        val stream = if (encrypted) EtaBackupCrypto.encryptingOutputStream(output) else output
+        return stream.use { EtaBackupRepository.export(appContext, it, secrets) }
+    }
 
     /** 手动全量导出：与自动备份共用 [EtaFullBackupArchive]，把 Linux 容器一起打进包。 */
-    suspend fun exportFullBackup(output: OutputStream, includeLinux: Boolean): EtaFullBackupSummary =
-        EtaFullBackupArchive.export(appContext, output, includeLinuxEnvironment = includeLinux)
+    suspend fun exportFullBackup(
+        output: OutputStream,
+        includeLinux: Boolean,
+        encrypted: Boolean,
+    ): EtaFullBackupSummary {
+        val secrets = if (encrypted) {
+            BackupSecretInclusion.ENCRYPTED_SNAPSHOT
+        } else {
+            BackupSecretInclusion.EXCLUDE
+        }
+        val stream = if (encrypted) EtaBackupCrypto.encryptingOutputStream(output) else output
+        return stream.use {
+            EtaFullBackupArchive.export(
+                appContext, it, includeLinuxEnvironment = includeLinux, secrets = secrets,
+            )
+        }
+    }
 
     suspend fun importBackup(input: InputStream): EtaBackupSummary {
         val locallyBusy = withContext(Dispatchers.Main.immediate) {

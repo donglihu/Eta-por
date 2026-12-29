@@ -1,6 +1,7 @@
 package io.github.mangi.eta.agent.model
 
 import io.github.mangi.eta.agent.prompt.AgentToolPolicy
+import io.github.mangi.eta.agent.prompt.ToolPolicyMode
 import io.github.mangi.eta.agent.tool.AgentToolAvailability
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import org.json.JSONArray
@@ -78,7 +79,26 @@ class AgentToolDirectoryDisabledToolsTest {
         assertTrue(withoutParameter.names().isNotEmpty())
     }
 
-    private fun directory(disabledTools: Set<String>, additionalTools: JSONArray? = null): JSONArray =
+    @Test
+    fun `mcp manage and runtime inspect survive stale allow list and inspector switch off`() {
+        // 真机回归：旧白名单清单没有 list/manage_mcp_servers，目录层把它们静默滤掉；
+        // runtime_inspect 又被透视开关在目录层隐藏，模型误判工具档未开放。
+        val names = directory(
+            disabledTools = emptySet(),
+            policy = AgentToolPolicy(mode = ToolPolicyMode.ALLOW_LIST, allowedTools = emptySet()),
+        ).names()
+        assertTrue("list_mcp_servers" in names)
+        assertTrue("manage_mcp_servers" in names)
+        // capabilities() 未开透视开关：全部开放档下照常声明，执行侧再返回开启指引
+        // （白名单档仍可由用户清单决定是否开放，不进编排豁免集）。
+        assertTrue("runtime_inspect" in directory(disabledTools = emptySet()).names())
+    }
+
+    private fun directory(
+        disabledTools: Set<String>,
+        additionalTools: JSONArray? = null,
+        policy: AgentToolPolicy = AgentToolPolicy(),
+    ): JSONArray =
         AgentToolDirectory.build(
             terminalTools = true,
             browserTools = true,
@@ -92,7 +112,7 @@ class AgentToolDirectoryDisabledToolsTest {
             capabilities = capabilities(),
             localWebSearch = true,
             localProfile = LocalToolProfile.FULL,
-            policy = AgentToolPolicy(),
+            policy = policy,
             additionalTools = additionalTools,
             disabledTools = disabledTools,
         )

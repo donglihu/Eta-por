@@ -108,6 +108,10 @@ internal fun List<AgentChatMessageUi>.workSummary(): AgentWorkSummary = AgentWor
  * 因为命令的结论通常在末尾；失败去掉重复的“失败”前缀与日志用的 code= 尾巴。
  */
 internal fun ToolActivityMessageUi.outcomeLine(): String? {
+    // 失败无摘要也要有兜底行，不能让失败在折叠行里消失。
+    if (status == ToolActivityStatusUi.Failed || status == ToolActivityStatusUi.Unknown) {
+        if (resultSummary.isNullOrBlank()) return FAILURE_LABEL
+    }
     val summary = resultSummary?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val lines = summary.lines().map(String::trim).filter(String::isNotEmpty)
     val head = lines.firstOrNull() ?: return null
@@ -119,6 +123,7 @@ internal fun ToolActivityMessageUi.outcomeLine(): String? {
                 .substringBefore(FAILURE_CODE_SEPARATOR)
                 .takeIf { it.isNotBlank() && it != FAILURE_LABEL }
                 ?: detail
+                ?: FAILURE_LABEL
         }
         ToolActivityStatusUi.Success -> {
             val output = lines.drop(1).lastOrNull { it != TRUNCATION_MARK }

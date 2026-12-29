@@ -568,6 +568,24 @@ class AgentRunMessageProjectorTest {
     }
 
     @Test
+    fun hostedToolFailureGetsDefaultSummary() {
+        val projector = AgentRunMessageProjector(nowElapsedRealtime = { 1_000L })
+        var messages = projector.startHostedTool(
+            "run-hosted",
+            AgentEvent.HostedToolStarted(round = 1, toolCallId = "ws_1", name = "网页搜索"),
+            emptyList(),
+        )
+        messages = projector.finishHostedTool(
+            "run-hosted",
+            AgentEvent.HostedToolFinished(round = 1, toolCallId = "ws_1", name = "网页搜索", success = false),
+            messages,
+        )
+        val tool = messages.filterIsInstance<ToolActivityMessageUi>().single()
+        assertEquals(ToolActivityStatusUi.Failed, tool.status)
+        assertEquals("失败", tool.resultSummary)
+    }
+
+    @Test
     fun keepsInterleavedReasoningTextAndHostedToolInEventOrder() {
         val projector = AgentRunMessageProjector(nowElapsedRealtime = { 1_000L })
         val runId = "run-interleaved"

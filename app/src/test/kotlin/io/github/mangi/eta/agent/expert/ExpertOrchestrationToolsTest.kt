@@ -22,6 +22,8 @@ class ExpertOrchestrationToolsTest {
                 AgentSubagentToolCatalog.PROFILE_TOOL_NAME,
                 AgentExpertToolCatalog.TOOL_NAME,
                 "ask_user",
+                "list_mcp_servers",
+                "manage_mcp_servers",
             ),
             ExpertOrchestrationTools.ALWAYS_ALLOWED,
         )

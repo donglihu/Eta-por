@@ -389,7 +389,16 @@ internal object AgentToolGroupCatalog {
             expertAllowed?.invoke(canonical) == false -> "TOOL_NOT_ALLOWED_BY_EXPERT" to
                 "$canonical 不在当前专家的工具集内，本轮未执行；要放宽请修改专家定义或取消召唤"
             session != null -> notAvailableMessage(canonical, session.view, session.openedGroups())
-            else -> "TOOL_NOT_AVAILABLE" to "工具未在本轮能力目录中提供，请使用当前可用工具"
+            else -> {
+                val suggestions = similarNames(canonical, declaredNames)
+                val hint = if (suggestions.isEmpty()) {
+                    "请使用本轮目录已声明的工具"
+                } else {
+                    "相近的已声明工具：" + suggestions.joinToString("、") + "；请确认是否写错了名字"
+                }
+                "TOOL_NOT_AVAILABLE" to
+                    "工具「$canonical」不在本轮工具目录里（未声明或未开放），本次未执行。$hint"
+            }
         }
         return RoundEntry(canonical, EffectiveCall.Rejected(code, message))
     }
@@ -413,7 +422,15 @@ internal object AgentToolGroupCatalog {
      * 通用文案；非 MCP 名维持原样。
      */
     private fun unknownToolMessage(tool: String, view: AgentToolGroupView): String {
-        if (!tool.startsWith("mcp_", ignoreCase = true)) return "未知工具：$tool"
+        if (!tool.startsWith("mcp_", ignoreCase = true)) {
+            val suggestions = similarNames(tool, knownToolNames(view))
+            val hint = if (suggestions.isEmpty()) {
+                "请改用本轮目录已声明的工具名"
+            } else {
+                "相近的工具名：" + suggestions.joinToString("、") + "；请确认是否写错了名字"
+            }
+            return "未知工具：$tool，不在本轮工具目录里。$hint"
+        }
         val serverPart = tool.substring(4).substringBefore('_')
         val members = view.deferredGroups.firstOrNull {
             it.id.equals("${AgentToolGroups.MCP_GROUP_PREFIX}$serverPart", ignoreCase = true)
@@ -452,9 +469,22 @@ internal object AgentToolGroupCatalog {
                 "$toolName 属于延迟加载的组 $group，schema 未随本轮请求下发。" +
                 "先调用 $USE_GROUP(group=\"$group\") 打开，再用 $CALL(tool=\"$toolName\", arguments=\"{...}\") 调用。"
         } else {
-            "TOOL_NOT_AVAILABLE" to "工具未在本轮能力目录中提供，请使用当前可用工具"
+            val suggestions = similarNames(toolName, knownToolNames(view))
+            val hint = if (suggestions.isEmpty()) {
+                "请使用本轮目录已声明的工具"
+            } else {
+                "相近的工具名：" + suggestions.joinToString("、") + "；请确认是否写错了名字"
+            }
+            "TOOL_NOT_AVAILABLE" to
+                "工具「$toolName」不在本轮工具目录里（未声明或未开放），本次未执行。$hint"
         }
     }
+
+    /** 相近名建议的已知名单：静态分组表 + 本 run 的 MCP 动态组成员。 */
+    private fun knownToolNames(view: AgentToolGroupView): Set<String> =
+        AgentToolGroups.toolNames +
+            view.deferredGroups.flatMap { it.toolNames } +
+            entryToolNames
 
     /**
      * `tools_use_group` 的回执。
@@ -491,11 +521,9 @@ internal object AgentToolGroupCatalog {
             .toString()
     }
 
-    fun rejection(code: String, message: String): String = JSONObject()
-        .put("ok", false)
-        .put("code", code)
-        .put("message", message)
-        .toString()
+    /** 统一错误信封：code/message/retryable/next_step 四字段齐全。 */
+    fun rejection(code: String, message: String): String =
+        AgentToolErrorEnvelope.json(code = code, message = message)
 }
 
 /**

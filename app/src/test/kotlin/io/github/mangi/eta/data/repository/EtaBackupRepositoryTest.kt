@@ -256,6 +256,41 @@ class EtaBackupRepositoryTest {
         assertEquals(ModelSource.CATALOG, ProviderRepository.providerById(provider.id)?.models?.first()?.source)
     }
 
+    @Test
+    fun excludeSecretsExportCarriesNoKeyAndLegacyPlaintextImportIsFlagged() = runBlocking {
+        // H5：手动默认导出不含密钥；旧明文包仍可导入，但 summary 必须标记供界面提示。
+        val provider = OpenAiCompatibleProviderSetting(
+            id = "exclude-secrets", name = "去密钥", baseUrl = "https://example.invalid/v1",
+        ).withApiKey("sk-exclude-test")
+        ProviderRepository.addProvider(provider)
+
+        val excluded = ByteArrayOutputStream()
+        EtaBackupRepository.export(context, excluded, BackupSecretInclusion.EXCLUDE)
+        val excludedText = excluded.toString(Charsets.UTF_8.name())
+        assertFalse(excludedText.contains("sk-exclude-test"))
+        assertTrue(excludedText.contains("\"providerSecrets\":{}"))
+        assertTrue(excludedText.contains("\"mcpSecrets\":{}"))
+
+        // 模拟旧明文备份：行内 apiKey 明文。导入兼容，但必须被标记。
+        val legacyText = excludedText.replace(
+            "\"apiKey\":\"\"",
+            "\"apiKey\":\"sk-legacy-plaintext\"",
+        )
+        assertTrue(legacyText.contains("sk-legacy-plaintext"))
+        val imported = EtaBackupRepository.import(
+            context,
+            ByteArrayInputStream(legacyText.toByteArray(Charsets.UTF_8)),
+        )
+        assertTrue("旧明文备份导入后必须标记，供界面提示清理/轮换", imported.legacyPlaintextSecrets)
+
+        // 新包（不含密钥）导入不误报。
+        val clean = EtaBackupRepository.import(
+            context,
+            ByteArrayInputStream(excluded.toByteArray()),
+        )
+        assertFalse(clean.legacyPlaintextSecrets)
+    }
+
     @Test(expected = EtaBackupException::class)
     fun rejectsUnknownBackupFormatBeforeChangingData(): Unit = runBlocking {
         EtaBackupRepository.inspect(context,

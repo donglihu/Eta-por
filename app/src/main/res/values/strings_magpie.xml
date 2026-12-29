@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Local Magpie gateway -->
+    <string name="magpie_auto_start_title">Start with Eta</string>
+    <string name="magpie_auto_start_summary">Automatically start the local Magpie gateway when Eta starts, if Magpie is installed.</string>
+</resources>

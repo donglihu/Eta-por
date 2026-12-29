@@ -11,6 +11,13 @@ internal object McpServerManager {
         headers: Map<String, String> = emptyMap(),
     ): McpServerSetting = McpHttpClient(server, bearerToken, headers).use { client ->
         val discovery = client.discoverTools()
+        if (discovery.droppedToolNames.isNotEmpty()) {
+            // 重名/空名去重记录：同名保留首个，丢弃名单留痕便于排查服务器目录问题。
+            AndroidAgentLogger.warn(
+                "MCP tool discovery dropped duplicate/blank tools: serverId=${server.id}, " +
+                    "dropped=${discovery.droppedToolNames.take(16)}",
+            )
+        }
         discovery.truncation?.let { reason ->
             AndroidAgentLogger.warn(
                 "MCP tool discovery truncated: serverId=${server.id}, " +

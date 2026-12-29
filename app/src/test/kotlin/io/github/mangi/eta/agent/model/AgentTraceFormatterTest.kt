@@ -401,6 +401,10 @@ class AgentTraceFormatterTest {
         assertFalse(formatter.isSuccessResult(failed))
         assertTrue(formatter.isSuccessResult(noFlag))
         assertTrue(formatter.isSuccessResult(malformed))
+        // 无 ok 但带 code 的错误信封判失败，不能当成功展示。
+        val codeOnly = AgentModelClient.ToolResult(content = """{"code":"TOOL_ERROR","message":"x"}""")
+        assertFalse(formatter.isSuccessResult(codeOnly))
+        assertEquals("失败 · x · code=TOOL_ERROR", formatter.summarizeResult("tap", codeOnly))
         assertEquals("完成", formatter.summarizeResult("tap", ok))
         assertEquals("失败 · code=X", formatter.summarizeResult("tap", failed))
     }

@@ -129,7 +129,8 @@ internal class AgentModelFailure(
             )
         }
 
-        fun incompleteStream(message: String) = AgentModelFailure("STREAM_INCOMPLETE", true, message)
+        fun incompleteStream(message: String, cause: Throwable? = null) =
+            AgentModelFailure("STREAM_INCOMPLETE", true, message, cause)
 
         /**
          * 把 provider 边界抛出的异常收敛成带稳定错误码的失败。

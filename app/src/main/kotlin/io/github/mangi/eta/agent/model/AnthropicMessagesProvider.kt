@@ -407,7 +407,7 @@ internal object AnthropicMessagesProvider : AgentProviderClient {
         onEvent: (ProviderEvent) -> Unit
     ): EventResult {
         if (payload == "[DONE]") return EventResult(messageStop = true)
-        val json = JSONObject(payload)
+        val json = parseProviderSseObject(payload)
         val type = json.optString("type").ifBlank { event }
 
         fun appendVisibleDelta(block: AnthropicBlock, text: String) {

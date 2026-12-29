@@ -45,6 +45,42 @@ class GeminiInteractionsTest {
     }
 
     @Test
+    fun malformedArgumentsDegradeToValidatedToolCall() {
+        // arguments_delta 拼出的坏 JSON 与 start 里非 object 的 arguments 都不再整轮失败：
+        // 原文进 tool_calls，Loop 的参数校验据此回灌 INVALID_TOOL_ARGUMENTS 让模型重发。
+        val events = mutableListOf<ProviderEvent>()
+        val result = read(
+            start(0, """{"type":"function_call","id":"call-a","name":"lookup","arguments":{}}""") +
+                delta(0, JSONObject().put("type", "arguments_delta").put("arguments", "{\"query\":")) + stop(0) +
+                start(1, """{"type":"function_call","id":"call-b","name":"lookup","arguments":"not-an-object"}""") + stop(1) +
+                complete("requires_action"), events,
+        )
+        assertEquals("tool_calls", result.getString("finish_reason"))
+        val calls = AgentConversationCodec.parseToolCalls(result)
+        assertEquals(listOf("call-a", "call-b"), calls.map { it.id })
+        assertEquals(listOf("{\"query\":", "not-an-object"), calls.map { it.argumentsJson })
+        // 原生步骤回放只带 {} 占位，不把坏类型再发给上游。
+        val steps = GeminiEphemeralState.steps(result)!!
+        assertEquals(listOf("{}", "{}"), (0 until steps.length()).map {
+            steps.getJSONObject(it).getJSONObject("arguments").toString()
+        })
+        assertEquals(
+            listOf("{\"query\":", "not-an-object"),
+            events.filterIsInstance<ProviderEvent.BlockEnd>()
+                .filter { it.kind == AssistantBlockKind.TOOL_CALL }.map { it.content },
+        )
+        val validator = AgentToolCallValidator(JSONArray().put(
+            AgentToolSchema.function(
+                "lookup", "查询",
+                JSONObject("""{"type":"object","required":["query"],"properties":{"query":{"type":"string"}}}"""),
+            ),
+        ))
+        calls.forEach { call ->
+            assertEquals("参数不是有效的 JSON object", validator.validate(call))
+        }
+    }
+
+    @Test
     fun toolFollowupReplaysRawStepsAndImageObservationWithoutPersistingSignature() {
         val response = read(start(0, """{"type":"thought","signature":"test-signature","summary":[]}""") + stop(0) +
             start(1, """{"type":"function_call","id":"call-a","name":"capture","arguments":{}}""") + stop(1) + complete("requires_action"))
@@ -176,7 +212,9 @@ class GeminiInteractionsTest {
         assertFailure("GEMINI_STREAM_INVALID", "data: {broken fixture}\n\n")
         assertFailure("GEMINI_STREAM_INVALID", delta(0, """{"type":"text","text":"孤立"}"""))
         assertFailure("GEMINI_STREAM_INVALID", start(0, """{"type":"thought","signature":7}"""))
-        assertFailure("GEMINI_STREAM_INVALID", start(0, """{"type":"function_call","id":"a","name":"lookup","arguments":{}}""") +
+        // 坏 arguments 已降级为普通工具调用（见 malformedArgumentsDegradeToValidatedToolCall），
+        // 这里缺终态事件仍按流中断失败，而不是格式无效。
+        assertFailure("STREAM_INCOMPLETE", start(0, """{"type":"function_call","id":"a","name":"lookup","arguments":{}}""") +
             delta(0, JSONObject().put("type", "arguments_delta").put("arguments", "{\"query\":")) + stop(0))
         assertFailure("GEMINI_STREAM_INVALID", complete("requires_action"))
     }

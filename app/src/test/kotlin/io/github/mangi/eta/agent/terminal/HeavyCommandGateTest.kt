@@ -118,4 +118,14 @@ class HeavyCommandGateTest {
             assertFalse(it, HeavyCommandGate.isHeavy(it))
         }
     }
+
+    @Test
+    fun logSummaryKeepsOnlyLengthAndSafeHead() {
+        val summary = heavyCommandLogSummary("gradle assembleDebug --info")
+        assertEquals("len=27 head=gradle", summary)
+        // 环境变量赋值 / 路径首词不进日志。
+        assertTrue(heavyCommandLogSummary("API_KEY=secret gradle build").endsWith("head=other"))
+        assertTrue(heavyCommandLogSummary("/data/local/tmp/gradle build").endsWith("head=other"))
+        assertFalse(heavyCommandLogSummary("gradle -Ptoken=secret").contains("secret"))
+    }
 }

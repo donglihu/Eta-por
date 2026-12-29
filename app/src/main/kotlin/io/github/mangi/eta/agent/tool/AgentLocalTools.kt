@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.SystemClock
 import io.github.mangi.eta.agent.display.dashboard.ApprovalVerdictPolicy
 import io.github.mangi.eta.core.EtaTrace
+import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.agent.appfunctions.AppFunctionsTool
 import io.github.mangi.eta.agent.browser.AgentBrowserSession
 import io.github.mangi.eta.agent.device.DeviceControlUnavailableException
@@ -40,6 +41,7 @@ import io.github.mangi.eta.agent.overlay.AgentHapticFeedback
 import io.github.mangi.eta.agent.overlay.AgentOverlayClearance
 import io.github.mangi.eta.agent.overlay.GestureIndicator
 import io.github.mangi.eta.agent.runtime.AgentAppContext
+import io.github.mangi.eta.agent.runtime.AgentRunCancelledException
 import io.github.mangi.eta.agent.runtime.GuiControlCoordinator
 import io.github.mangi.eta.agent.skill.SkillCompatibilityChecker
 import io.github.mangi.eta.agent.skill.SkillAuthoringService
@@ -80,6 +82,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 
 internal class AgentLocalTools(
@@ -557,18 +560,35 @@ internal class AgentLocalTools(
                     )
                 )
             }
-        }.getOrElse { throwable ->
-            textResult(
-                errorResult(
-                    code = when (throwable) {
-                        is InvalidToolArgumentException, is org.json.JSONException -> "INVALID_ARGUMENT"
-                        is DeviceControlUnavailableException -> "ACCESSIBILITY_UNAVAILABLE"
-                        is ActiveDisplayUnavailableException -> "DISPLAY_UNAVAILABLE"
-                        else -> "TOOL_ERROR"
-                    },
-                    message = throwable.message ?: throwable.javaClass.simpleName
+            // 取消 / OOM 不是工具失败：先 rethrow，不能吞成 TOOL_ERROR 继续跑（见 rethrowCancellationAndOom）。
+        }.rethrowCancellationAndOom().getOrElse { throwable ->
+            val code = when (throwable) {
+                is InvalidToolArgumentException, is org.json.JSONException -> "INVALID_ARGUMENT"
+                is DeviceControlUnavailableException -> "ACCESSIBILITY_UNAVAILABLE"
+                is ActiveDisplayUnavailableException -> "DISPLAY_UNAVAILABLE"
+                else -> "TOOL_ERROR"
+            }
+            // 异常原文不直达模型：只有自有策划文案的异常（参数纠正、无障碍/虚拟屏固定提示）
+            // 才透传 message；其余只给策划文案 + 稳定类型，原文截断进日志。
+            val curated = throwable is InvalidToolArgumentException ||
+                throwable is DeviceControlUnavailableException ||
+                throwable is ActiveDisplayUnavailableException
+            val message = when {
+                curated -> throwable.message ?: "工具调用失败，请核对参数与当前状态后重试"
+                throwable is org.json.JSONException ->
+                    "工具参数格式无效（${throwable.safeLogType()}），请修正参数后重新调用，不要原样重发"
+                else ->
+                    "工具执行失败（${throwable.safeLogType()}），详情已省略；本次结果未知，" +
+                        "请先用只读工具核对状态再决定是否重试"
+            }
+            if (!curated) {
+                EtaTrace.log(
+                    "tool.error",
+                    "name=${toolCall.name} code=$code type=${throwable.safeLogType()} " +
+                        "msg=${throwable.message?.take(200).orEmpty()}",
                 )
-            )
+            }
+            textResult(errorResult(code = code, message = message))
         }.let { result ->
             // 工具自身耗时（不含上面的审查与闸门等待），以及返回给模型的体量。
             EtaTrace.log(
@@ -874,7 +894,7 @@ internal class AgentLocalTools(
      * 失败或结果未知的动作不附带，保持"先重新观察"的既有约束。
      */
     private fun afterAction(raw: String): AgentModelClient.ToolResult {
-        val result = runCatching { JSONObject(raw) }.getOrNull()
+        val result = runCatching { JSONObject(raw) }.rethrowCancellationAndOom().getOrNull()
         if (result == null || !result.optBoolean("ok")) return textResult(raw)
         val before = publishedObservation.get().elements
         val after = runCatching {
@@ -885,7 +905,7 @@ internal class AgentLocalTools(
                     maxNodes = AFTER_ACTION_OPTIONS.maxNodes,
                     displayId = currentActiveDisplayId(),
                 )
-        }.getOrElse { throwable ->
+        }.rethrowCancellationAndOom().getOrElse { throwable ->
             logger.debug { "Agent local tool after-action observation failed: type=${throwable.javaClass.simpleName}" }
             return textResult(raw)
         }
@@ -1119,10 +1139,11 @@ internal class AgentLocalTools(
             }
             else -> return errorResult("INVALID_ARGUMENT", "mode 只能是 replace 或 append")
         }
-        val json = runCatching { JSONObject(written) }.getOrNull() ?: return written
+        val json = runCatching { JSONObject(written) }.rethrowCancellationAndOom().getOrNull() ?: return written
         json.put("tool", "type_text").put("mode", mode)
         if (!json.optBoolean("ok") || !args.optBoolean("submit")) return json.toString()
-        val submitted = runCatching { JSONObject(deviceController.pressKey("ENTER", currentActiveDisplayId())) }.getOrNull()
+        val submitted = runCatching { JSONObject(deviceController.pressKey("ENTER", currentActiveDisplayId())) }
+            .rethrowCancellationAndOom().getOrNull()
         json.put("submitted", submitted?.optBoolean("ok") == true)
         if (submitted?.optBoolean("ok") != true) {
             // 文本已写入但提交失败：整体仍算成功，避免模型重复输入；由 submitted=false 提示单独补按回车或点按钮。
@@ -1241,9 +1262,11 @@ internal class AgentLocalTools(
             )
         }
         val point = runCatching { space.fromScreenshot(x, y) }
+            .rethrowCancellationAndOom()
             .getOrElse { throwable ->
+                // 内层异常原文不进策划文案，只给固定纠正提示。
                 throw InvalidToolArgumentException(
-                    throwable.message ?: "截图坐标超出范围",
+                    "截图坐标超出范围，请重新观察后再定位",
                 )
             }
         return ScreenPoint(point.x, point.y)
@@ -1363,8 +1386,8 @@ internal class AgentLocalTools(
             )
             if (launchPlan.target == CanvasRoutingPolicy.CanvasTarget.VIRTUAL_DISPLAY) {
                 // 建屏之后 launchAppOnVirtualDisplay 还会再调一次 checkCancellation：那时会话已 active，
-                // 取消若直接抛出去会被 execute() 末尾的 getOrElse 吞成 TOOL_ERROR，虚拟屏与 StageCard
-                // 就常驻到进程结束。这里先 release 再 rethrow，保证取消不留 active 会话。
+                // 取消会从 execute() 末尾 rethrow 出去（不再吞成 TOOL_ERROR），若不在这里先 release，
+                // 虚拟屏与 StageCard 就常驻到进程结束。这里先 release 再 rethrow，保证取消不留 active 会话。
                 val virtualDisplayId = try {
                     VirtualDisplayController.launchAppOnVirtualDisplay(
                         context = context,
@@ -1675,7 +1698,7 @@ internal class AgentLocalTools(
         trim().lowercase(Locale.ROOT)
 
     private fun String.isOkJson(): Boolean =
-        runCatching { JSONObject(this).optBoolean("ok", false) }.getOrDefault(false)
+        runCatching { JSONObject(this).optBoolean("ok", false) }.rethrowCancellationAndOom().getOrDefault(false)
 
     private fun JSONObject.optNullableInt(name: String): Int? =
         if (has(name) && !isNull(name)) optInt(name) else null
@@ -2609,3 +2632,24 @@ private const val TYPE_TEXT_INCREMENTAL_CHARS = 200
 
 /** 归一化坐标上界：0–999，与主流 GUI 模型的输出习惯一致。 */
 private const val NORMALIZED_MAX = 999
+
+/**
+ * 工具执行链路上的 `runCatching` 必须先过这一道再 `getOrElse` / `getOrNull` / `getOrDefault`。
+ *
+ * `runCatching` 捕获的是 [Throwable]：取消（协程 [CancellationException] 与本仓 run 取消的
+ * [AgentRunCancelledException]）和 [OutOfMemoryError] 都会被它吞掉，再被兜底分支伪装成
+ * 普通工具失败（TOOL_ERROR / submitted=false / 观察失败回退）——run 明明已取消却继续往下跑，
+ * OOM 后还试图拼 JSON 回执只会雪上加霜。这三类不是工具失败，必须原样 rethrow，
+ * 交给上层（AgentLoop 的取消处理 / 进程级 OOM 处理）；其余异常保持原有兜底语义不变。
+ */
+internal fun <T> Result<T>.rethrowCancellationAndOom(): Result<T> {
+    exceptionOrNull()?.let { throwable ->
+        if (throwable is CancellationException ||
+            throwable is AgentRunCancelledException ||
+            throwable is OutOfMemoryError
+        ) {
+            throw throwable
+        }
+    }
+    return this
+}

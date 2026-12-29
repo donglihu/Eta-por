@@ -235,8 +235,8 @@ internal class AgentRuntimeRunExecutor(
                     } ?: false
                 }
                 if (!rootProbeSettled) {
-                    AgentPerfTrace.trace(
-                        "perf.prepare.root_probe_timeout",
+                    io.github.mangi.eta.core.EtaTrace.log(
+                        "prepare.root_probe_timeout",
                         "waited_ms=${ROOT_PROBE_WAIT_TIMEOUT_MS}",
                     )
                     AndroidAgentLogger.warnThrottled("root_probe_wait_timeout") {
@@ -252,12 +252,22 @@ internal class AgentRuntimeRunExecutor(
                 McpRunSnapshot.EMPTY
             } else {
                 runBlocking {
+                    // load() 内部已逐 server 隔离令牌解析失败（失效台 unavailable 上报、
+                    // 健康台照常加载）；这里的兜底只剩全局失败（如配置读取失败）。
                     runCatching { McpRunSnapshot.load() }.getOrElse { throwable ->
                         AndroidAgentLogger.warnThrottled("agent_mcp_snapshot_failed") {
                             "MCP tool snapshot unavailable: type=${throwable.safeLogType()}"
                         }
                         McpRunSnapshot.EMPTY
                     }
+                }
+            }
+            if (mcpSnapshot.unavailableServers.isNotEmpty()) {
+                AndroidAgentLogger.warnThrottled("agent_mcp_server_unavailable") {
+                    "MCP servers unavailable this run: " +
+                        mcpSnapshot.unavailableServers.joinToString(",") {
+                            "${it.serverName}(${it.reasonCode})"
+                        }
                 }
             }
             // MCP 按需暴露：未设置时**必须**跟随档位裁决，显式设置优先。
@@ -766,15 +776,18 @@ internal class AgentRuntimeRunExecutor(
             ConversationMemoryPins.forget(memoryConversationId)
             cancelled = runController.isCancelled || throwable is AgentRunCancelledException
             val modelFailure = throwable as? AgentModelExecutionException
-            val message = if (cancelled) {
-                "已停止"
-            } else {
-                throwable.message ?: throwable.javaClass.simpleName
+            val requestFailure = modelFailure?.cause as? AgentModelFailure
+            // 非模型失败的异常原文不进 UI：只给通用文案 + 代码，原文截断进 run.fail 日志。
+            // 模型失败的 message 是 provider 边界的策划文案（见 AgentModelFailure），照常展示。
+            val message = when {
+                cancelled -> "已停止"
+                requestFailure != null ->
+                    requestFailure.message ?: "模型请求失败，请重试。（代码：${requestFailure.code}）"
+                else -> "运行失败，请重试。（代码：RUN_FAILED）"
             }
             if (cancelled) {
                 AndroidAgentLogger.info("Agent runtime stopped")
             } else {
-                val requestFailure = modelFailure?.cause as? AgentModelFailure
                 val causeChain = generateSequence(throwable.cause) { cause -> cause.cause }
                     .take(3)
                     .joinToString("<-") { cause -> cause.safeLogType() }
@@ -787,7 +800,9 @@ internal class AgentRuntimeRunExecutor(
                 io.github.mangi.eta.core.EtaTrace.log(
                     "run.fail",
                     "runId=${request.runId} type=${throwable.safeLogType()} " +
-                        "model_code=${requestFailure?.code.orEmpty()} cause=$causeChain",
+                        "model_code=${requestFailure?.code.orEmpty()} cause=$causeChain " +
+                        "msg=${throwable.message?.take(200).orEmpty()}",
+                    io.github.mangi.eta.core.AppLogLevel.ERROR,
                 )
                 val event = AgentEvent.RunFailed(message)
                 runCatching {

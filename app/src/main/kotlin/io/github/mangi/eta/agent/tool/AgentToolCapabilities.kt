@@ -90,7 +90,9 @@ internal data class AgentToolCapabilities(
             return null
         }
         val requirement = AgentToolRequirements.find(name) ?: return "UNKNOWN_TOOL"
-        if (name == "runtime_inspect" && !runtimeInspectorEnabled) return "RUNTIME_INSPECTOR_DISABLED"
+        // runtime_inspect 不在目录层按开关隐藏：隐藏后模型只会得到 TOOL_NOT_AVAILABLE
+        // 并误判「工具档未开放」。照常声明（仍需 Root），开关关闭时执行侧返回
+        // RUNTIME_INSPECTOR_DISABLED 并指引去设置开启（ArtseekRuntimeInspector）。
         if (requirement.rootRequirement == RootRequirement.REQUIRED && !rootAvailable) return "ROOT_REQUIRED"
         if (requirement.lsposedRequirement == LsposedRequirement.REQUIRED && !lsposedAvailable) return "LSPOSED_REQUIRED"
         if (requirement.colorOs && !colorOs && !(vivo && requirement.vivoAlternative)) return "DEVICE_UNSUPPORTED"

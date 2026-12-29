@@ -8,6 +8,7 @@ import io.github.mangi.eta.agent.runtime.AgentTokenUsage
 import io.github.mangi.eta.agent.roleplay.RoleplayRunContext
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.core.EtaTrace
+import io.github.mangi.eta.core.safeLogType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -488,36 +489,57 @@ internal class AgentLoop(
             supervisorScope {
                 calls.map { toolCall ->
                     async {
-                        val result = try {
-                            toolExecutor.execute(toolCall)
+                        // 并行路径与单条路径同一校验口径：强转值进执行层，
+                        // 校验失败回统一信封，不直达执行器。
+                        val validation = toolCallValidator.validateAndCoerce(toolCall)
+                        val effectiveCall = validation.call
+                        val result = if (validation.error != null) {
+                            AgentModelClient.ToolResult(
+                                content = AgentToolErrorEnvelope.json(
+                                    code = validation.code,
+                                    message = validation.error.orEmpty(),
+                                    retryable = validation.retryable,
+                                    nextStep = validation.nextStep,
+                                ),
+                            )
+                        } else try {
+                            val executed = toolExecutor.execute(effectiveCall)
+                            if (validation.coercions.isEmpty()) {
+                                executed
+                            } else {
+                                executed.copy(
+                                    content = withCoercionNote(executed.content, validation.coercions),
+                                )
+                            }
                         } catch (throwable: Exception) {
                             if (runController.isCancelled) {
                                 AgentModelClient.ToolResult(
-                                    content = JSONObject()
-                                        .put("ok", false)
-                                        .put("code", "SUBAGENT_CANCELLED")
-                                        .put("message", "已停止")
-                                        .toString(),
+                                    content = AgentToolErrorEnvelope.json(
+                                        code = "SUBAGENT_CANCELLED",
+                                        message = "已停止",
+                                    ),
                                 )
                             } else {
+                                // 异常原文不直达模型：只给类型与下一步（见信封说明）。
+                                EtaTrace.log(
+                                    "tool.error",
+                                    "name=${toolCall.name} err=${throwable.safeLogType()} " +
+                                        "msg=${throwable.message?.take(200).orEmpty()}",
+                                )
                                 AgentModelClient.ToolResult(
-                                    content = JSONObject()
-                                        .put("ok", false)
-                                        .put("code", "TOOL_ERROR")
-                                        .put("message", throwable.message ?: throwable.javaClass.simpleName)
-                                        .toString(),
+                                    content = AgentToolErrorEnvelope.exceptionJson(throwable = throwable),
                                 )
                             }
                         }
                         synchronized(toolBatchLock) {
-                            if (result.sensitive || AgentSensitiveToolPolicy.isSensitive(toolCall.name)) {
-                                sensitiveToolCallIds += toolCall.id
+                            if (result.sensitive || AgentSensitiveToolPolicy.isSensitive(effectiveCall.name)) {
+                                sensitiveToolCallIds += effectiveCall.id
                             }
                             if (!runController.isCancelled) {
-                                emitToolFinished(round, toolCall, result)
+                                emitToolFinished(round, effectiveCall, result)
                             }
                         }
-                        ToolOutcome(toolCall, result)
+                        ToolOutcome(effectiveCall, result)
                     }
                 }.awaitAll()
             }
@@ -567,7 +589,7 @@ internal class AgentLoop(
                 session.openedToolNames(),
             )
         } ?: AgentToolGroupCatalog.EffectiveCall.Direct(roundCall)
-        val effective = when (resolved) {
+        var effective = when (resolved) {
             is AgentToolGroupCatalog.EffectiveCall.Direct -> roundCall
             is AgentToolGroupCatalog.EffectiveCall.Rejected -> {
                 EtaTrace.log("tool.route", "entry=forward code=${resolved.code} ${AgentToolGroupCatalog.forwardArgumentShape(roundCall)}")
@@ -584,14 +606,25 @@ internal class AgentLoop(
             }
         }
         // 远端（MCP）工具的参数 schema 属于第三方服务器：这里只转发，不拿本地副本做预检。
+        var coercions: List<String> = emptyList()
         if (effective.name !in remoteToolNames) {
-            toolCallValidator.validate(effective)?.let { validationError ->
+            val validation = toolCallValidator.validateAndCoerce(effective)
+            validation.error?.let { validationError ->
                 return rejectedToolOutcome(
                     round = round,
                     toolCall = effective,
-                    code = "INVALID_TOOL_ARGUMENTS",
+                    code = validation.code,
                     message = validationError,
+                    retryable = validation.retryable,
+                    nextStep = validation.nextStep,
                 )
+            }
+            // 强转后的参数真正替换模型原始调用：执行层、资源域键与事件预览
+            // 看到的都是强转值；强转清单稍后写进回执注明。
+            effective = validation.call
+            coercions = validation.coercions
+            if (coercions.isNotEmpty()) {
+                EtaTrace.log("tool.args_coerced", "name=${effective.name} count=${coercions.size}")
             }
         }
 
@@ -614,12 +647,18 @@ internal class AgentLoop(
             try {
                 JSONObject(rawArguments)
             } catch (error: JSONException) {
-                EtaTrace.log("perf.tool.args_invalid", "name=${effective.name} err=${error.message}")
+                // 解析器原文可能带参数片段，不直达模型也不进日志，只记类型。
+                EtaTrace.log(
+                    "tool.args_invalid",
+                    "name=${effective.name} err=${error.safeLogType()}",
+                )
                 return rejectedToolOutcome(
                     round = round,
                     toolCall = effective,
                     code = "INVALID_TOOL_ARGUMENTS",
-                    message = "工具参数不是合法 JSON：${error.message}",
+                    message = "工具参数不是合法的 JSON object",
+                    retryable = true,
+                    nextStep = "把 arguments 改成合法的 JSON object 字符串后重新调用；不要原样重发。",
                 )
             }
         }
@@ -638,43 +677,46 @@ internal class AgentLoop(
             }
         } catch (busy: AgentResourceGate.GateTimeout) {
             AgentModelClient.ToolResult(
-                content = JSONObject()
-                    .put("ok", false)
-                    .put("code", "RESOURCE_BUSY")
-                    .put(
-                        "message",
-                        "资源 ${busy.slotKey} 被 ${busy.holder ?: "其它会话"} 占用，本轮未执行；可稍后重试",
-                    )
-                    .put("retry_after_ms", 2_000)
-                    .toString(),
+                content = AgentToolErrorEnvelope.json(
+                    code = "RESOURCE_BUSY",
+                    message = "资源 ${busy.slotKey} 被 ${busy.holder ?: "其它会话"} 占用，本轮未执行；可稍后重试",
+                    extra = JSONObject().put("retry_after_ms", 2_000),
+                ),
             )
         } catch (reentrant: AgentResourceGate.GateReentrant) {
             AgentModelClient.ToolResult(
-                content = JSONObject()
-                    .put("ok", false)
-                    .put("code", "RESOURCE_REENTRANT")
-                    .put("message", "域 ${reentrant.slotKey} 内重复申请，已拒绝")
-                    .toString(),
+                content = AgentToolErrorEnvelope.json(
+                    code = "RESOURCE_REENTRANT",
+                    message = "域 ${reentrant.slotKey} 内重复申请，已拒绝",
+                    retryable = false,
+                    nextStep = "不要在同一资源域内嵌套调用；等当前调用结束后再发起，或换其它路径。",
+                ),
             )
         } catch (cancelled: AgentResourceGate.GateCancelled) {
             runController.throwIfCancelled()
             throw cancelled
         } catch (throwable: Exception) {
             runController.throwIfCancelled()
+            EtaTrace.log(
+                "tool.error",
+                "name=${effective.name} err=${throwable.safeLogType()} " +
+                    "msg=${throwable.message?.take(200).orEmpty()}",
+            )
             AgentModelClient.ToolResult(
-                content = JSONObject()
-                    .put("ok", false)
-                    .put("code", "TOOL_ERROR")
-                    .put("message", throwable.message ?: throwable.javaClass.simpleName)
-                    .toString(),
+                content = AgentToolErrorEnvelope.exceptionJson(throwable = throwable),
             )
         }
-        if (result.sensitive || AgentSensitiveToolPolicy.isSensitive(effective.name)) {
+        val notedResult = if (coercions.isEmpty()) {
+            result
+        } else {
+            result.copy(content = withCoercionNote(result.content, coercions))
+        }
+        if (notedResult.sensitive || AgentSensitiveToolPolicy.isSensitive(effective.name)) {
             sensitiveToolCallIds += effective.id
         }
 
-        emitToolFinished(round, effective, result)
-        return ToolOutcome(effective, result)
+        emitToolFinished(round, effective, notedResult)
+        return ToolOutcome(effective, notedResult)
     }
 
     /**
@@ -689,7 +731,18 @@ internal class AgentLoop(
         call: AgentModelClient.ToolCall,
         session: AgentToolGroupSession,
     ): ToolOutcome {
-        val args = runCatching { JSONObject(call.argumentsJson.ifBlank { "{}" }) }.getOrNull()
+        val validation = toolCallValidator.validateAndCoerce(call)
+        validation.error?.let { validationError ->
+            return rejectedToolOutcome(
+                round, call, validation.code,
+                validationError + "；可选组：" +
+                    session.view.deferredGroups.joinToString("、") { it.id },
+                retryable = validation.retryable, nextStep = validation.nextStep,
+            )
+        }
+        val args = runCatching {
+            JSONObject(validation.call.argumentsJson.ifBlank { "{}" })
+        }.getOrNull()
         val groupId = args?.optString("group")?.trim().orEmpty()
         if (groupId.isEmpty()) {
             return rejectedToolOutcome(
@@ -757,7 +810,16 @@ internal class AgentLoop(
         call: AgentModelClient.ToolCall,
         session: AgentToolGroupSession,
     ): ToolOutcome {
-        val args = runCatching { JSONObject(call.argumentsJson.ifBlank { "{}" }) }.getOrNull()
+        val validation = toolCallValidator.validateAndCoerce(call)
+        validation.error?.let { validationError ->
+            return rejectedToolOutcome(
+                round, call, validation.code, validationError,
+                retryable = validation.retryable, nextStep = validation.nextStep,
+            )
+        }
+        val args = runCatching {
+            JSONObject(validation.call.argumentsJson.ifBlank { "{}" })
+        }.getOrNull()
         val query = args?.optString("query")?.trim().orEmpty()
         if (query.isEmpty()) {
             return completedOutcome(round, call, AgentModelClient.ToolResult(AgentToolSearchCatalog.invalidQuery()))
@@ -853,6 +915,8 @@ internal class AgentLoop(
         toolCall: AgentModelClient.ToolCall,
         code: String,
         message: String,
+        retryable: Boolean? = null,
+        nextStep: String? = null,
     ): ToolOutcome {
         onEvent(
             AgentEvent.ToolStarted(
@@ -864,16 +928,30 @@ internal class AgentLoop(
             )
         )
         val result = AgentModelClient.ToolResult(
-            content = JSONObject()
-                .put("ok", false)
-                .put("code", code)
-                .put("message", message)
-                .toString(),
+            content = AgentToolErrorEnvelope.json(
+                code = code,
+                message = message,
+                retryable = retryable,
+                nextStep = nextStep,
+            ),
             sensitive = AgentSensitiveToolPolicy.isSensitive(toolCall.name),
         )
         if (result.sensitive) sensitiveToolCallIds += toolCall.id
         emitToolFinished(round, toolCall, result)
         return ToolOutcome(toolCall, result)
+    }
+
+    /**
+     * 把参数强转清单写进回执：JSON object 结果加 `_eta_coercions` 字段，
+     * 非 JSON 文本结果在末尾附一行。模型据此知道实际执行值与它写的不完全一样。
+     */
+    private fun withCoercionNote(content: String, coercions: List<String>): String {
+        val parsed = runCatching { JSONObject(content) }.getOrNull()
+        return if (parsed != null) {
+            parsed.put("_eta_coercions", JSONArray(coercions)).toString()
+        } else {
+            content + "\n[参数强转] " + coercions.joinToString("；")
+        }
     }
 
     private fun emitToolFinished(
