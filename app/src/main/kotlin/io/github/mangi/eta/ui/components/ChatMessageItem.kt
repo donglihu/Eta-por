@@ -61,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -1336,7 +1337,16 @@ private fun ThinkingTailWindow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .wrapContentHeight(align = Alignment.Bottom, unbounded = true),
+                .wrapContentHeight(align = Alignment.Bottom, unbounded = true)
+                // unbounded 会把 Int.MAX_VALUE 高度传给 Markdown 子级；
+                // 封顶测量高度（远超尾窗可见行数），防 Size(w x MAX) 崩溃。
+                .layout { measurable, constraints ->
+                    val capped = constraints.copy(
+                        maxHeight = boundedMaxDimension(constraints.maxHeight, 100_000),
+                    )
+                    val placeable = measurable.measure(capped)
+                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                },
         ) {
             content()
         }

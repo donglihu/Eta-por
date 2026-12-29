@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
+import io.github.mangi.eta.ui.components.boundedMaxDimension
 import io.github.mangi.eta.ui.components.StatusSuccess
 import io.github.mangi.eta.ui.components.StatusWarning
 import kotlinx.coroutines.delay
@@ -185,7 +186,12 @@ private fun Modifier.collapseUntilRevealStarted(
         derivedStateOf { revealKey != null && revealKey in reveal.started.value }
     }
     return layout { measurable, constraints ->
-        val placeable = measurable.measure(constraints)
+        val placeable = measurable.measure(
+            constraints.copy(
+                maxWidth = boundedMaxDimension(constraints.maxWidth, 100_000),
+                maxHeight = boundedMaxDimension(constraints.maxHeight, 100_000),
+            ),
+        )
         if (startedState.value) {
             layout(placeable.width, placeable.height) {
                 placeable.place(0, 0)
@@ -769,7 +775,10 @@ private fun MarkdownTableBlock(block: MarkdownTable, scope: MarkdownRenderScope)
                 }
                 val next = TableGrid(widths.toList(), heights.toList())
                 if (next != grid) grid = next
-                layout(widths.sum(), heights.sum()) {
+                layout(
+                    boundedMaxDimension(widths.sum(), availableWidth),
+                    boundedMaxDimension(heights.sum(), 100_000),
+                ) {
                     var y = 0
                     for (row in 0 until rowCount) {
                         var x = 0

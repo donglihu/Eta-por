@@ -1810,6 +1810,9 @@ private fun AgentChatBottomBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            // Scaffold bottomBar 槽位以无界高度测量：给整列封顶，
+            // 防止子级 fillMaxHeight/weight 拿到 Int.MAX_VALUE 崩溃。
+            .heightIn(max = 720.dp)
             .imePadding(),
     ) {
         if (messageBackdrop != null) {

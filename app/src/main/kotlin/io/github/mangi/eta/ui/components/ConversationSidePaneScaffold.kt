@@ -250,13 +250,17 @@ internal fun ConversationSidePaneScaffold(
                     }
                 },
             ) { measurables, constraints ->
+                // 无界高度时 fixed(912 x Int.MAX_VALUE) 直接崩（2026-12-29 真机两次）：
+                // 先钳制到有限值，fallback 用面板宽/屏宽量级，不改变有界场景行为。
+                val boundedHeight = boundedMaxDimension(constraints.maxHeight, paneWidthPx.roundToInt() * 3)
+                val boundedWidth = boundedMaxDimension(constraints.maxWidth, paneWidthPx.roundToInt())
                 val panel = measurables[0].measure(
-                    Constraints.fixed(paneWidthPx.roundToInt(), constraints.maxHeight),
+                    Constraints.fixed(paneWidthPx.roundToInt(), boundedHeight),
                 )
                 val page = measurables[1].measure(
-                    Constraints.fixed(constraints.maxWidth, constraints.maxHeight),
+                    Constraints.fixed(boundedWidth, boundedHeight),
                 )
-                layout(constraints.maxWidth, constraints.maxHeight) {
+                layout(boundedWidth, boundedHeight) {
                     // 物理左侧是会话区；不随 RTL 改变两个槽位的关系。
                     val motion = conversationPaneMotion(paneDragState.offset, paneWidthPx)
                     val offset = motion.foregroundOffset.roundToInt()
