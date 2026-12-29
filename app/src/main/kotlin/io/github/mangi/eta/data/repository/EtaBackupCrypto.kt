@@ -126,7 +126,15 @@ internal object EtaBackupCrypto {
             while (offset < count) {
                 val read = raw.read(buffer, offset, count - offset)
                 if (read < 0) throw EtaBackupException("加密备份文件头不完整（$what）")
-                offset += read
+                if (read == 0) {
+                    // 某些流对非零长度 read 返回 0：退化单字节读，仍为 0 则报错，防零进展自旋。
+                    val single = raw.read()
+                    if (single < 0) throw EtaBackupException("加密备份文件头不完整（$what）")
+                    buffer[offset] = single.toByte()
+                    offset += 1
+                } else {
+                    offset += read
+                }
             }
             buffer.forEach { headerBytes += it }
             return buffer
@@ -192,7 +200,14 @@ internal object EtaBackupCrypto {
         while (read < head.size) {
             val count = buffered.read(head, read, head.size - read)
             if (count < 0) break
-            read += count
+            if (count == 0) {
+                val single = buffered.read()
+                if (single < 0) break
+                head[read] = single.toByte()
+                read += 1
+            } else {
+                read += count
+            }
         }
         buffered.reset()
         return if (read == MAGIC.size && hasEncryptedMagic(head)) {
@@ -308,6 +323,16 @@ internal object EtaBackupCrypto {
                 tagVerified = true
             } else if (count > 0) {
                 plain = cipher.update(chunk, 0, count) ?: ByteArray(0)
+            } else {
+                // 底层流返回 0：退化单字节读，仍为 0 抛错，防 read() while 零进展自旋挂死。
+                val single = `in`.read()
+                if (single < 0) {
+                    inputExhausted = true
+                    plain = cipher.doFinal()
+                    tagVerified = true
+                } else {
+                    plain = cipher.update(byteArrayOf(single.toByte())) ?: ByteArray(0)
+                }
             }
         }
 

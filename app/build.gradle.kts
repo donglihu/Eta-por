@@ -1,4 +1,5 @@
 import java.io.StringReader
+import java.time.Duration
 import java.util.Properties
 
 plugins {
@@ -187,6 +188,9 @@ android {
             // 每 60 个测试类重开一个测试 JVM：Robolectric 每个 SDK 沙箱是一个常驻 ClassLoader，
             // 不会自动释放；按批重开既回收沙箱，也把单个 JVM 的堆峰值压住。
             it.forkEvery = 25L
+            // 全量正常约 16 分钟；30 分钟超时让挂死快速失败并留 started 现场，
+            // 而不是吃满 CI job 的 90 分钟被取消（CI #40）。
+            it.timeout = Duration.ofMinutes(30)
             // 类级进度打到控制台：run 被超时取消时 artifact 只有 in-progress 二进制，
             // 看不出卡在哪个类；带上 started 事件后，日志尾部就是现场。
             it.testLogging {

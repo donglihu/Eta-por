@@ -18,12 +18,16 @@ import org.json.JSONObject
 internal class AgentToolFailureCircuit(
     private val threshold: Int = DEFAULT_THRESHOLD,
 ) {
-    private var lastKey: String? = null
-    private var streak: Int = 0
+    // 多键计数：两个失败调用交替出现时单键 streak 会被反复清零，提示永不触发。
+    private val streaks = mutableMapOf<String, Int>()
+
+    /** 当前最大连败数（供 AgentLoop 判断无进展终止）。 */
+    var maxStreak: Int = 0
+        private set
 
     fun reset() {
-        lastKey = null
-        streak = 0
+        streaks.clear()
+        maxStreak = 0
     }
 
     /**
@@ -37,12 +41,15 @@ internal class AgentToolFailureCircuit(
     fun note(toolName: String, argumentsJson: String, resultContent: String): String? {
         val code = failureCode(resultContent)
         if (code == null) {
-            reset()
+            // 成功只清该工具的计数，不抹掉其他工具的连败。
+            streaks.keys.removeAll { it.startsWith(toolName + "\u0000") }
+            maxStreak = streaks.values.maxOrNull() ?: 0
             return null
         }
         val key = toolName + "\u0000" + argumentsDigest(argumentsJson) + "\u0000" + code
-        streak = if (key == lastKey) streak + 1 else 1
-        lastKey = key
+        val streak = (streaks[key] ?: 0) + 1
+        streaks[key] = streak
+        if (streak > maxStreak) maxStreak = streak
         if (streak < threshold) return null
         return "[重复失败熔断] $toolName 已用相同参数连续 $streak 次以 $code 失败。" +
             "停止原样重试：换一种方法或工具，或先用只读工具核对前置条件（状态、权限、参数取值）再改参数调用；" +
@@ -52,6 +59,11 @@ internal class AgentToolFailureCircuit(
     private fun failureCode(resultContent: String): String? {
         val json = runCatching { JSONObject(resultContent) }.getOrNull() ?: return null
         val code = json.optString("code").takeIf { it.isNotBlank() }
+        // 计划批准被拒回 ok=true + approved=false：是无进展失败，必须计数，
+        // 否则模型反复重交同一清单可无限循环且熔断被成功语义清零。
+        if (json.has("approved") && !json.optBoolean("approved", true)) {
+            return code ?: "PLAN_NOT_APPROVED"
+        }
         val failed = if (json.has("ok")) !json.optBoolean("ok", true) else code != null
         return if (failed) code ?: CODELESS_FAILURE else null
     }
@@ -80,6 +92,9 @@ internal class AgentToolFailureCircuit(
 
     companion object {
         const val DEFAULT_THRESHOLD = 3
+
+        /** 同一失败连败到此数仍原样重试：判定无进展，AgentLoop 终止 run 防无限循环挂死。 */
+        const val TERMINATE_STREAK = 8
         const val CODELESS_FAILURE = "TOOL_FAILED"
     }
 }

@@ -422,6 +422,11 @@ class McpToolCallOptimizationTest {
 
     private fun localServer(handler: (HttpExchange) -> Unit): HttpServer =
         HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            // daemon 线程池：默认 dispatcher 串行处理，handler 阻塞（BUSY/大响应）会拖住
+            // 后续请求与 stop；daemon 保证测试 JVM 不被残留 handler 挂住。
+            executor = Executors.newCachedThreadPool { runnable ->
+                Thread(runnable, "mcp-test-server").apply { isDaemon = true }
+            }
             createContext("/mcp", handler)
             start()
         }

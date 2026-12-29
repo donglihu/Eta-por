@@ -42,6 +42,8 @@ internal object AgentHttpClient {
     val mcpClient: OkHttpClient by lazy {
         client.newBuilder()
             .callTimeout(60_000L, TimeUnit.MILLISECONDS)
+            // MCP 调用非幂等：池化旧连接失效时不透明重放，避免重复执行与测试期长等。
+            .retryOnConnectionFailure(false)
             .build()
     }
 

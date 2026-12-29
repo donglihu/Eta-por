@@ -50,10 +50,21 @@ internal class AgentToolCallValidator(
     )
 
     /** 一次校验的收集器：错误与强转说明都往里攒，试探性分支用独立实例丢弃。 */
-    private class Collector {
+    private class Collector(
+        /** 全局校验步数预算（试探分支共享同一计数，防组合分支指数爆炸挂死）。 */
+        val budget: IntArray = intArrayOf(MAX_VALIDATION_STEPS),
+    ) {
         val errors = mutableListOf<String>()
         val coercions = mutableListOf<String>()
         var truncated = false
+
+        /** 消耗一步预算；耗尽抛 [BudgetExceeded] 短路整次校验，防上层继续组合调用。 */
+        fun step() {
+            if (budget[0] <= 0) throw BudgetExceeded()
+            budget[0] -= 1
+        }
+
+        class BudgetExceeded : RuntimeException()
 
         fun error(message: String) {
             if (errors.size < AgentToolCallValidator.MAX_REPORTED_ERRORS) {
@@ -101,14 +112,18 @@ internal class AgentToolCallValidator(
                 )
             }
         val collector = Collector()
-        validateValue(
-            value = arguments,
-            schema = toolSchema.parameters,
-            root = toolSchema.root,
-            path = "arguments",
-            depth = 0,
-            collector = collector,
-        )
+        try {
+            validateValue(
+                value = arguments,
+                schema = toolSchema.parameters,
+                root = toolSchema.root,
+                path = "arguments",
+                depth = 0,
+                collector = collector,
+            )
+        } catch (exceeded: Collector.BudgetExceeded) {
+            collector.error("arguments 的 Schema 校验步数超预算（组合分支过多），已停止深入校验")
+        }
         if (collector.errors.isNotEmpty()) {
             return ValidationResult(
                 error = formatErrors(collector),
@@ -181,6 +196,7 @@ internal class AgentToolCallValidator(
             collector.error("$path 的 Schema 引用层级过深")
             return value
         }
+        collector.step()
 
         schema.optString("\$ref").takeIf { it.isNotBlank() }?.let { reference ->
             val referenced = resolveReference(root, reference)
@@ -255,8 +271,9 @@ internal class AgentToolCallValidator(
         root: JSONObject,
         path: String,
         depth: Int,
+        budget: IntArray,
     ): BranchOutcome {
-        val trial = Collector()
+        val trial = Collector(budget)
         val coerced = validateSchema(value, branch, root, path, depth + 1, trial)
         return BranchOutcome(coerced, trial)
     }
@@ -281,7 +298,7 @@ internal class AgentToolCallValidator(
         var current = value
         schema.optJSONArray("allOf")?.let { branches ->
             val outcomes = (0 until branches.length()).map { index ->
-                trialBranch(current, branches.opt(index), root, path, depth)
+                trialBranch(current, branches.opt(index), root, path, depth, collector.budget)
             }
             outcomes.forEach { outcome -> outcome.trial.errors.forEach(collector::error) }
             val candidates = outcomes.filter { it.trial.errors.isEmpty() && it.coerced !== current }
@@ -289,7 +306,7 @@ internal class AgentToolCallValidator(
                 val distinct = candidates.distinctBy { canonicalJson(it.coerced).toString() }
                 val proposed = distinct.singleOrNull()?.coerced
                 val revalidates = proposed != null && (0 until branches.length()).all { index ->
-                    val trial = Collector()
+                    val trial = Collector(collector.budget)
                     validateSchema(proposed, branches.opt(index), root, path, depth + 1, trial)
                     trial.errors.isEmpty() && trial.coercions.isEmpty()
                 }
@@ -303,7 +320,7 @@ internal class AgentToolCallValidator(
         }
         schema.optJSONArray("anyOf")?.let { branches ->
             val outcomes = (0 until branches.length()).map { index ->
-                trialBranch(current, branches.opt(index), root, path, depth)
+                trialBranch(current, branches.opt(index), root, path, depth, collector.budget)
             }
             val matches = outcomes.filter { it.trial.errors.isEmpty() }
             if (matches.isEmpty()) {
@@ -318,7 +335,7 @@ internal class AgentToolCallValidator(
         }
         schema.optJSONArray("oneOf")?.let { branches ->
             val outcomes = (0 until branches.length()).map { index ->
-                trialBranch(current, branches.opt(index), root, path, depth)
+                trialBranch(current, branches.opt(index), root, path, depth, collector.budget)
             }
             val matches = outcomes.filter { it.trial.errors.isEmpty() }
             if (matches.size != 1) {
@@ -329,18 +346,18 @@ internal class AgentToolCallValidator(
             }
         }
         schema.opt("not").takeUnless { it == null || it == JSONObject.NULL }?.let { rejected ->
-            val outcome = trialBranch(current, rejected, root, path, depth)
+            val outcome = trialBranch(current, rejected, root, path, depth, collector.budget)
             if (outcome.trial.errors.isEmpty() && outcome.trial.coercions.isEmpty()) {
                 collector.error("$path 符合了 not 禁止的 Schema")
             }
         }
         schema.opt("if").takeUnless { it == null || it == JSONObject.NULL }?.let { condition ->
-            val conditionOutcome = trialBranch(current, condition, root, path, depth)
+            val conditionOutcome = trialBranch(current, condition, root, path, depth, collector.budget)
             val cleanMatch = conditionOutcome.trial.errors.isEmpty() &&
                 conditionOutcome.trial.coercions.isEmpty()
             val branch = if (cleanMatch) schema.opt("then") else schema.opt("else")
             if (branch != null && branch != JSONObject.NULL) {
-                val outcome = trialBranch(current, branch, root, path, depth)
+                val outcome = trialBranch(current, branch, root, path, depth, collector.budget)
                 outcome.trial.errors.forEach(collector::error)
                 if (outcome.trial.errors.isEmpty() && outcome.coerced !== current) {
                     collector.coercions += outcome.trial.coercions
@@ -436,7 +453,7 @@ internal class AgentToolCallValidator(
 
         schema.opt("propertyNames").takeUnless { it == null || it == JSONObject.NULL }?.let { nameSchema ->
             for (key in value.keys().asSequence().toList()) {
-                val trial = Collector()
+                val trial = Collector(collector.budget)
                 validateSchema(key, nameSchema, root, "$path 的字段名 $key", depth + 1, trial)
                 trial.errors.forEach(collector::error)
                 if (trial.errors.isEmpty() && trial.coercions.isNotEmpty()) {
@@ -523,7 +540,7 @@ internal class AgentToolCallValidator(
 
         schema.opt("contains").takeUnless { it == null || it == JSONObject.NULL }?.let { contains ->
             val matches = (0 until value.length()).count { index ->
-                val trial = Collector()
+                val trial = Collector(collector.budget)
                 validateSchema(value.opt(index), contains, root, "$path[$index]", depth + 1, trial)
                 // contains 只判定不改值：靠强转才命中的不算命中，免得假通过。
                 trial.errors.isEmpty() && trial.coercions.isEmpty()
@@ -773,6 +790,9 @@ internal class AgentToolCallValidator(
 
     private companion object {
         const val MAX_SCHEMA_DEPTH = 256
+
+        /** 一次校验的全局步数预算：组合分支试探共享，超限报错而非指数爆炸挂死。 */
+        const val MAX_VALIDATION_STEPS = 20_000
 
         /**
          * 单个数组参数的元素上限。

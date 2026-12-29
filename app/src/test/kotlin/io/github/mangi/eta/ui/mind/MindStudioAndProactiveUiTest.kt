@@ -2,8 +2,6 @@ package io.github.mangi.eta.ui.mind
 
 import android.app.Application
 import android.content.res.Configuration
-import android.os.Looper
-import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -67,7 +65,6 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowLooper
@@ -518,8 +515,8 @@ class MindStudioAndProactiveUiTest {
 
             // 先泵到侧栏真露出（会话标题可见）再断言空态：侧栏未露出时语义被清空，
             // 直接断言「没有主动区」会假通过，后面的注入断言才爆。
-            repeat(30) {
-                if (collectAllTexts(activity).contains("常规技术讨论")) return@repeat
+            for (attempt in 0 until 30) {
+                if (collectAllTexts(activity).contains("常规技术讨论")) break
                 pumpFrames(activity, frameClock)
             }
             assertTrue(
@@ -565,8 +562,8 @@ class MindStudioAndProactiveUiTest {
                 ),
             )
             // 注入后泵到主动区出现为止（有界）：固定帧数在 CI 慢机上会偶发不够。
-            repeat(30) {
-                if (collectAllTexts(activity).contains(inboxSectionTitle)) return@repeat
+            for (attempt in 0 until 30) {
+                if (collectAllTexts(activity).contains(inboxSectionTitle)) break
                 pumpFrames(activity, frameClock)
             }
 
@@ -644,15 +641,19 @@ class MindStudioAndProactiveUiTest {
         assertEquals(true, clicked)
     }
 
+    private var frameTimeNanos = 0L
+
     private fun pumpFrames(activity: ComponentActivity, frameClock: BroadcastFrameClock) {
-        val looper = shadowOf(Looper.getMainLooper())
+        // 禁用 looper.idle()：PAUSED 模式下它执行所有到期任务（含执行中新投递的），
+        // 子树有无限动画/自重投时永不返回（CI #40 挂死嫌疑）。只按虚拟时间有界推进，
+        // 帧时间戳单调递增，避免冻结时间让帧动画永不排空。
         repeat(4) {
             Snapshot.sendApplyNotifications()
-            looper.idle()
             ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
-            frameClock.sendFrame(SystemClock.uptimeMillis() * 1_000_000L)
+            frameTimeNanos += 16_000_000L
+            frameClock.sendFrame(frameTimeNanos)
             measureAndLayoutActivity(activity)
-            looper.idle()
+            ShadowLooper.idleMainLooper(1, TimeUnit.MILLISECONDS)
         }
     }
 

@@ -332,6 +332,12 @@ internal class AgentLoop(
                 publishTranscript()
                 appendToolImages(round, outcomes)
                 publishTranscript()
+                if (failureCircuit.maxStreak >= AgentToolFailureCircuit.TERMINATE_STREAK) {
+                    error(
+                        "同一工具调用已连续 ${failureCircuit.maxStreak} 次以相同参数失败且未换方法，" +
+                            "判定无进展并停止，避免无限循环。请换一种方法或说明卡点后重新发起。",
+                    )
+                }
                 round += 1
                 continue
             }
