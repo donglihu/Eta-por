@@ -39,6 +39,8 @@ class ProviderRepositoryTest {
         context = RuntimeEnvironment.getApplication()
         EtaDatabase.closeForTests()
         context.deleteDatabase("eta.db")
+        context.getSharedPreferences("eta_provider_secrets", Context.MODE_PRIVATE)
+            .edit().clear().commit()
         SettingsDataStore.init(context)
         ProviderRepository.init(context)
         runBlocking {
@@ -64,6 +66,67 @@ class ProviderRepositoryTest {
         assertTrue(copy.models.single().id != stored.models.single().id)
         assertEquals(ProviderAuthModes.OPENAI_CHATGPT, copy.authMode)
         assertEquals("", copy.apiKey)
+    }
+
+    @Test
+    fun apiKeyAndHeadersRoundTripThroughEncryptedStoreNotRoom() = runBlocking {
+        val added = ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
+            id = "secret-roundtrip", name = "密钥", baseUrl = "https://example.invalid/v1",
+            apiKey = "fixture-secret-key",
+            customHeaders = listOf(CustomHeader("Authorization", "Bearer fixture-header")),
+            models = listOf(Model(
+                id = "secret-model", modelId = "fixture-model", displayName = "测试",
+                customHeaders = listOf(CustomHeader("x-model", "fixture-model-header")),
+            )),
+        ))
+
+        val stored = requireNotNull(ProviderRepository.providerById(added.id))
+        assertEquals("fixture-secret-key", stored.apiKey)
+        assertEquals(listOf("Authorization"), stored.customHeaders.map { it.name })
+        assertEquals(listOf("x-model"), stored.models.single().customHeaders.map { it.name })
+
+        // Room 行里不得留明文：凭据只在 Keystore 密文存储中。
+        val row = requireNotNull(EtaDatabase.get(context).providerDao().providerById(added.id))
+        assertEquals("", row.provider.apiKey)
+        assertEquals("[]", row.provider.customHeadersJson)
+        assertEquals("[]", row.models.single().customHeadersJson)
+        val prefs = context.getSharedPreferences("eta_provider_secrets", Context.MODE_PRIVATE)
+        assertTrue(prefs.all.values.none { it.toString().contains("fixture-secret-key") })
+        assertTrue(prefs.all.values.none { it.toString().contains("fixture-header") })
+
+        // 清空 key 后不得从加密存储复活。
+        ProviderRepository.updateProvider(stored.copy(apiKey = "", customHeaders = emptyList()))
+        val cleared = requireNotNull(ProviderRepository.providerById(added.id))
+        assertEquals("", cleared.apiKey)
+        assertTrue(cleared.customHeaders.isEmpty())
+    }
+
+    @Test
+    fun legacyPlaintextColumnsMigrateToEncryptedStoreOnRead() = runBlocking {
+        val added = ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
+            id = "legacy-plain", name = "旧版", baseUrl = "https://example.invalid/v1",
+            models = listOf(Model(id = "legacy-model", modelId = "fixture-model", displayName = "测试")),
+        ))
+        // 模拟升级前的旧库：明文直接写在 Room 列里，加密存储为空。
+        val dao = EtaDatabase.get(context).providerDao()
+        val row = requireNotNull(dao.providerById(added.id))
+        dao.updateProvider(row.provider.copy(
+            apiKey = "fixture-legacy-key",
+            customHeadersJson = "[{\"name\":\"x-legacy\",\"value\":\"fixture-legacy-header\"}]",
+        ))
+
+        val migrated = requireNotNull(ProviderRepository.providerById(added.id))
+        assertEquals("fixture-legacy-key", migrated.apiKey)
+        assertEquals(listOf("x-legacy"), migrated.customHeaders.map { it.name })
+
+        // 迁移后旧列已清，再读仍能从加密存储拿到。
+        val after = requireNotNull(dao.providerById(added.id))
+        assertEquals("", after.provider.apiKey)
+        assertEquals("[]", after.provider.customHeadersJson)
+        assertEquals(
+            "fixture-legacy-key",
+            ProviderRepository.providerById(added.id)?.apiKey,
+        )
     }
 
     @Test

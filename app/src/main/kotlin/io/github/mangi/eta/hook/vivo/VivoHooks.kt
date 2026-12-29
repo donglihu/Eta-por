@@ -256,7 +256,10 @@ internal object VivoHooks {
             run.activated.await()
             if (run.cancelled.get() || active.get() !== run) return
             val config = AgentModelClient.loadConfig()
-            if (config.apiKey.isBlank() || config.baseUrl.isBlank() || config.model.isBlank() ||
+            // apiKey 不在 Hook 进程里（RemotePreferences 只存非敏感投影），
+            // 由 App 进程 Runtime 按 providerId/model 回填；这里只查非敏感字段，
+            // 回填不到时 Runtime 返回「请先配置模型」的优雅失败，不崩溃。
+            if (config.baseUrl.isBlank() || config.model.isBlank() ||
                 config.contextWindow == null || config.contextWindow <= 0
             ) {
                 deliver(logger, run, text(context, R.string.injected_vivo_configure_model,

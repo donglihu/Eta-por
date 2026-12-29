@@ -36,7 +36,7 @@ internal object AgentToolGroups {
     private val definitions: List<Group> = listOf(
         Group(
             id = BASIC,
-            summary = "常驻：提问、计划清单、上下文与设备概览、应用搜索与启动、AppFunctions、记忆、技能正文读取、自动任务、子代理与专家编排。",
+            summary = "常驻：提问、计划清单、上下文与设备概览、应用搜索与启动、AppFunctions、记忆、技能正文读取、自动任务、子代理与专家编排、MCP 服务器管理。",
             resident = true,
             toolNames = setOf(
                 "ask_user", "update_plan", "update_goal", "get_current_context", "device_status", "network_info",
@@ -46,6 +46,9 @@ internal object AgentToolGroups {
                 "skills_list", "skills_list_curated", "skills_read", "skills_read_resource", "skills_manage",
                 "scheduled_tasks", "scheduled_task_update_memo", "scheduled_task_report",
                 "subagent", "subagent_profile", "expert_manage",
+                // MCP 服务器管理与 expert_manage 同性质：用户开口就要能直接办，
+                // 延迟加载会让模型先去开组、甚至退回「请去设置页手动添加」。
+                "list_mcp_servers", "manage_mcp_servers",
                 "wait", "wait_for_text", "wait_for_package",
             ),
         ),

@@ -141,10 +141,121 @@ internal object ConfirmRiskDetector {
     private val pmDestructiveSubcommands = setOf("uninstall", "disable", "disable-user", "clear")
 
     /** 带值的选项：解析子命令时要连值一起跳过，否则 `pm --user 0 uninstall` 会漏判。 */
-    private val optionsWithValue = setOf("--user", "-u", "--user-type", "--display")
+    private val optionsWithValue = setOf(
+        "--user", "-u", "--user-type", "--display",
+        // git 的带值全局选项：`git -C repo push` 的子命令是 push 不是 repo。
+        "-C", "-c", "--git-dir", "--work-tree",
+    )
 
     /** `svc power` 下的关机类动作。 */
     private val svcPowerDestructive = setOf("reboot", "shutdown", "restart")
+
+    /** 裸网络连接命令：合法日常用途少，却是数据外发/反弹 shell 的经典通道。 */
+    private val networkConnectCommands = setOf("nc", "ncat", "netcat", "socat", "telnet", "ftp", "tftp")
+
+    /** 带内联脚本参数的解释器：脚本里出现网络 API 即按网络出口处理。 */
+    private val inlineInterpreters = setOf(
+        "python", "python3", "perl", "ruby", "node", "deno", "bun", "php",
+    )
+
+    private val inlineNetworkKeywords = listOf(
+        "socket", "urllib", "requests.", "http.client", "fetch(", "net.connect",
+        "tcp", "urlopen", "curl", "wget",
+    )
+
+    /**
+     * 凭据位置片段（H2）：命令引用这些位置即确认，不论动词。
+     * 覆盖其它应用私有目录、LSPosed/root 数据、SSH/Git/AWS 凭据、
+     * 本应用主库（含明文 api_key，见审核 H3）与 Keystore 目录。
+     */
+    private val credentialPathFragments = listOf(
+        "/data/data/", "/data/user/", "/data/adb/", "/data/misc/keystore",
+        "/shared_prefs/", ".ssh/", ".gnupg/", ".git-credentials", ".netrc",
+        ".aws/credentials", "gh/hosts.yml", "eta.db",
+    )
+
+    private val credentialExactDirs = setOf(
+        "/data/data", "/data/user", "/data/adb", "/data/misc/keystore",
+    )
+
+    /** 凭据文件名：出现在任意目录下都算（如工作区里的 id_rsa 副本）。 */
+    private fun isCredentialFileName(name: String): Boolean =
+        name == "id_rsa" || name == "id_ed25519" || name == "id_ecdsa" ||
+            name == ".git-credentials" || name == ".netrc" ||
+            name.endsWith(".keystore") || name.endsWith(".jks") ||
+            name.endsWith(".p12") || name.endsWith(".pem") || name.endsWith(".key")
+
+    /**
+     * token 是否引用凭据位置。纯字符串判定，编码/变量拼接的混淆写法看不出来
+     * （那一层靠 root 逐条审批兜底）；本应用终端工作区是日常地界，豁免，
+     * 但工作区里的凭据文件名仍拦。
+     */
+    private fun isCredentialReference(token: String): Boolean {
+        val normalized = token.trim().trim('"', '\'').lowercase()
+        if (normalized.isEmpty()) return false
+        val fileName = normalized.substringAfterLast('/').substringBefore('?')
+        if (isCredentialFileName(fileName)) return true
+        if (normalized.contains("/files/terminal-user/workspace/") ||
+            normalized.contains("/files/terminal/workspace/")
+        ) {
+            return false
+        }
+        if (normalized.contains("/proc/") && normalized.contains("environ")) return true
+        if (normalized.endsWith("/.ssh") || normalized.endsWith("/.gnupg")) return true
+        // 目录本身（无尾斜杠）也要命中：`tar czf - /data/adb`。
+        if (normalized in credentialExactDirs) return true
+        return credentialPathFragments.any { normalized.contains(it) }
+    }
+
+    /** curl/wget 的目标是否全部是回环地址（本机网关/开发服务器不弹卡）。 */
+    private fun loopbackOnly(rest: List<String>): Boolean {
+        val hosts = rest.mapNotNull { token ->
+            val afterScheme = token.substringAfter("://", "")
+            if (afterScheme.isEmpty()) {
+                null
+            } else {
+                afterScheme.substringBefore('/').substringAfterLast('@')
+                    .substringBefore(':').trim('[', ']').lowercase()
+            }
+        }
+        if (hosts.isEmpty()) return false
+        return hosts.all { it == "127.0.0.1" || it == "localhost" || it == "::1" }
+    }
+
+    /** curl/wget 是否带上传类参数（标题区分「上传」与普通「访问」）。 */
+    private fun hasUploadArgs(cmd: String, rest: List<String>): Boolean {
+        if (cmd == "wget") {
+            return rest.any {
+                it.startsWith("--post-data") || it.startsWith("--post-file") ||
+                    it.startsWith("--body-data") || it.startsWith("--body-file")
+            }
+        }
+        return rest.any { token ->
+            token == "-d" || token == "-F" || token == "-T" ||
+                token.startsWith("--data") || token.startsWith("--form") ||
+                token.startsWith("--upload-file") || token.startsWith("--json") ||
+                token.equals("POST", ignoreCase = true) ||
+                token.equals("PUT", ignoreCase = true) ||
+                token.equals("PATCH", ignoreCase = true)
+        }
+    }
+
+    /** rsync 远程目标：`user@host:path` 或 `host:path`（本地路径不算）。 */
+    private fun isRemoteSpec(token: String): Boolean {
+        if (token.startsWith("-") || token.startsWith("/") || token.startsWith(".")) return false
+        val colon = token.indexOf(':')
+        if (colon <= 0) return false
+        val hostPart = token.substring(0, colon)
+        return hostPart.contains('@') || hostPart.contains('.') || hostPart == "localhost"
+    }
+
+    /** 解释器内联脚本（-c/-e/--eval）且脚本里带网络 API 关键词。 */
+    private fun isInlineNetworkScript(rest: List<String>, segment: String): Boolean {
+        val inline = rest.any { it == "-c" || it == "-e" || it == "--eval" || it == "-r" }
+        if (!inline) return false
+        val lower = segment.lowercase()
+        return inlineNetworkKeywords.any { lower.contains(it) }
+    }
 
     /**
      * 非 GUI 工具的危险判定：只看工具名与参数。
@@ -162,6 +273,15 @@ internal object ConfirmRiskDetector {
         if (toolName == "write_file" || toolName == "edit_file") {
             val path = args.optString("path").trim()
             if (path.isEmpty()) return null
+            // 凭据路径单独确认（H2）：~/.ssh、.git-credentials 等不在系统前缀里，
+            // 早先写它们不弹卡；读侧由终端命令扫描覆盖，这里补写侧。
+            if (isCredentialReference(path)) {
+                return ConfirmDraft(
+                    risk = ConfirmRisk.PRIVACY,
+                    title = "确认访问凭据路径",
+                    fields = listOf(ConfirmField("路径", path.take(80))),
+                )
+            }
             // 先规范化再比对：/data/./adb/x、/data//adb/x 都要还原成 /data/adb/x。
             // 早先是裸 startsWith，两个斜杠就能绕过（2026-11-08 审核发现）。
             val normalized = normalizePath(path)
@@ -207,6 +327,10 @@ internal object ConfirmRiskDetector {
      */
     private fun analyzeCommand(command: String, initialCwd: String = unknownCwd): ConfirmDraft? {
         var cwd = initialCwd
+        // 当前目录是否落在凭据位置：`cd /data/data/<包> && cat databases/x.db`
+        // 第二段只有相对路径，靠 token 扫描看不出来，必须把 cd 的落点带过去。
+        var credentialCwd = cwd.isNotEmpty() && cwd != movedUnknownCwd &&
+            isCredentialReference("$cwd/")
         splitSegments(command).forEach { raw ->
             val tokens = tokenize(raw)
             if (tokens.isEmpty()) return@forEach
@@ -214,7 +338,20 @@ internal object ConfirmRiskDetector {
             val cwdUpdate = cdUpdateOf(tokens, cwd)
             if (cwdUpdate != null) {
                 cwd = cwdUpdate
+                credentialCwd = when {
+                    cwdUpdate.startsWith("/") -> isCredentialReference("$cwdUpdate/")
+                    // 相对 cd 且目标本身带凭据片段：落点算不出绝对路径，
+                    // 按「已进入凭据目录」保守处理，后续相对读一律确认。
+                    tokens.any { isCredentialReference(it) } -> true
+                    else -> credentialCwd
+                }
                 return@forEach
+            }
+            // 凭据路径确认（H2）：不论动词，命令里引用凭据位置就先问。
+            // `cat ~/.ssh/id_rsa`、`tar czf - /data/data/<包> | curl -d @- …`
+            // 这类「读凭据」早先完全不在规则内，标准档直接放行。
+            if (credentialCwd || tokens.any { isCredentialReference(it) }) {
+                return draftOf("确认访问凭据路径", raw, ConfirmRisk.PRIVACY)
             }
             val hit = analyzeSegment(tokens, raw, cwd)
             if (hit != null) return hit
@@ -285,6 +422,29 @@ internal object ConfirmRiskDetector {
                 draftOf("确认改变应用安装状态", segment)
             cmd == "settings" && targets.firstOrNull()?.lowercase() == "put" ->
                 draftOf("确认改写系统设置", segment)
+            // ── 2b. 网络出口（H2）：数据外发的最后一跳 ──
+            // 早先规则只管写系统/删除，`cat 私有文件 | curl -d @- https://…`
+            // 整条放行。curl/wget 的非回环访问、上传类参数、nc/socat/ssh/scp
+            // 等裸连接一律先确认；回环地址（本机网关/开发服务器）放行，
+            // 包管理器（apt/pip/npm）与 git clone/fetch/pull 不在此列，
+            // 免得正常装包与拉代码每次弹卡。git push 是把本地内容发出去，拦。
+            tokens.any { it.contains("/dev/tcp/") || it.contains("/dev/udp/") } ->
+                draftOf("确认网络连接", segment)
+            cmd in networkConnectCommands -> draftOf("确认网络连接", segment)
+            (cmd == "curl" || cmd == "wget") && !loopbackOnly(rest) ->
+                draftOf(
+                    if (hasUploadArgs(cmd, rest)) "确认上传数据到网络" else "确认网络访问",
+                    segment,
+                )
+            cmd in setOf("ssh", "scp", "sftp") -> draftOf("确认网络连接", segment)
+            cmd == "rsync" && rest.any { isRemoteSpec(it) } ->
+                draftOf("确认上传数据到网络", segment)
+            cmd == "git" && subcommandOf(rest) == "push" ->
+                draftOf("确认上传数据到网络", segment)
+            cmd == "openssl" && targets.firstOrNull()?.lowercase() == "s_client" ->
+                draftOf("确认网络连接", segment)
+            cmd in inlineInterpreters && isInlineNetworkScript(rest, segment) ->
+                draftOf("确认网络访问", segment)
             // ── 3. 破坏性文件操作 ──
             cmd == "rm" -> {
                 val recursive = flags.any { recursiveFlag.matches(it) }
@@ -650,8 +810,12 @@ internal object ConfirmRiskDetector {
         return tokens
     }
 
-    private fun draftOf(title: String, segment: String) = ConfirmDraft(
-        risk = ConfirmRisk.IRREVERSIBLE,
+    private fun draftOf(
+        title: String,
+        segment: String,
+        risk: ConfirmRisk = ConfirmRisk.IRREVERSIBLE,
+    ) = ConfirmDraft(
+        risk = risk,
         title = title,
         fields = listOf(ConfirmField("命令", segment.trim().take(80))),
     )

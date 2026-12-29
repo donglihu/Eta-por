@@ -281,12 +281,24 @@ internal object RuntimeConfigRepository {
         return currentRuntimeConfig()
     }
 
+    /**
+     * 按入口请求声明的 provider/model 在 App 进程内重建完整运行配置（含凭据）。
+     *
+     * Hook 进程（小 V / 小爱等）只拿到 RemotePreferences 里的非敏感投影，
+     * 请求里 apiKey 与 customHeaders 为空；真正的模型调用在 App 进程的 Runtime，
+     * 凭据在这里按 id 回填，不落盘、不经 Hook 进程。找不到启用中的
+     * Provider/模型时返回 null，调用方优雅失败提示重新配置，不崩溃。
+     *
+     * 函数名保留 oauth 前缀是历史原因（最初只服务订阅登录），现同样服务 API Key。
+     */
     suspend fun oauthRuntimeConfigFor(
         providerId: String,
         authMode: String,
         modelName: String,
     ): AgentModelClient.ModelConfig? {
-        if (!ProviderAuthModes.isOAuth(authMode)) return null
+        if (!ProviderAuthModes.isOAuth(authMode) && authMode != ProviderAuthModes.API_KEY) {
+            return null
+        }
         val provider = ProviderRepository.providerById(providerId)
             ?.takeIf { it.isEnabled && it.authMode == authMode } ?: return null
         val model = provider.models.firstOrNull { it.isEnabled && it.modelId == modelName } ?: return null
@@ -305,8 +317,17 @@ internal object RuntimeConfigRepository {
         syncToRemotePreferences(service)
     }
 
+    /**
+     * 同步到 LSPosed RemotePreferences 的非敏感投影。
+     *
+     * RemotePreferences 落在 LSPosed 数据库并被所有 Hook 进程读取，
+     * apiKey 与 customHeaders（可能含 Authorization）绝不写入；
+     * Hook 只凭 providerId/model 等字段发触发请求，凭据由 App 进程回填
+     * （见 [oauthRuntimeConfigFor]）。旧版本已写入的明文由 Prefs 在
+     * service 连接时主动 scrub，并被这里的下一次同步整体覆盖。
+     */
     fun runtimeConfigJson(config: AgentModelClient.ModelConfig): String =
-        json.encodeToString(if (config.authMode == ProviderAuthModes.API_KEY) config else config.copy(apiKey = ""))
+        json.encodeToString(config.copy(apiKey = "", customHeaders = emptyList()))
 
     fun buildRuntimeConfig(provider: ProviderSetting, model: Model): AgentModelClient.ModelConfig {
         // 尊重用户清空提示词的选择：留空就是留空，不再回填默认提示词。

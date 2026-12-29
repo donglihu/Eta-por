@@ -116,8 +116,19 @@ internal object EtaBackupValidation {
                 throw EtaBackupException("备份中的 MCP 凭据格式无效")
             }
         }
+        val providerSecrets = document.providerSecrets.orEmpty()
+        if (providerSecrets.size > 1024) throw EtaBackupException("备份中的 Provider 凭据条目过多")
+        providerSecrets.forEach { (key, value) ->
+            if (!PROVIDER_SECRET_KEY.matches(key) || value.length > 64 * 1024) {
+                throw EtaBackupException("备份中的 Provider 凭据格式无效")
+            }
+        }
     }
 
     /** 只允许 McpSecretStore 使用的三类键：bearer_/headers_/oauth_ + 服务器 id。 */
     private val MCP_SECRET_KEY = Regex("^(bearer|headers|oauth)_[A-Za-z0-9_.:-]{1,128}$")
+
+    /** 只允许 ProviderSecretStore 使用的三类键 + Provider/模型 id。 */
+    private val PROVIDER_SECRET_KEY =
+        Regex("^(api_key|provider_headers|model_headers)_[A-Za-z0-9_.:-]{1,160}$")
 }

@@ -77,7 +77,15 @@ internal class UserTerminalController(
         sessions[sessionId]?.let { !it.closed && it.process.isAlive } == true
     }
 
-    /** 新建会话；已有会话保持存活。identity 预留给无 root 环境的降级与测试。 */
+    /**
+     * 新建会话；已有会话保持存活。
+     *
+     * 默认身份是普通应用身份（user），不再因为「root 可用」就默认 root（H2）：
+     * root 必须显式开启——调用方传 identity="root"，或用户在会话里自己执行 su。
+     * Linux 环境是例外：chroot 后端只能以 root 进入、proot 只能 user，
+     * 身份由后端决定而非默认偏好，仍走 [TerminalRuntime.defaultIdentity]。
+     * 显式传入的 identity 一律尊重（已有用户的显式选择不被默认改动覆盖）。
+     */
     fun openSession(
         environment: TerminalEnvironment,
         cwd: String? = null,
@@ -86,7 +94,9 @@ internal class UserTerminalController(
         val environmentRootfsPath = rootfsPath(environment)
         val selectedIdentity = identity ?: if (environment.isLinux) {
             TerminalRuntime.defaultIdentity(environment, environmentRootfsPath)
-        } else if (rootAvailable()) "root" else "user"
+        } else {
+            "user"
+        }
         synchronized(sessionLock) {
             pruneDeadSessionsLocked()
             if (sessions.size >= MAX_SESSIONS) {

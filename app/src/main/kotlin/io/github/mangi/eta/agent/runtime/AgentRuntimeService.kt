@@ -21,6 +21,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -48,6 +49,7 @@ import com.itos.coui.effect.LocalCouiContourGlowEnabled
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.device.RootAccess
+import io.github.mangi.eta.agent.mcp.server.McpExternalSession
 import io.github.mangi.eta.agent.media.AgentImageCodec
 import io.github.mangi.eta.agent.model.AgentModelClient
 import io.github.mangi.eta.agent.overlay.AgentGestureOverlayLayer
@@ -105,7 +107,6 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     init {
         activeInstance = this
     }
-    private val serviceMessenger = Messenger(IncomingHandler())
     private lateinit var islandBridge: AgentRuntimeIslandBridge
 
     /** 进行中的会话，按 runId 索引；同一时刻最多 [MAX_CONCURRENT_RUNS] 个。 */
@@ -356,23 +357,48 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     }
 
     /**
-     * 胶囊按钮作用的 run：**虚拟屏当前绑定的那个 run**。
+     * 胶囊按钮作用的 run，按 [CapsuleTargetResolver] 四参纯函数的判据解析：
+     * 虚拟屏绑定 > GUI 操作权持有者 > 唯一活候选；拿不准返回 null，
+     * 调用方（暂停/停止/插话）走各自的「无目标」分支，绝不猜别的会话的 run。
      *
-     * 早前这里是「按 sessions 插入顺序取第一个活跃 run」，那在多会话并发时必然串台：
-     * 用户在 A 会话的虚拟屏栈里输入，而另一个更早启动、还活着的 run 排在前面，
-     * 胶囊就把这句输入投给了它（界面表现：A 会话的输入出现在别的会话里）。
+     * 集成收尾把候选从「RunControl 里绑了会话的 run」换成本服务自己的全集：
+     * sessions 中未终态的 run + pending（准备中）+ queued（等内存排队）run，
+     * [cancelRun] 对三者都有精确撤销路径，胶囊停止因此也能命中还没建 session 的 run。
+     * isLive 同步覆盖三者，否则解析器会把 pending/queued 候选当已终结过滤掉。
      *
-     * 胶囊只随虚拟屏建窗（见 [showCapsuleWindow]），它语义上就是「这块虚拟屏的控制条」，
-     * 因此目标必须取虚拟屏自己记录的 [VirtualScreenSession] 的 `activeRunId`。
-     *
-     * 拿不到就不给目标：调用方（暂停/停止/插话）会走各自的「无目标」分支，
-     * 宁可什么都不做，也不猜一个别的会话的 run。
+     * 首选候选（解析器第一参）适配：无 GUI 操作权持有者时传 [displayedSession]
+     * 的 runId——胶囊窗口投影的正是它，多并发时停止/暂停/插话精确打在用户
+     * 看到的那个会话上，不再因「多个活候选」解析为 null 而点停止没反应。
+     * 两种情况不传 displayed，避免越过更强的判据：
+     * - 有操作权持有者：画布归持有者（可能是 MCP 外部会话），第一参只传
+     *   虚拟屏绑定，让解析器按持有者裁决，外部持有时返回 null 不串台；
+     * - 虚拟屏绑定的 run 还在 pending/queued（无 session，displayedSession
+     *   代表不了它）：第一参传该绑定 run 本身。
      */
-    private fun controlRunId(): String? =
-        CapsuleTargetResolver.resolve(
-            virtualScreenRunId = VirtualScreenSession.state.value.activeRunId,
-            isLive = { runId -> sessions[runId]?.isTerminal == false },
+    private fun controlRunId(): String? {
+        val virtualScreenRunId = VirtualScreenSession.state.value.activeRunId
+        val guiOwnerRunId = GuiControlCoordinator.shared.state.value.ownerRunId
+        fun isLive(runId: String): Boolean =
+            sessions[runId]?.isTerminal == false ||
+                pendingStartRequests.containsKey(runId) ||
+                queuedRuns.any { item -> item.request.runId == runId }
+        val preferredRunId = when {
+            !guiOwnerRunId.isNullOrBlank() -> virtualScreenRunId
+            virtualScreenRunId != null && sessions[virtualScreenRunId] == null &&
+                isLive(virtualScreenRunId) -> virtualScreenRunId
+            else -> displayedSession()?.runId ?: virtualScreenRunId
+        }
+        return CapsuleTargetResolver.resolve(
+            virtualScreenRunId = preferredRunId,
+            guiOwnerRunId = guiOwnerRunId,
+            boundRunIds = sessions.values
+                .filter { session -> !session.isTerminal }
+                .map { session -> session.runId } +
+                pendingStartRequests.keys +
+                queuedRuns.map { item -> item.request.runId },
+            isLive = { runId -> isLive(runId) },
         )
+    }
 
     /** 结果卡片"回到 Eta"：打开本次任务的会话（上游 openEtaFromResult 的本地等价实现）。 */
     private fun openEtaFromResult() {
@@ -489,29 +515,27 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                 }
             }
         }
+        // 入口服务 bind 时本体可能还没创建完，厂商助手紧接着发来的消息先在
+        // 共享 Messenger 队列里等着；本体就绪后按序补投（见 companion）。
+        mainHandler.post { drainPendingMessengerMessages() }
     }
 
-    /**
-     * 同意守门只对测试包生效。
-     *
-     * 正式包没有测试协议这回事，若这里不加 BETA_BUILD 判断，
-     * 正式用户的服务会因为「从未同意过测试协议」而被拒，表现为「Agent Runtime 服务绑定失败」。
-     */
-    private fun consentAllowsRuntime(): Boolean =
-        !io.github.mangi.eta.BuildConfig.BETA_BUILD ||
-            io.github.mangi.eta.data.repository.TestConsentRepository.isAccepted()
-
     override fun onBind(intent: Intent): IBinder? {
-        // 未同意就直接拒绝绑定：外部 App 拿不到 Messenger，绕过界面也起不来。
+        // 本体 exported=false，这里只剩本应用（含入口服务的内部绑定）能到达；
+        // 未同意就直接拒绝绑定，绕过界面也起不来。
         if (!consentAllowsRuntime()) {
             AndroidAgentLogger.info("[consent] 未同意测试协议，拒绝绑定运行时服务")
             return null
         }
         if (intent.action != AgentRuntimeWire.ACTION_BIND) return null
-        return serviceMessenger.binder
+        return sharedMessenger.binder
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 本体 exported=false（H1）：能走到这里的只有本应用 startService 与
+        // 本应用创建的通知 PendingIntent（暂停/恢复/停止/插入、设置刷新、
+        // SupplementActivity、胶囊/仪表盘/浮窗）。厂商助手不走 startService，
+        // 只走入口服务的 Messenger 白名单通道。
         if (!consentAllowsRuntime()) {
             AndroidAgentLogger.info("[consent] 未同意测试协议，运行时服务自停")
             stopSelf()
@@ -604,96 +628,99 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         super.onDestroy()
     }
 
-    private inner class IncomingHandler : Handler(Looper.getMainLooper()) {
-        override fun handleMessage(msg: Message) {
-            if (!isMessageSenderAllowed(msg)) {
-                if (msg.what == AgentRuntimeWire.MSG_START_RUN) {
-                    AgentRuntimeWire.closeImageDescriptors(msg.data)
-                } else if (msg.what == AgentRuntimeWire.MSG_STEER) {
-                    AgentWireText.close(msg.data)
-                }
-                return
+    /**
+     * Messenger 入口：由 companion 的共享 Messenger 转交（入口服务 bind 时
+     * 本体可能尚未创建，消息先排队、本体就绪后补投，见 [sharedMessenger]）。
+     * 发送方白名单校验在这里，入口服务本身不做消息级放行。
+     */
+    private fun handleIncomingMessage(msg: Message) {
+        if (!isMessageSenderAllowed(msg)) {
+            if (msg.what == AgentRuntimeWire.MSG_START_RUN) {
+                AgentRuntimeWire.closeImageDescriptors(msg.data)
+            } else if (msg.what == AgentRuntimeWire.MSG_STEER) {
+                AgentWireText.close(msg.data)
             }
-            when (msg.what) {
-                AgentRuntimeWire.MSG_START_RUN -> {
-                    val data = msg.data
-                    if (data == null) {
-                        finishWithFailure("Agent Runtime 请求缺少消息体", msg.replyTo)
-                        return
-                    }
-                    val incoming = runCatching {
-                        AgentRuntimeWire.incomingRunRequestFromBundle(data)
-                    }.getOrElse { throwable ->
-                        AndroidAgentLogger.warnThrottled("runtime_invalid_start_request") {
-                            "Agent runtime rejected invalid start request: type=${throwable.safeLogType()}"
-                        }
-                        finishWithFailure("Agent Runtime 请求格式无效", msg.replyTo)
-                        return
-                    }
-                    val request = incoming.request
-                    if (request.runId.isBlank() || (request.operation != AgentRuntimeWire.OP_COMPACT && request.prompt.isBlank() && incoming.images.isEmpty() && !incoming.hasDeferredPrompt)) {
-                        incoming.close()
-                        finishWithFailure("Agent Runtime 请求缺少 runId 或用户输入", msg.replyTo)
-                        return
-                    }
-                    ingestRunRequest(incoming, msg.replyTo, msg.sendingUid == android.os.Process.myUid())
+            return
+        }
+        when (msg.what) {
+            AgentRuntimeWire.MSG_START_RUN -> {
+                val data = msg.data
+                if (data == null) {
+                    finishWithFailure("Agent Runtime 请求缺少消息体", msg.replyTo)
+                    return
                 }
-
-                AgentRuntimeWire.MSG_CANCEL -> {
-                    val runId = msg.data?.let(AgentRuntimeWire::runIdFromBundle).orEmpty()
-                    if (runId.isNotBlank()) cancelRun(runId)
+                val incoming = runCatching {
+                    AgentRuntimeWire.incomingRunRequestFromBundle(data)
+                }.getOrElse { throwable ->
+                    AndroidAgentLogger.warnThrottled("runtime_invalid_start_request") {
+                        "Agent runtime rejected invalid start request: type=${throwable.safeLogType()}"
+                    }
+                    finishWithFailure("Agent Runtime 请求格式无效", msg.replyTo)
+                    return
                 }
+                val request = incoming.request
+                if (request.runId.isBlank() || (request.operation != AgentRuntimeWire.OP_COMPACT && request.prompt.isBlank() && incoming.images.isEmpty() && !incoming.hasDeferredPrompt)) {
+                    incoming.close()
+                    finishWithFailure("Agent Runtime 请求缺少 runId 或用户输入", msg.replyTo)
+                    return
+                }
+                ingestRunRequest(incoming, msg.replyTo, msg.sendingUid == android.os.Process.myUid())
+            }
 
-                AgentRuntimeWire.MSG_PAUSE -> requestPause(
-                    msg.data?.let(AgentRuntimeWire::runIdFromBundle)?.takeIf { it.isNotBlank() },
+            AgentRuntimeWire.MSG_CANCEL -> {
+                val runId = msg.data?.let(AgentRuntimeWire::runIdFromBundle).orEmpty()
+                if (runId.isNotBlank()) cancelRun(runId)
+            }
+
+            AgentRuntimeWire.MSG_PAUSE -> requestPause(
+                msg.data?.let(AgentRuntimeWire::runIdFromBundle)?.takeIf { it.isNotBlank() },
+            )
+            AgentRuntimeWire.MSG_RESUME -> requestResume(
+                msg.data?.let(AgentRuntimeWire::runIdFromBundle)?.takeIf { it.isNotBlank() },
+            )
+            AgentRuntimeWire.MSG_STEER -> {
+                val data = msg.data
+                val runId = data?.let { AgentRuntimeWire.runIdFromBundle(it) }.orEmpty()
+                if (runId.isNotBlank()) {
+                    steerRun(data, msg.replyTo)
+                } else {
+                    // 旧格式：浮层按 conversationId 定位的 fire-and-forget steering。
+                    val text = data?.getString(AgentRuntimeWire.KEY_PROMPT).orEmpty().trim()
+                    val conversationId = data?.getString(AgentRuntimeWire.KEY_CONVERSATION_ID).orEmpty()
+                    if (text.isNotBlank()) requestSupplement(text, conversationId)
+                }
+            }
+
+            AgentRuntimeWire.MSG_ACK_RESULT -> {
+                val runId = AgentRuntimeWire.runIdFromBundle(msg.data ?: return)
+                dispatchResultIo { AgentRuntimeResultStore.remove(this@AgentRuntimeService, runId) }
+            }
+
+            AgentRuntimeWire.MSG_READ_CONTEXT_RESULT -> {
+                val runId = AgentRuntimeWire.runIdFromBundle(msg.data ?: return)
+                val owner = msg.data.getString("context_owner").orEmpty()
+                val replyTo = msg.replyTo
+                dispatchResultIo {
+                    val target = AgentRuntimeResultStore.readOwned(this@AgentRuntimeService, runId, owner)
+                    sendResultNow(replyTo, target?.result ?: AgentRuntimeWire.RunResult(
+                        runId, false, "", "完整运行结果不可用", contextSnapshotRef = runId,
+                    ))
+                }
+            }
+
+            AgentRuntimeWire.MSG_DRAIN_RESULTS -> {
+                sendDrainedResults(msg.replyTo, msg.data?.getBoolean("complete_result_refs") == true)
+            }
+
+            AgentRuntimeWire.MSG_QUERY_ACTIVE_RUN -> {
+                sendActiveRun(msg.replyTo)
+            }
+
+            AgentRuntimeWire.MSG_ATTACH_RUN -> {
+                attachRun(
+                    runId = AgentRuntimeWire.runIdFromBundle(msg.data ?: return),
+                    replyTo = msg.replyTo,
                 )
-                AgentRuntimeWire.MSG_RESUME -> requestResume(
-                    msg.data?.let(AgentRuntimeWire::runIdFromBundle)?.takeIf { it.isNotBlank() },
-                )
-                AgentRuntimeWire.MSG_STEER -> {
-                    val data = msg.data
-                    val runId = data?.let { AgentRuntimeWire.runIdFromBundle(it) }.orEmpty()
-                    if (runId.isNotBlank()) {
-                        steerRun(data, msg.replyTo)
-                    } else {
-                        // 旧格式：浮层按 conversationId 定位的 fire-and-forget steering。
-                        val text = data?.getString(AgentRuntimeWire.KEY_PROMPT).orEmpty().trim()
-                        val conversationId = data?.getString(AgentRuntimeWire.KEY_CONVERSATION_ID).orEmpty()
-                        if (text.isNotBlank()) requestSupplement(text, conversationId)
-                    }
-                }
-
-                AgentRuntimeWire.MSG_ACK_RESULT -> {
-                    val runId = AgentRuntimeWire.runIdFromBundle(msg.data ?: return)
-                    dispatchResultIo { AgentRuntimeResultStore.remove(this@AgentRuntimeService, runId) }
-                }
-
-                AgentRuntimeWire.MSG_READ_CONTEXT_RESULT -> {
-                    val runId = AgentRuntimeWire.runIdFromBundle(msg.data ?: return)
-                    val owner = msg.data.getString("context_owner").orEmpty()
-                    val replyTo = msg.replyTo
-                    dispatchResultIo {
-                        val target = AgentRuntimeResultStore.readOwned(this@AgentRuntimeService, runId, owner)
-                        sendResultNow(replyTo, target?.result ?: AgentRuntimeWire.RunResult(
-                            runId, false, "", "完整运行结果不可用", contextSnapshotRef = runId,
-                        ))
-                    }
-                }
-
-                AgentRuntimeWire.MSG_DRAIN_RESULTS -> {
-                    sendDrainedResults(msg.replyTo, msg.data?.getBoolean("complete_result_refs") == true)
-                }
-
-                AgentRuntimeWire.MSG_QUERY_ACTIVE_RUN -> {
-                    sendActiveRun(msg.replyTo)
-                }
-
-                AgentRuntimeWire.MSG_ATTACH_RUN -> {
-                    attachRun(
-                        runId = AgentRuntimeWire.runIdFromBundle(msg.data ?: return),
-                        replyTo = msg.replyTo,
-                    )
-                }
             }
         }
     }
@@ -1759,9 +1786,16 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         }
 
         val completed = lastCompletedRunContext
-        if (conversationId.isNotBlank() &&
-            conversationIdOfCompletedRun(completed) != conversationId
-        ) {
+        // 续跑必须能证明「这句插话属于上一次运行」：会话 id 匹配，或 runId
+        // 精确命中上一次运行。两者都缺失/不匹配时拒绝——早先 conversationId
+        // 为空时不拒绝，任意调用方都能拿任意文本续跑上一次 UI 对话（H1）。
+        // 合法调用方都带标识：通知插入带 conversationId+runId，胶囊带 runId。
+        val continuationTargeted = completed != null && (
+            (conversationId.isNotBlank() &&
+                conversationIdOfCompletedRun(completed) == conversationId) ||
+                (runId.isNotBlank() && completed.request.runId == runId)
+            )
+        if (!continuationTargeted) {
             io.github.mangi.eta.core.EtaTrace.log(
                 "run.steer.reject",
                 "插话无同会话运行 会话=$conversationId 在跑=${activeSessions.size}",
@@ -1879,9 +1913,25 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                     controlRunId()?.let { requestResume(it) }
                 },
                 onStop = {
-                    // 只停虚拟屏当前绑定的 run；没有目标就什么都不停，
+                    // 只停胶囊当前解析出的目标 run；没有目标就什么都不停，
                     // 不再用 requestStop() 猜「第一个未终态会话」。
-                    controlRunId()?.let { cancelRun(it) }
+                    val target = controlRunId()
+                    if (target != null) {
+                        cancelRun(target)
+                    } else {
+                        // 画布被 MCP 外部会话持有时 controlRunId 恒为 null
+                        // （解析器不许拿本进程的 run 顶替）。停止键改走外部会话
+                        // 自己的安全释放入口：仅在两次工具调用之间释放操作权并
+                        // 回收虚拟屏，在途单次调用不强行打断（无安全取消点），
+                        // 也不终结 MCP 会话本身。暂停/插话不走这条路。
+                        GuiControlCoordinator.shared.state.value.ownerRunId
+                            ?.takeIf { owner ->
+                                sessions[owner] == null &&
+                                    !pendingStartRequests.containsKey(owner) &&
+                                    queuedRuns.none { item -> item.request.runId == owner }
+                            }
+                            ?.let { owner -> McpExternalSession.releaseGuiForCapsuleStop(owner) }
+                    }
                 },
                 onSupplementModeChange = ::setCapsuleInputMode,
                 onDrag = ::dragCapsule,
@@ -2598,6 +2648,92 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
     internal companion object {
         @Volatile
         private var activeInstance: AgentRuntimeService? = null
+
+        /**
+         * 同意守门只对测试包生效。
+         *
+         * 正式包没有测试协议这回事，若这里不加 BETA_BUILD 判断，
+         * 正式用户的服务会因为「从未同意过测试协议」而被拒，表现为「Agent Runtime 服务绑定失败」。
+         * 入口服务与本体共用同一判定，避免两处口径漂移。
+         */
+        internal fun consentAllowsRuntime(): Boolean =
+            !io.github.mangi.eta.BuildConfig.BETA_BUILD ||
+                io.github.mangi.eta.data.repository.TestConsentRepository.isAccepted()
+
+        /**
+         * 本体共享的 Messenger：入口服务（[AgentRuntimeEntryService]）bind 时
+         * 转交它，消息最终落到当前本体实例的 [handleIncomingMessage]。
+         *
+         * 为什么放 companion 而不是实例字段：入口服务 bind 的那一刻本体可能
+         * 还没创建完（入口靠内部 bindService 触发本体创建，创建是异步的），
+         * 厂商助手拿到 Messenger 后会立刻发 MSG_START_RUN。共享 Handler 先把
+         * 无实例时的消息排队，本体 onCreate 后按序补投；有实例时直接转交，
+         * 语义与拆分前「绑本体拿 Messenger」一致。队列有上限与过期时间，
+         * 客户端解绑后攥着旧 Messenger 发的消息不会无限堆积、也不会在很久
+         * 之后本体下次创建时被当成新请求执行。
+         */
+        internal val sharedMessenger: Messenger by lazy {
+            Messenger(
+                Handler(Looper.getMainLooper()) { msg ->
+                    dispatchMessengerMessage(msg)
+                    true
+                },
+            )
+        }
+
+        private const val PENDING_MESSENGER_QUEUE_MAX = 16
+        private const val PENDING_MESSENGER_TTL_MS = 30_000L
+        private val pendingMessengerMessages = java.util.ArrayDeque<Pair<Message, Long>>()
+
+        private fun dispatchMessengerMessage(msg: Message) {
+            val instance = activeInstance?.takeIf { !it.destroyed }
+            if (instance != null) {
+                instance.handleIncomingMessage(msg)
+                return
+            }
+            // 本体尚未创建（入口 bind 触发的创建还在路上）：复制一份排队，
+            // 原消息会被 Handler 回收。Message.obtain 保留 replyTo/sendingUid
+            // 与 data，补投时白名单校验口径不变。
+            synchronized(pendingMessengerMessages) {
+                if (pendingMessengerMessages.size >= PENDING_MESSENGER_QUEUE_MAX) {
+                    AndroidAgentLogger.warn("Agent runtime messenger queue full; dropping message what=${msg.what}")
+                    closeMessengerMessage(msg)
+                    return
+                }
+                pendingMessengerMessages.addLast(
+                    Message.obtain(msg) to SystemClock.elapsedRealtime(),
+                )
+            }
+        }
+
+        /** 本体 onCreate 后补投排队消息；过期消息丢弃并关闭其文件描述符。 */
+        private fun drainPendingMessengerMessages() {
+            val now = SystemClock.elapsedRealtime()
+            val ready = synchronized(pendingMessengerMessages) {
+                val drained = pendingMessengerMessages.toList()
+                pendingMessengerMessages.clear()
+                drained
+            }
+            val instance = activeInstance?.takeIf { !it.destroyed }
+            ready.forEach { (msg, queuedAt) ->
+                if (instance == null || now - queuedAt > PENDING_MESSENGER_TTL_MS) {
+                    AndroidAgentLogger.warn(
+                        "Agent runtime dropping stale queued messenger message what=${msg.what}",
+                    )
+                    closeMessengerMessage(msg)
+                } else {
+                    instance.handleIncomingMessage(msg)
+                }
+                msg.recycle()
+            }
+        }
+
+        private fun closeMessengerMessage(msg: Message) {
+            when (msg.what) {
+                AgentRuntimeWire.MSG_START_RUN -> AgentRuntimeWire.closeImageDescriptors(msg.data)
+                AgentRuntimeWire.MSG_STEER -> AgentWireText.close(msg.data)
+            }
+        }
 
         /** 有活跃任务且开启常亮开关时为 true；同步投影到浮窗并持有屏幕唤醒锁。 */
         private val keepScreenOnState = MutableStateFlow(false)

@@ -46,6 +46,8 @@ class EtaBackupRepositoryTest {
     fun setUp() {
         EtaDatabase.closeForTests()
         context.deleteDatabase("eta.db")
+        context.getSharedPreferences("eta_provider_secrets", android.content.Context.MODE_PRIVATE)
+            .edit().clear().commit()
         SettingsDataStore.init(context)
         runBlocking {
             SettingsDataStore.setSelection(null, null)
@@ -221,6 +223,9 @@ class EtaBackupRepositoryTest {
 
         val output = ByteArrayOutputStream()
         val exported = EtaBackupRepository.export(context, output)
+        // 备份里只有凭据密文快照，明文 key 不落文件。
+        assertFalse(output.toString(Charsets.UTF_8.name()).contains("sk-backup-test"))
+        assertTrue(output.toString(Charsets.UTF_8.name()).contains("\"providerSecrets\""))
         assertEquals(1, exported.conversationCount)
         assertTrue(exported.providerCount > 0)
         assertEquals("# 核心记忆\n喜欢 Kotlin", AgentMemoryRepository.snapshot().content)

@@ -4,7 +4,8 @@ import java.io.File
 import org.json.JSONObject
 
 /**
- * 同一次运行固定目录和 Linux 环境；Android 默认身份根据已确认的授权选择。
+ * 同一次运行固定目录和 Linux 环境；Android 默认身份为普通应用身份（user），
+ * root 须显式 identity="root"；Linux 身份由后端决定（chroot=root / proot=user）。
  *
  * 工作区规则唯一来源在 [androidWorkspaceFor]、[linuxWorkspacePath] 与 [linuxHostWorkspacePath]：
  * Root 身份的 Android 工作区与 chroot 后端的 Linux `/workspace` 是同一物理目录，App 身份只能使用私有工作区。
@@ -78,8 +79,13 @@ internal data class TerminalExecutionContext(
             }
         }
 
+    /**
+     * 缺省身份：Linux 由后端决定，Android 一律 user（[rootAvailable] 保留入参
+     * 兼容既有调用点，但不再决定缺省身份；显式 identity="root" 仍可用，
+     * 且在 Agent 侧逐条审批）。
+     */
     fun identityFor(environment: TerminalEnvironment, rootAvailable: Boolean): String =
-        if (environment.isLinux) linuxIdentity else if (rootAvailable) "root" else "user"
+        if (environment.isLinux) linuxIdentity else "user"
 
     fun description(rootAvailable: Boolean): String = buildString {
         val androidIdentity = identityFor(TerminalEnvironment.ANDROID, rootAvailable)
@@ -103,7 +109,7 @@ internal data class TerminalExecutionContext(
         append(androidIdentity)
         append("，默认 cwd=")
         append(JSONObject.quote(androidCwd))
-        append("；已授权 Root 时直接使用 Root，未确认授权时使用 App 身份，identity=user 可显式选择普通身份。\n")
+        append("；Android 缺省为 App 身份（user），需要 Root 时显式 identity=root（逐条审批），不要缺省假定 root。\n")
         append("工作区：Linux ")
         append(JSONObject.quote(linuxWorkspacePath))
         append(" 与 Android ")

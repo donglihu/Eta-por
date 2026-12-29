@@ -59,4 +59,76 @@ class CapsuleTargetResolverTest {
             CapsuleTargetResolver.resolve("run-C") { it in live },
         )
     }
+
+    // ── 灵屏下线后的画布场景：activeRunId 恒为 null ──────────────────────
+    // 旧实现在这里永远返回 null，胶囊停止/暂停/插话全部静默无操作。
+
+    @Test
+    fun fallsBackToTheSoleLiveBoundRunWhenVirtualScreenHasNoBinding() {
+        val resolved = CapsuleTargetResolver.resolve(
+            virtualScreenRunId = null,
+            guiOwnerRunId = null,
+            boundRunIds = listOf("run-finished", "run-live"),
+            isLive = { it == "run-live" },
+        )
+        assertEquals("run-live", resolved)
+    }
+
+    @Test
+    fun neverGuessesBetweenMultipleLiveBoundRuns() {
+        // 多个候选并存时选任何一个都可能串台，必须无目标。
+        val resolved = CapsuleTargetResolver.resolve(
+            virtualScreenRunId = null,
+            guiOwnerRunId = null,
+            boundRunIds = listOf("run-A", "run-B"),
+            isLive = { true },
+        )
+        assertNull(resolved)
+    }
+
+    @Test
+    fun guiOwnerWinsOverSoleBoundRun() {
+        // 画布只有一个，操作权持有者就是胶囊要控制的那个 run。
+        val resolved = CapsuleTargetResolver.resolve(
+            virtualScreenRunId = null,
+            guiOwnerRunId = "run-owner",
+            boundRunIds = listOf("run-other"),
+            isLive = { true },
+        )
+        assertEquals("run-owner", resolved)
+    }
+
+    @Test
+    fun externalGuiOwnerBlocksFallbackToLocalRun() {
+        // MCP 外部会话持有画布时，本进程的 run 不能被顶替成停止目标。
+        val resolved = CapsuleTargetResolver.resolve(
+            virtualScreenRunId = null,
+            guiOwnerRunId = "mcp-external-1",
+            boundRunIds = listOf("run-local"),
+            isLive = { it == "run-local" },
+        )
+        assertNull(resolved)
+    }
+
+    @Test
+    fun staleVirtualScreenBindingFallsThroughToSoleLiveBoundRun() {
+        val resolved = CapsuleTargetResolver.resolve(
+            virtualScreenRunId = "run-finished",
+            guiOwnerRunId = null,
+            boundRunIds = listOf("run-live"),
+            isLive = { it == "run-live" },
+        )
+        assertEquals("run-live", resolved)
+    }
+
+    @Test
+    fun duplicateAndBlankBoundIdsDoNotCreateAmbiguity() {
+        val resolved = CapsuleTargetResolver.resolve(
+            virtualScreenRunId = " ",
+            guiOwnerRunId = "",
+            boundRunIds = listOf("", "run-live", "run-live"),
+            isLive = { it == "run-live" },
+        )
+        assertEquals("run-live", resolved)
+    }
 }

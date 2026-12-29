@@ -183,6 +183,29 @@ internal object McpServerRepository {
     /** 自定义请求头（已解密的明文 map，仅用于发请求与展示）。 */
     fun customHeaders(serverId: String): Map<String, String> = secrets().headers(serverId)
 
+    /**
+     * 凭据的脱敏摘要：只回答「配没配、配了哪些头名、OAuth 是否有效」，
+     * 不把令牌/请求头的值交给调用方。agent 管理工具的 list 结果只能用这一份，
+     * 避免为了数头名先把整份明文请求头读进工具层。
+     */
+    data class CredentialSummary(
+        val hasBearerToken: Boolean,
+        val headerNames: List<String>,
+        val oauthAuthorized: Boolean,
+        val oauthNeedsReauthorization: Boolean,
+    )
+
+    fun credentialSummary(serverId: String): CredentialSummary {
+        val secretStore = secrets()
+        val oauth = secretStore.oauthCredential(serverId)
+        return CredentialSummary(
+            hasBearerToken = !secretStore.bearerToken(serverId).isNullOrBlank(),
+            headerNames = secretStore.headers(serverId).keys.sorted(),
+            oauthAuthorized = oauth?.isAuthorized == true,
+            oauthNeedsReauthorization = oauth?.needsReauthorization == true,
+        )
+    }
+
     private fun updateSecret(
         secretStore: McpSecretStore,
         server: McpServerSetting,

@@ -26,6 +26,8 @@ import io.github.mangi.eta.agent.model.AgentModelClient
 import io.github.mangi.eta.agent.model.AgentHttpClient
 import io.github.mangi.eta.agent.device.LocalNetworkPermission
 import io.github.mangi.eta.agent.mind.MindToolsExecutor
+import io.github.mangi.eta.agent.mcp.McpServerManageToolCatalog
+import io.github.mangi.eta.agent.mcp.McpServerManageTools
 import io.github.mangi.eta.agent.model.AgentMindToolCatalog
 import io.github.mangi.eta.agent.media.ModelImageBudget
 import io.github.mangi.eta.agent.web.AgentWebTools
@@ -270,6 +272,11 @@ internal class AgentLocalTools(
         "tap", "tap_area", "tap_smart", "tap_element", "long_press", "long_press_element",
     )
 
+    /** 只读文件工具：目标命中凭据路径时走确认（见 [credentialReadDraft]）。 */
+    private val credentialReadTools = setOf(
+        "read_file", "stat_file", "list_directory", "glob_files", "grep_files", "read_image",
+    )
+
     /**
      * GUI 类工具在共享操作权内排队执行；非 GUI 工具不触碰操作权，保持并发的原有节奏。
      * 只有 MCP 外部会话会传 [guiControl]，Eta 自身运行的行为与本文件其它改动前一致。
@@ -312,7 +319,20 @@ internal class AgentLocalTools(
             // 之前两边各写一份，策略对象形同虚设（零调用点），口径迟早漂移。
             val reviewMode = toolReviewModeProvider()
             val reviewStartedAt = SystemClock.elapsedRealtime()
-            val reviewOutcome = AgentToolReviewPolicy.decide(
+            // 只读文件工具读凭据路径先确认（H2 读侧补齐：terminal/write/edit 已由
+            // ConfirmRiskDetector 覆盖，read_file 等原先在标准档也直接放行）。
+            // 不能只塞进下面的 riskDetector：只读前缀工具在严格/智能/只读档被策略层
+            // 直接 Delegate，riskDetector 根本不会被调用，智能档还会把路径发给决策模型。
+            // AUTO 是用户显式免问（与 write_file 凭据写同口径）不拦；其余四档一律 Ask。
+            // 正常工作区文件不命中判定，不弹卡。
+            val credentialDraft = if (reviewMode == ToolReviewMode.AUTO) {
+                null
+            } else {
+                credentialReadDraft(toolCall.name, args)
+            }
+            val reviewOutcome = if (credentialDraft != null) {
+                ToolReviewOutcome.Ask(credentialDraft)
+            } else AgentToolReviewPolicy.decide(
                 mode = reviewMode,
                 toolName = toolCall.name,
                 args = args,
@@ -320,7 +340,20 @@ internal class AgentLocalTools(
                     io.github.mangi.eta.agent.display.dashboard.AgentConfirmGuard
                         .inspectTool(context, toolCall.name, args, browserRunId)
                 },
-                arbiter = toolReviewArbiter,
+                // manage_mcp_servers 的参数含令牌/请求头：智能审查的决策模型只看脱敏副本，
+                // 否则等于把凭据抄进一次额外的模型请求。
+                arbiter = toolReviewArbiter?.let { arbiter ->
+                    { name: String, toolArgs: JSONObject ->
+                        arbiter(
+                            name,
+                            if (name == McpServerManageToolCatalog.MANAGE_TOOL_NAME) {
+                                McpServerManageToolCatalog.redactArgs(toolArgs)
+                            } else {
+                                toolArgs
+                            },
+                        )
+                    }
+                },
             )
             // 智能档在这里可能同步等一次决策模型（最长 10s），必须单独可见。
             EtaTrace.log(
@@ -342,7 +375,12 @@ internal class AgentLocalTools(
                             action = toolCall.name,
                             runId = browserRunId,
                             toolName = toolCall.name,
-                            toolArgs = args.toString(),
+                            // 审批卡会落盘：manage_mcp_servers 只存脱敏副本，令牌永不进卡。
+                            toolArgs = if (toolCall.name == McpServerManageToolCatalog.MANAGE_TOOL_NAME) {
+                                McpServerManageToolCatalog.redactArgs(args).toString()
+                            } else {
+                                args.toString()
+                            },
                         )
                     if (registered != null) {
                         // 同一 run 阻塞等用户裁决：reverse 的 Condition.await 语义。
@@ -501,6 +539,10 @@ internal class AgentLocalTools(
                 "memory_write" -> textResult(memoryWrite(args))
                 in AgentMindToolCatalog.names -> textResult(mindTools.execute(toolCall.name, args))
                 io.github.mangi.eta.agent.model.AgentExpertToolCatalog.TOOL_NAME -> textResult(expertManage(args))
+                McpServerManageToolCatalog.LIST_TOOL_NAME -> textResult(mcpServerManageTools().list(args))
+                McpServerManageToolCatalog.MANAGE_TOOL_NAME -> textResult(
+                    mcpServerManageTools().manage(args, approvalGranted, reviewMode),
+                )
                 "skills_list" -> textResult(skillsList(args))
                 "skills_manage" -> textResult(skillsManage(args))
                 "skills_read" -> textResult(skillsRead(args))
@@ -1683,6 +1725,15 @@ internal class AgentLocalTools(
 
     // ==================== Expert tools ====================
 
+    /** MCP 服务器管理执行器：无状态，每次调用现建（确认卡要带本次 runId 与取消标志）。 */
+    private fun mcpServerManageTools(): McpServerManageTools = McpServerManageTools(
+        context = context,
+        runId = browserRunId,
+        writable = memoryWritable,
+        isCancelled = { closed.get() || isRunCancelled() },
+    )
+
+
     /**
      * 专家管理：会话里一句话就能建专家，不再把用户打发去设置页手动填表。
      *
@@ -2275,10 +2326,104 @@ internal class AgentLocalTools(
         errorResult(failure.code, failure.message ?: "GitHub Skill 请求失败")
     }
 
+    /**
+     * 只读文件工具的目标是否命中凭据路径；命中给出确认草稿，否则 null。
+     *
+     * 判定口径与 ConfirmRiskDetector 的凭据规则保持一致（其 isCredentialReference
+     * 为 private、无公开入口，这里同口径复刻，改规则时两处同步）：
+     * 其它应用私有目录、LSPosed/root 数据、shared_prefs、SSH/GnuPG/Git/AWS 凭据、
+     * 本应用主库 eta.db、Keystore 目录、/proc 下 environ，以及任意目录下的凭据
+     * 文件名（id_rsa 等私钥、*.pem/*.key/*.keystore/*.jks/*.p12）都算；
+     * 本应用终端工作区豁免（工作区里的凭据文件名仍拦），正常工作区读写不弹卡。
+     * 纯字符串判定：编码/拼接混淆看不出来，与终端侧同一局限。
+     */
+    private fun credentialReadDraft(
+        toolName: String,
+        args: JSONObject,
+    ): io.github.mangi.eta.agent.display.dashboard.ConfirmDraft? {
+        if (toolName !in credentialReadTools) return null
+        val path = args.optString("path").trim()
+        // cwd 只在相对/缺省 path 时决定落点；绝对 path 时 cwd 不参与，不拿它误拦。
+        val cwd = args.optString("cwd").trim()
+            .takeIf { path.isEmpty() || !path.startsWith("/") }
+            .orEmpty()
+        // glob 的 pattern / grep 的 glob 本身可指向凭据文件（如 **/id_rsa、**/*.pem）；
+        // grep 的 query 是搜索文本不是路径，不判（在工作区搜 ".ssh/" 字样是正常事）。
+        val candidates = listOf(
+            path,
+            cwd,
+            args.optString("pattern").trim(),
+            args.optString("glob").trim(),
+        ).filter { it.isNotEmpty() }
+        val hit = candidates.firstOrNull { isCredentialPathReference(it) } ?: return null
+        return io.github.mangi.eta.agent.display.dashboard.ConfirmDraft(
+            risk = io.github.mangi.eta.agent.display.dashboard.ConfirmRisk.PRIVACY,
+            title = "确认访问凭据路径",
+            fields = listOf(
+                io.github.mangi.eta.agent.display.dashboard.ConfirmField("工具", toolName),
+                io.github.mangi.eta.agent.display.dashboard.ConfirmField("路径", hit.take(80)),
+            ),
+        )
+    }
+
+    /** 与 ConfirmRiskDetector.isCredentialReference 同口径（另做 // 与 /./ 折叠，防简单绕过）。 */
+    private fun isCredentialPathReference(raw: String): Boolean {
+        var normalized = raw.trim().trim('"', '\'').lowercase()
+            .removePrefix("file://")
+            .replace('\\', '/')
+        while ("//" in normalized) normalized = normalized.replace("//", "/")
+        while ("/./" in normalized) normalized = normalized.replace("/./", "/")
+        if (normalized.isEmpty()) return false
+        // 凭据文件名任意目录都算；glob 尾随通配（id_rsa*）先剥掉再比。
+        val fileName = normalized.substringAfterLast('/').substringBefore('?')
+            .trimEnd('*', '?')
+        if (fileName == "id_rsa" || fileName == "id_ed25519" || fileName == "id_ecdsa" ||
+            fileName == ".git-credentials" || fileName == ".netrc" ||
+            fileName.endsWith(".keystore") || fileName.endsWith(".jks") ||
+            fileName.endsWith(".p12") || fileName.endsWith(".pem") || fileName.endsWith(".key")
+        ) {
+            return true
+        }
+        // 本应用终端工作区是日常地界，豁免（凭据文件名已在上面先拦）。
+        if (normalized.contains("/files/terminal-user/workspace/") ||
+            normalized.contains("/files/terminal/workspace/")
+        ) {
+            return false
+        }
+        if (normalized.contains("/proc/") && normalized.contains("environ")) return true
+        if (normalized == ".ssh" || normalized == ".gnupg" ||
+            normalized.endsWith("/.ssh") || normalized.endsWith("/.gnupg")
+        ) {
+            return true
+        }
+        if (normalized in setOf("/data/data", "/data/user", "/data/adb", "/data/misc/keystore")) {
+            return true
+        }
+        return listOf(
+            "/data/data/", "/data/user/", "/data/adb/", "/data/misc/keystore",
+            "/shared_prefs/", ".ssh/", ".gnupg/", ".git-credentials", ".netrc",
+            ".aws/credentials", "gh/hosts.yml", "eta.db",
+        ).any { normalized.contains(it) }
+    }
+
     /** 审批卡上显示的「这次要动什么」：命令类显示命令，其余显示路径。 */
     private fun reviewTarget(toolName: String, args: JSONObject): String = when (toolName) {
         // 免批签名要用完整命令/路径：截断会让「前 N 字符相同」的不同操作共用一次批准。
         "terminal", "terminal_job", "terminal_daemon" -> args.optString("command")
+        // 免批签名含动作+目标+地址（不含令牌）：记住的批准只覆盖同一台同一地址。
+        McpServerManageToolCatalog.MANAGE_TOOL_NAME ->
+            args.optString("action") + "|" +
+                args.optString("server_id").ifBlank { args.optString("name") } + "|" +
+                io.github.mangi.eta.agent.mcp.McpEndpointPolicy.redactForDisplay(args.optString("url"))
+        // 只读凭据确认的免批签名带工具名+落点全貌：记住「读这个路径」不连带放行
+        // write_file 写同一路径（同标题同路径会共用 subject），glob/grep 换模式也重新问。
+        in credentialReadTools -> listOf(
+            toolName,
+            args.optString("path"),
+            args.optString("cwd"),
+            args.optString("pattern"),
+            args.optString("glob"),
+        ).joinToString("|")
         else -> args.optString("path")
     }
 

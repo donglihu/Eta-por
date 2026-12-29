@@ -332,7 +332,13 @@ internal class UserTerminalStore(
 
     private fun openLeasedSession(environment: TerminalEnvironment, cwd: String? = null): UserTerminalController.OpenResult {
         val rootfs = environment.linuxDistribution?.let { LinuxEnvironmentPaths.rootfsDir(appContext, it).absolutePath }
-        val identity = TerminalRuntime.defaultIdentity(environment, rootfs)
+        // Android 新会话默认普通身份，root 由用户在会话里显式 su 开启（H2）；
+        // Linux 身份由后端决定（chroot=root / proot=user），保持原口径。
+        val identity = if (environment.isLinux) {
+            TerminalRuntime.defaultIdentity(environment, rootfs)
+        } else {
+            "user"
+        }
         val lease = if (identity == "user") {
             TerminalSessionLease.acquire(appContext) { sessionId -> scope.launch { closeSession(sessionId) } }
                 ?: return UserTerminalController.OpenResult.Failed("BACKGROUND_START_NOT_ALLOWED", appContext.getString(R.string.capability_background_failed))

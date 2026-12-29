@@ -17,8 +17,22 @@ internal object AgentRuntimeRequestConfigResolver {
         return request.copy(config = request.config.copy(supportsSearchSuggestions = false))
     }
 
+    /**
+     * 入口配置是否需要在 App 进程内按 provider/model 重建（含凭据回填）。
+     *
+     * - 语音入口：用当前默认配置；
+     * - 订阅登录：凭据本就只在 App 进程；
+     * - API Key 且入口没带 key 与请求头：Hook 进程只拿到 RemotePreferences
+     *   的非敏感投影（apiKey/customHeaders 已剥离），必须回填后才能调用模型。
+     *   App 内入口（主界面/定时任务/Mind）自带完整配置，不走这条，
+     *   避免把它们显式选定的配置换掉。
+     */
     fun requiresRuntimeConfig(request: AgentRuntimeWire.RunRequest): Boolean =
-        usesDefaultRuntimeConfig(request) || ProviderAuthModes.isOAuth(request.config.authMode)
+        usesDefaultRuntimeConfig(request) ||
+            ProviderAuthModes.isOAuth(request.config.authMode) ||
+            (request.config.authMode == ProviderAuthModes.API_KEY &&
+                request.config.apiKey.isBlank() &&
+                request.config.customHeaders.isEmpty())
 
     fun usesDefaultRuntimeConfig(request: AgentRuntimeWire.RunRequest): Boolean =
         request.handoff?.source == AgentRuntimeWire.ETA_VOICE_HANDOFF_SOURCE

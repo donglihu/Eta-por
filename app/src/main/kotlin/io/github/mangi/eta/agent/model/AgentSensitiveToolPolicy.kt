@@ -46,5 +46,8 @@ internal object AgentSensitiveToolPolicy {
         "memory_write",
         "character_memory_get",
         "character_memory_write",
+        // 参数含 Bearer 令牌/请求头/config_json，结果含服务器地址：原始参数与结果不进持久会话。
+        "list_mcp_servers",
+        "manage_mcp_servers",
     )
 }

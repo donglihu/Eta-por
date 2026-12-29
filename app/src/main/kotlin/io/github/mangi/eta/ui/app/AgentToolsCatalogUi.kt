@@ -223,6 +223,10 @@ private fun buildToolGroups(context: Context): List<ToolGroupUi> = listOf(
                 title = "能力与编排",
                 tools = listOf(
                     ToolItemUi("expert_manage", "管理专家", "创建、修改、删除、列举专家（会话内直接操作）。"),
+                    // MCP 服务器管理：id 即执行侧工具名，开关走逐工具禁用集合（目录不声明、执行侧拒绝）；
+                    // 图标由 ToolCard 按 id 查 iconForTool，待 ToolIcons 补 Extension 映射（与 mcp_call/技能同图标）。
+                    ToolItemUi("list_mcp_servers", "查看 MCP 服务器", "列出已配置的 MCP 服务器、启用状态与已发现工具（不回显令牌）。"),
+                    ToolItemUi("manage_mcp_servers", "管理 MCP 服务器", "添加、导入、修改、删除、启停 MCP 服务器并探活刷新工具列表；写操作先弹确认卡。"),
                     ToolItemUi("ask_user", "向用户提问", "给用户一组选项让其拍板，用于需要确认的决策。"),
                     ToolItemUi("update_plan", "任务计划", "提交并回写当前任务的完整计划清单。"),
                     ToolItemUi("subagent", "派发子智能体", "派发子智能体执行子任务并汇总结果。"),

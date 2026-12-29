@@ -60,12 +60,21 @@ internal data class EtaBackupDocument(
      */
     val mcpServers: List<McpServerEntity>? = null,
     val mcpSecrets: Map<String, String>? = null,
+    /**
+     * Provider 凭据密文快照（schema 6 起），与 [mcpSecrets] 同口径：
+     * providers 行里的 api_key / custom_headers_json 已清空，明文不落备份文件，
+     * 凭据只带 Keystore 密文，同设备还原可解密、换设备按未配置处理。
+     * 可空区分旧备份（凭据还在行内明文列，导入时迁移）与新备份。
+     */
+    val providerSecrets: Map<String, String>? = null,
 ) {
     companion object {
         const val FORMAT = "eta-backup"
         // 旧版会把未知原生 Provider 当作 OpenAI-compatible，必须通过备份版本阻止错误恢复。
         // 5：新增 mcpServers / mcpSecrets。
-        const val SCHEMA_VERSION = 5
+        // 6：Provider 凭据改带 providerSecrets 密文快照，行内明文列清空；
+        //    旧版 App 读到 6 会拒绝导入，而不是静默丢 key。
+        const val SCHEMA_VERSION = 6
     }
 }
 
@@ -99,13 +108,21 @@ internal object EtaBackupRepository {
             val database = EtaDatabase.get(appContext)
             val settings = SettingsDataStore.settings()
             val catalogRevision = SettingsDataStore.officialModelCatalogRevision()
+            // 先全量读一次 Provider，把可能还留在旧明文列的凭据迁移进加密存储，
+            // 否则导出剥列后这部分 key 会丢。迁移失败的旧列在下方保留原样导出，
+            // 与旧版行为一致，不为剥列牺牲可恢复性。
+            ProviderRepository.allProviders()
             // 凭据快照读的是 SharedPreferences，放事务外取，缩短 DB 事务持锁时间。
             val mcpSecrets = McpSecretStore(appContext).snapshotEncrypted()
+            val providerSecrets = ProviderSecretStore(appContext).snapshotEncrypted()
             EtaBackupJsonStreams.export(appContext, output, onPhase = { phase = it }) { writer ->
                 database.withTransaction {
                     val dao = database.conversationDao()
                     val providers = database.providerDao().providers().map {
-                        EtaBackupProvider(it.provider.withoutOAuthSecrets(), it.models)
+                        EtaBackupProvider(
+                            it.provider.withoutPlaintextSecrets(),
+                            it.models.map { model -> model.withoutPlaintextSecrets() },
+                        )
                     }
                     val memory = AgentMemoryRepository.snapshot().content
                     writer.value("format", String.serializer(), EtaBackupDocument.FORMAT)
@@ -124,6 +141,11 @@ internal object EtaBackupRepository {
                         "mcpSecrets",
                         MapSerializer(String.serializer(), String.serializer()),
                         mcpSecrets,
+                    )
+                    writer.value(
+                        "providerSecrets",
+                        MapSerializer(String.serializer(), String.serializer()),
+                        providerSecrets,
                     )
                     // #002：分类数量很小，直接放 header，不进记录流。
                     writer.value(
@@ -200,6 +222,8 @@ internal object EtaBackupRepository {
                 // 先记下旧 id 供清理对应凭据。
                 val restoredMcpServers = document.mcpServers
                 val previousMcpServerIds = linkedSetOf<String>()
+                val previousProviderIds = linkedSetOf<String>()
+                val previousModelIds = linkedSetOf<String>()
                 // 显式检查原任务取消，使 Room 提交到凭据清理之间不留下被取消打断的空隙。
                 withContext(NonCancellable) {
                     var memoryWriteStarted = false
@@ -207,7 +231,12 @@ internal object EtaBackupRepository {
                         database.withTransaction {
                             cancellation.ensureActive()
                             phase = "restore_providers"
-                            credentialIds += database.providerDao().providers().map { it.provider.id }
+                            val previousProviders = database.providerDao().providers()
+                            credentialIds += previousProviders.map { it.provider.id }
+                            previousProviderIds += previousProviders.map { it.provider.id }
+                            previousModelIds += previousProviders.flatMap { row ->
+                                row.models.map { it.id }
+                            }
                             database.providerDao().replaceAll(document.providers.map {
                                 ProviderWithModelsSeed(it.provider.awaitingCredentialCleanup(), it.models)
                             })
@@ -299,6 +328,52 @@ internal object EtaBackupRepository {
                             )
                         }
                     }
+                    // Provider 凭据与 MCP 同口径：提交后还原密文，失败不中断后续清理，
+                    // 用户最多重填 key。旧备份没有 providerSecrets：行内明文列已随
+                    // replaceAll 落库，下面全量读一次触发迁移进加密存储并清列；
+                    // 同时清掉已被整表替换掉的旧 Provider 孤儿凭据。
+                    phase = "restore_provider_secrets"
+                    runCatching {
+                        val store = ProviderSecretStore(appContext)
+                        val snapshot = document.providerSecrets
+                        if (snapshot != null) {
+                            store.restoreEncrypted(snapshot, previousProviderIds, previousModelIds)
+                        } else {
+                            val importedIds = document.providers.map { it.provider.id }.toSet()
+                            val importedModelIds = document.providers
+                                .flatMap { it.models.map { model -> model.id } }.toSet()
+                            (previousProviderIds - importedIds).forEach { id ->
+                                store.clearProvider(id)
+                            }
+                            store.clearModelHeaders(previousModelIds - importedModelIds)
+                            // 旧备份行内为空 = 导出时未配置：清掉本机同 id 的现存凭据，
+                            // 不能让整表替换后旧 key 从加密存储里复活。
+                            document.providers.forEach { backup ->
+                                val entity = backup.provider
+                                if (entity.apiKey.isBlank()) store.setApiKey(entity.id, "")
+                                if (entity.customHeadersJson.isBlank() ||
+                                    entity.customHeadersJson == "[]"
+                                ) {
+                                    store.setProviderHeadersJson(entity.id, "[]")
+                                }
+                                backup.models.forEach { model ->
+                                    if (model.customHeadersJson.isBlank() ||
+                                        model.customHeadersJson == "[]"
+                                    ) {
+                                        store.setModelHeadersJson(model.id, "[]")
+                                    }
+                                }
+                            }
+                        }
+                        // 订阅连接不保留 API Key 残留（备份快照里也不该有）。
+                        oauthProviders.forEach { store.setApiKey(it.id, "") }
+                        ProviderRepository.allProviders()
+                    }.onFailure { error ->
+                        AndroidAgentLogger.warn(
+                            "Provider secrets restore failed: type=${error.safeLogType()}，" +
+                                "服务商配置已恢复，凭据需重新填写",
+                        )
+                    }
                     onCommitted()
                     try {
                         phase = "clear_provider_credentials"
@@ -355,6 +430,30 @@ internal object EtaBackupRepository {
 
     private fun ProviderEntity.withoutOAuthSecrets(): ProviderEntity =
         if (authMode == ProviderAuthModes.API_KEY) this else copy(apiKey = "")
+
+    /**
+     * 导出剥列：凭据已在 providerSecrets 密文快照里，行内只留空列。
+     * 唯一例外是迁移失败仍留在旧列的明文（api_key 非空 / 请求头非空数组）：
+     * 那部分不在密文快照里，剥掉就丢了，保留原样导出与旧版一致。
+     * OAuth 行的旧列 key 永远剥掉（订阅凭据不进备份的既有口径）。
+     */
+    private fun ProviderEntity.withoutPlaintextSecrets(): ProviderEntity {
+        val stripped = withoutOAuthSecrets()
+        return if (stripped.apiKey.isNotBlank() ||
+            (stripped.customHeadersJson.isNotBlank() && stripped.customHeadersJson != "[]")
+        ) {
+            stripped
+        } else {
+            stripped.copy(apiKey = "", customHeadersJson = "[]")
+        }
+    }
+
+    private fun ProviderModelEntity.withoutPlaintextSecrets(): ProviderModelEntity =
+        if (customHeadersJson.isNotBlank() && customHeadersJson != "[]") {
+            this
+        } else {
+            copy(customHeadersJson = "[]")
+        }
 
     private fun ProviderEntity.awaitingCredentialCleanup(): ProviderEntity =
         if (ProviderAuthModes.isOAuth(authMode)) {

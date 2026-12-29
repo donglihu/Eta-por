@@ -168,6 +168,11 @@ internal object AgentToolRequirements {
             RootRequirement.NONE, ToolDomain.DEVICE,
             "expert_manage", "scheduled_tasks",
         )
+        // MCP 服务器管理：配置表读改写 + 带凭据探活。域取 MCP（槽位 MCP:manage，
+        // 与远端 mcp_<serverPart>_ 工具按 server 分槽不冲突），管理调用彼此串行，
+        // 探活的长耗时不占 DEVICE 全局槽。list 只读配置，不进闸门。
+        register(RootRequirement.NONE, ToolDomain.NONE, "list_mcp_servers")
+        register(RootRequirement.NONE, ToolDomain.MCP, "manage_mcp_servers")
         /**
          * `terminal_job` / `terminal_daemon` 显式登记为 [ToolDomain.NONE]（已知取舍，不是漏填）：
          * `terminal_job start` 只是提交任务，命令跑在独立后台进程里，域闸门保护不到真正的命令执行；

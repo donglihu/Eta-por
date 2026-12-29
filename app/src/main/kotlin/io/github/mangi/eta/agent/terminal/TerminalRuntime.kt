@@ -57,9 +57,16 @@ internal object TerminalRuntime {
     val temporaryDirectory: File get() = appContext?.let { File(it.cacheDir, "terminal/proot") }
         ?: File(System.getProperty("java.io.tmpdir"), "eta-proot")
 
+    /**
+     * 缺省执行身份：Android 一律普通应用身份（user），不再因「root 可用」
+     * 默认 root——root 须显式 identity="root"（Agent 侧逐条审批）或会话内 su。
+     * Linux 身份由后端决定（chroot=root / proot=user），保持原口径。
+     *
+     * 注意：用户主动发起的环境安装器不走这里的 Android 缺省值，
+     * 见 InstallerShellRunner 的显式身份保留。
+     */
     fun defaultIdentity(environment: TerminalEnvironment, rootfsPath: String? = null): String = when {
         environment.isLinux -> if (LinuxEnvironmentPaths.backendOf(rootfsPath) == LinuxExecutionBackend.PROOT) "user" else "root"
-        rootAvailable -> "root"
         else -> "user"
     }
 

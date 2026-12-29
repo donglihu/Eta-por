@@ -100,9 +100,12 @@ internal object AgentRuntimeWire {
     // 组件所在包 = applicationId（正式版 io.github.mangi.eta / 测试版 .beta），随安装身份变。
     private val MODULE_PACKAGE = BuildConfig.APPLICATION_ID
     // 类名由 namespace 决定，**不随 applicationId 变**。测试版曾把它一起拼成
-    // "$applicationId.agent.runtime.AgentRuntimeService"，指向了不存在的类，
+    // "$applicationId.agent.runtime.AgentRuntimeEntryService"，指向了不存在的类，
     // 表现为「Agent Runtime 服务绑定失败」。这里保持字面量，不要再参数化。
-    private const val SERVICE_CLASS = "io.github.mangi.eta.agent.runtime.AgentRuntimeService"
+    // 绑定目标是导出的 bind-only 入口服务：运行时本体已改为 exported=false，
+    // 控制类 startService 只接受本应用调用（H1）；入口服务内部绑定本体并
+    // 转交同一 Messenger，协议与消息格式不变。
+    private const val SERVICE_CLASS = "io.github.mangi.eta.agent.runtime.AgentRuntimeEntryService"
 
     private const val KEY_TYPE = "type"
     private const val KEY_EVENT_VIRTUAL_SCREEN = "virtual_screen"

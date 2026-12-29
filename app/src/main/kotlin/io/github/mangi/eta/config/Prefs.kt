@@ -139,6 +139,10 @@ internal object Prefs {
          * 读失败一律按 `true`。本轮不提供设置页开关，手动切法见该类的 KDoc。
          */
         const val AGENT_RESOURCE_GATE_ENABLED = "agent_resource_gate_enabled"
+        /**
+         * Runtime 配置的非敏感投影（provider/model/baseUrl 等，不含 apiKey 与
+         * customHeaders）：供 Hook 进程组装触发请求，凭据由 App 进程按 id 回填。
+         */
         const val AGENT_RUNTIME_CONFIG_JSON = "agent_runtime_config_json"
         const val AGENT_VIRTUAL_DISPLAY_ENABLED = "agent_virtual_display_enabled"
         /**
@@ -464,8 +468,11 @@ internal object Prefs {
      * 可用时回写远端，让仍在目标进程中组装请求的 Hook 入口拿到一致的初始配置。
      */
     fun reconcileAgentPreferences(service: XposedService?) {
-        val local = localAgent ?: return
         val remotePreferences = remotePreferencesForUi(service) ?: return
+        // 旧版本曾把含明文 apiKey/customHeaders 的完整配置写进 RemotePreferences；
+        // service 一连接就主动 scrub，不等下一次配置同步才覆盖。
+        scrubRemoteRuntimeSecrets(remotePreferences)
+        val local = localAgent ?: return
         val localEditor = local.edit()
         val remoteEditor = remotePreferences.edit()
         var updateLocal = false
@@ -503,6 +510,34 @@ internal object Prefs {
         if (updateLocal) localEditor.commit()
         if (updateRemote) runCatching { remoteEditor.commit() }
     }
+
+    /**
+     * 清除 RemotePreferences 里旧版 runtime 配置 JSON 中的明文凭据字段。
+     *
+     * 只改 apiKey/customHeaders 两项，其余非敏感字段原样保留，Hook 进程
+     * 在下一次同步前仍能读到 provider/model。解析失败时整键删除：
+     * 读不懂的旧值既不能用、又可能含明文，留着没有收益。
+     */
+    internal fun scrubRemoteRuntimeSecrets(preferences: SharedPreferences): Boolean =
+        runCatching {
+            val raw = preferences.getString(Keys.AGENT_RUNTIME_CONFIG_JSON, null)
+                ?: return@runCatching false
+            val json = runCatching { org.json.JSONObject(raw) }.getOrNull()
+            if (json == null) {
+                return@runCatching preferences.edit()
+                    .remove(Keys.AGENT_RUNTIME_CONFIG_JSON)
+                    .commit()
+            }
+            val hasApiKey = json.optString("apiKey").isNotEmpty()
+            val headers = json.optJSONArray("customHeaders")
+            val hasHeaders = headers != null && headers.length() > 0
+            if (!hasApiKey && !hasHeaders) return@runCatching false
+            json.put("apiKey", "")
+            json.put("customHeaders", org.json.JSONArray())
+            preferences.edit()
+                .putString(Keys.AGENT_RUNTIME_CONFIG_JSON, json.toString())
+                .commit()
+        }.getOrDefault(false)
 
     fun isMindEnabled(): Boolean = isEnabled(Keys.AGENT_MIND_ENABLED)
 

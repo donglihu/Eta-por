@@ -165,7 +165,11 @@ internal object AgentContextAppToolCatalog {
                         "instances（按类名扫描全部存活实例）。支持 root_addr（只查指定窗口根）、pid（多进程应用指定进程）与 freeze（读取期间短暂停目标线程以保证一致快照，默认 false）；" +
                         "输出可能附带 hint 诊断、elapsed_ms / recalibrated 元信息；tree / texts 输出过大时会自动降低 max_depth 重试并返回 auto_reduced_depth。" +
                         "坐标为屏幕像素；结果为只读快照，不产生 observation_id；" +
-                        "需要节点动作时先用 observe_screen 获取 observation_id，或用坐标 tap / tap_area 并写明 coordinate_space；操作后重新 observe_screen 复核。目标应用必须正在运行。",
+                        "需要节点动作时先用 observe_screen 获取 observation_id，或用坐标 tap / tap_area 并写明 coordinate_space；操作后重新 observe_screen 复核。目标应用必须正在运行。" +
+                        "package_name 与 pid 二选一（至少给一个，同时给出时优先 pid），不要为了凑参数编造包名。" +
+                        "成功结果含 summary_text（一句话摘要，先读它判断是否够用）、summary（结构化计数）与 effective（本次实际生效的深度/节点数等参数，可能与请求不同）；" +
+                        "失败结果含 retryable 与 next_step（若有）：先按 next_step 处理，retryable=false 时不要同参数重试。" +
+                        "同参数 2 秒内重复调用可能直接返回缓存快照并带 cached:true（另有 cache_age_ms），界面刚变化时不要把缓存当实时结果。",
                     parameters = JSONObject()
                         .put("type", "object")
                         .put(
@@ -176,14 +180,14 @@ internal object AgentContextAppToolCatalog {
                                     JSONObject()
                                         .put("type", "string")
                                         .put("maxLength", 128)
-                                        .put("description", "目标应用包名，例如 com.tencent.mobileqq")
+                                        .put("description", "目标应用包名，例如 com.tencent.mobileqq。与 pid 二选一：只知 pid 时可省略本字段；两者都缺返回 INVALID_ARGUMENT")
                                 )
                                 .put(
                                     "pid",
                                     JSONObject()
                                         .put("type", "integer")
                                         .put("minimum", 1)
-                                        .put("description", "可选：目标进程 pid（多进程应用指定进程；与 package_name 同时给出时优先 pid）")
+                                        .put("description", "目标进程 pid（多进程应用指定进程）。与 package_name 二选一，只给 pid 即可；同时给出时优先 pid")
                                 )
                                 .put(
                                     "action",
@@ -277,7 +281,8 @@ internal object AgentContextAppToolCatalog {
                                         .put("description", "strsearch / instances 最多返回条数，默认 20")
                                 )
                         )
-                        .put("required", JSONArray().put("package_name"))
+                        // package_name / pid 二选一，JSON Schema 的 required 表达不了「至少一个」，
+                        // 故不声明 required，缺失由执行侧返回 INVALID_ARGUMENT（见描述）。
                 )
             )
     }

@@ -162,6 +162,8 @@ internal object AgentToolNaming {
         "skills_list_curated" to "技能与扩展|看官方技能库",
         "skills_manage" to "技能与扩展|新建或改技能",
         "expert_manage" to "技能与扩展|建/改/召唤专家",
+        "list_mcp_servers" to "技能与扩展|查看 MCP 服务器",
+        "manage_mcp_servers" to "技能与扩展|管理 MCP 服务器",
         "ask_user" to "技能与扩展|向用户提问",
         "update_plan" to "技能与扩展|任务计划清单",
         "tap_smart" to "屏幕与界面|智能点击",

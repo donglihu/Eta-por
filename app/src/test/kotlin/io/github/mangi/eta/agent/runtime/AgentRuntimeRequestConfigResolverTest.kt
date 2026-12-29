@@ -137,6 +137,24 @@ class AgentRuntimeRequestConfigResolverTest {
         assertSame(entryConfig, resolved.config)
     }
 
+    @Test
+    fun hookProjectionWithoutSecretsRequiresRuntimeRehydration() {
+        // Hook 进程的非敏感投影：apiKey/customHeaders 已剥离，
+        // Runtime 必须按 provider/model 回填本地凭据，而不是拿空 key 调模型。
+        val local = modelConfig("local-key", ReasoningEffort.DEFAULT).copy(
+            providerId = "api-provider",
+            customHeaders = listOf(CustomHeader("x-local", "fixture")),
+        )
+        val entry = local.copy(apiKey = "", customHeaders = emptyList(), terminalTools = true)
+        val request = request("breeno", entry)
+
+        assertTrue(AgentRuntimeRequestConfigResolver.requiresRuntimeConfig(request))
+        val resolved = AgentRuntimeRequestConfigResolver.applyRuntimeConfig(request, local).config
+        assertEquals("local-key", resolved.apiKey)
+        assertEquals(local.customHeaders, resolved.customHeaders)
+        assertTrue(resolved.terminalTools)
+    }
+
     private fun request(
         source: String,
         config: AgentModelClient.ModelConfig,

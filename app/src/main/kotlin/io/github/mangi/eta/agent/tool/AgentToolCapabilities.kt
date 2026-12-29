@@ -112,6 +112,15 @@ internal data class AgentToolCapabilities(
     }
 
     fun project(tools: JSONArray): JSONArray {
+        // MCP 服务器管理工具与 expert_manage 同口径无条件声明（无能力开关、不需 Root）；
+        // 声明统一收在这里追加，避免目录构建处漏挂导致工具对模型不可见。
+        // 已声明时不重复追加（目录侧将来显式挂载时这里自动让位）。
+        val declared = (0 until tools.length()).mapNotNullTo(mutableSetOf()) { index ->
+            tools.optJSONObject(index)?.optJSONObject("function")?.optString("name")
+        }
+        if (io.github.mangi.eta.agent.mcp.McpServerManageToolCatalog.toolNames.none { it in declared }) {
+            io.github.mangi.eta.agent.mcp.McpServerManageToolCatalog.appendTo(tools)
+        }
         val rootProjected = AgentToolRequirements.project(tools, rootAvailable)
         return JSONArray().also { visible ->
             for (index in 0 until rootProjected.length()) {

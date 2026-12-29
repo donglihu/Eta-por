@@ -218,8 +218,19 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!--
+          运行时本体不导出：暂停/恢复/停止/supplement 等控制动作只接受本应用
+          startService 与本应用 PendingIntent，第三方 App 无法再用显式 Intent
+          停任务或注入 prompt（H1）。
+          厂商助手（Hook 进程）走下面导出的 bind-only 入口服务，再由它内部
+          绑定本体并转交 Messenger；消息级 sendingUid 白名单校验不变。
+        -->
         <service
             android:name=".agent.runtime.AgentRuntimeService"
+            android:exported="false" />
+
+        <service
+            android:name=".agent.runtime.AgentRuntimeEntryService"
             android:exported="true"
             tools:ignore="ExportedService" />
 

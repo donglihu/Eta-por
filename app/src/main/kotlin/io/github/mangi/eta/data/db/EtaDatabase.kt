@@ -180,7 +180,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
          *
          * 早先这里挂了 `fallbackToDestructiveMigration(dropAllTables = true)`：
          * 老库（v1～v5，迁移链从 6→7 才开始）或无迁移的降级安装，会被 Room 直接 DROP 掉
-         * 全部表——会话、消息、model_providers（含明文 api_key）、MCP 配置、token 统计全没，
+         * 全部表——会话、消息、model_providers、MCP 配置、token 统计全没，
          * 而且 release 包不抛异常、UI 无任何提示（2026-11-26 审核）。
          *
          * 现在改成「隔离而非销毁」：把库连同 -wal/-shm/-journal 改名成
@@ -749,6 +749,132 @@ internal abstract class EtaDatabase : RoomDatabase() {
                     ) { "WAL 版本探测失败（${e.javaClass.simpleName}: ${e.message}），按保守隔离处理" }
                 }
                 -1
+            }
+        }
+
+        /**
+         * Provider 凭据迁入 Keystore 加密存储后，VACUUM 活库并截断 WAL：
+         * 只 UPDATE 清列会把旧明文留在 freelist 页与 WAL 帧里，拿到 eta.db 仍可捞回。
+         * 调用方保证不在事务内；失败抛给调用方记日志并保留待清理标记下次重试。
+         */
+        internal fun vacuumAfterProviderSecretMigration(context: Context) {
+            val database = get(context.applicationContext).openHelper.writableDatabase
+            database.execSQL("PRAGMA busy_timeout = 5000")
+            database.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+            database.execSQL("VACUUM")
+            database.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        }
+
+        /**
+         * 清掉隔离坏库（eta.db.broken-* / .probefail-*）里的旧明文凭据列。
+         *
+         * 升级前隔离的库里 model_providers 可能留着明文 api_key 与请求头，
+         * 长期躺在 databases 目录等于迁移白做。能打开的只清凭据列并 VACUUM，
+         * 其余数据保留供用户捞回；打不开/清不掉的直接删除——留着就是留明文 key，
+         * 且这类文件本就已判定不可迁移。sidecar（-wal/-shm/-journal）随主文件一起处理。
+         */
+        internal fun scrubQuarantinedProviderSecrets(context: Context) {
+            val dbFile = context.applicationContext.getDatabasePath("eta.db")
+            val parent = dbFile.parentFile ?: return
+            val candidates = parent.listFiles { file ->
+                file.isFile &&
+                    (file.name.startsWith("eta.db.broken-") ||
+                        file.name.startsWith("eta.db.probefail-")) &&
+                    !file.name.endsWith("-wal") &&
+                    !file.name.endsWith("-shm") &&
+                    !file.name.endsWith("-journal")
+            }.orEmpty()
+            candidates.forEach { file ->
+                if (!scrubQuarantinedFile(file)) {
+                    listOf("", "-wal", "-shm", "-journal").forEach { suffix ->
+                        runCatching { File(file.path + suffix).delete() }
+                    }
+                    emitQuarantineLog(
+                        "隔离库 ${file.name} 无法打开清理旧凭据列，已删除以免明文 key 长期留存",
+                        error = true,
+                    )
+                }
+            }
+        }
+
+        /** 成功清理（或本就没有凭据列）返回 true；打不开返回 false 交调用方删除。 */
+        private fun scrubQuarantinedFile(file: File): Boolean = runCatching {
+            val database = android.database.sqlite.SQLiteDatabase.openDatabase(
+                file.absolutePath,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+            )
+            try {
+                var changed = 0
+                // 极旧的隔离库可能还没有 custom_headers_json 列，逐列判定再清，
+                // 不能因为缺列就把整份可捞回的库删掉。
+                if (hasTable(database, "model_providers")) {
+                    val columns = tableColumns(database, "model_providers")
+                    val assignments = mutableListOf<String>()
+                    val conditions = mutableListOf<String>()
+                    if ("api_key" in columns) {
+                        assignments += "api_key = ''"
+                        conditions += "api_key != ''"
+                    }
+                    if ("custom_headers_json" in columns) {
+                        assignments += "custom_headers_json = '[]'"
+                        conditions += "custom_headers_json NOT IN ('', '[]')"
+                    }
+                    if (assignments.isNotEmpty()) {
+                        changed += database.execSQLCount(
+                            "UPDATE model_providers SET ${assignments.joinToString()} " +
+                                "WHERE ${conditions.joinToString(" OR ")}"
+                        )
+                    }
+                }
+                if (hasTable(database, "provider_models") &&
+                    "custom_headers_json" in tableColumns(database, "provider_models")
+                ) {
+                    changed += database.execSQLCount(
+                        "UPDATE provider_models SET custom_headers_json = '[]' " +
+                            "WHERE custom_headers_json NOT IN ('', '[]')"
+                    )
+                }
+                if (changed > 0) {
+                    database.execSQL("VACUUM")
+                    emitQuarantineLog(
+                        "隔离库 ${file.name} 已清理 $changed 行旧明文凭据列并 VACUUM",
+                        error = false,
+                    )
+                }
+                // WAL 里可能还有含明文的旧帧：checkpoint 截断，sidecar 不再留副本。
+                database.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                true
+            } finally {
+                database.close()
+            }
+        }.getOrDefault(false)
+
+        private fun hasTable(
+            database: android.database.sqlite.SQLiteDatabase,
+            table: String,
+        ): Boolean = database.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+            arrayOf(table),
+        ).use { it.moveToFirst() }
+
+        private fun tableColumns(
+            database: android.database.sqlite.SQLiteDatabase,
+            table: String,
+        ): Set<String> = database.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            buildSet {
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0) cursor.getString(nameIndex)?.let(::add)
+                }
+            }
+        }
+
+        /** execSQL 不返回影响行数；用 changes() 回读，判断是否需要 VACUUM。 */
+        private fun android.database.sqlite.SQLiteDatabase.execSQLCount(sql: String): Int {
+            execSQL(sql)
+            return rawQuery("SELECT changes()", null).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getInt(0) else 0
             }
         }
 

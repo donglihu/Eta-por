@@ -1,12 +1,19 @@
 package io.github.mangi.eta.data.repository
 
 import android.content.Context
+import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.datastore.SettingsDataStore
 import io.github.mangi.eta.data.db.EtaDatabase
+import io.github.mangi.eta.data.db.ProviderJson
+import io.github.mangi.eta.data.db.ProviderWithModels
 import io.github.mangi.eta.data.db.ProviderWithModelsSeed
+import io.github.mangi.eta.data.db.hasLegacyApiKey
+import io.github.mangi.eta.data.db.hasLegacyHeaders
 import io.github.mangi.eta.data.db.toDomain
 import io.github.mangi.eta.data.db.toEntity
 import io.github.mangi.eta.data.db.toModelEntities
+import io.github.mangi.eta.data.db.withCustomHeaders
 import io.github.mangi.eta.data.model.GeminiProviderSetting
 import io.github.mangi.eta.data.model.AnthropicProviderSetting
 import io.github.mangi.eta.data.model.CustomProviderSetting
@@ -49,7 +56,7 @@ internal object ProviderRepository {
     fun providersFlow(): Flow<List<ProviderSetting>> =
         dao().providersFlow().map { providers ->
             providers
-                .map { it.toDomain() }
+                .map { hydrate(it) }
                 .sortedBy(ProviderSetting::sortOrder)
         }
 
@@ -61,14 +68,14 @@ internal object ProviderRepository {
 
     suspend fun allProviders(): List<ProviderSetting> =
         dao().providers()
-            .map { it.toDomain() }
+            .map { hydrate(it) }
             .sortedBy(ProviderSetting::sortOrder)
 
     suspend fun providerById(id: String): ProviderSetting? =
-        dao().providerById(id)?.toDomain()
+        dao().providerById(id)?.let { hydrate(it) }
 
     suspend fun providerByModelId(modelId: String): ProviderSetting? =
-        dao().providerByModelId(modelId)?.toDomain()
+        dao().providerByModelId(modelId)?.let { hydrate(it) }
 
     suspend fun addProvider(provider: ProviderSetting): ProviderSetting {
         val added = mutationMutex.withLock {
@@ -85,25 +92,41 @@ internal object ProviderRepository {
             if (previous.authMode != provider.authMode) {
                 forgetCredentials(provider.id)
             }
-            require(dao().updateProvider(provider.toEntity()) == 1) { "Provider 不存在" }
+            val persisted = persistSecrets(provider)
+            require(
+                dao().updateProvider(
+                    provider.toEntity(
+                        includeLegacyApiKey = !persisted.apiKeyStored,
+                        includeLegacyHeaders = !persisted.headersStored,
+                    )
+                ) == 1
+            ) { "Provider 不存在" }
         }
         repairSelection()
     }
 
     internal suspend fun replaceModels(providerId: String, models: List<Model>) {
         val provider = requireNotNull(providerById(providerId)) { "Provider 不存在" }
+        val legacyHeaderModelIds = persistModelSecrets(models)
         dao().replaceModels(
             providerId = providerId,
-            models = provider.withModels(models).toModelEntities(),
+            models = provider.withModels(models).toModelEntities(legacyHeaderModelIds),
         )
+        val removedModelIds = provider.models.map { it.id }.toSet() - models.map { it.id }.toSet()
+        if (removedModelIds.isNotEmpty()) {
+            runCatching { secrets().clearModelHeaders(removedModelIds) }
+                .onFailure { logSecretFailure("clear removed model headers", it) }
+        }
     }
 
     suspend fun deleteProvider(id: String) {
         val deleted = mutationMutex.withLock {
             val provider = providerById(id) ?: return@withLock false
             if (provider.isBuiltIn) return@withLock false
-            forgetCredentials(id)
             dao().deleteProvider(id)
+            forgetCredentials(id)
+            runCatching { secrets().clearProvider(id, provider.models.map { it.id }) }
+                .onFailure { logSecretFailure("clear deleted provider secrets", it) }
             true
         }
         if (!deleted) return
@@ -140,6 +163,12 @@ internal object ProviderRepository {
                     ?: builtIn
             )
             replaceProvider(restored)
+            val removedModelIds = current?.models.orEmpty().map { it.id }.toSet() -
+                restored.models.map { it.id }.toSet()
+            if (removedModelIds.isNotEmpty()) {
+                runCatching { secrets().clearModelHeaders(removedModelIds) }
+                    .onFailure { logSecretFailure("clear reset model headers", it) }
+            }
         }
         repairSelection()
     }
@@ -148,8 +177,24 @@ internal object ProviderRepository {
         // 注入全部预置内置项（常见大厂），开箱即可在「已配置提供商」里看到；
         // 没填过 Key 的条目只是占位。填过 Key 的会被转成自定义项保留，不会重复。
         val kept = BuiltinProviders.SEEDED_PROVIDER_IDS
+        // 先全量读一次：旧明文列在此迁移进加密存储并回填，之后才能按真实 Key 判定
+        // 哪些内置项已被用户配置（旧列已空，只查旧列会把它们误删）。
+        val before = allProviders()
+        val promoteIds = before
+            .filter { it.isBuiltIn && it.id !in kept && it.apiKey.isNotBlank() }
+            .map { it.id }
+        if (promoteIds.isNotEmpty()) dao().promoteBuiltInProviders(promoteIds)
+        // 迁移失败时旧列仍有明文，这条旧判定继续兜底。
         dao().promoteConfiguredBuiltInProviders()
+        val deletedBuiltIns = before.filter {
+            it.isBuiltIn && it.id !in kept && it.id !in promoteIds && it.apiKey.isBlank()
+        }
         dao().deleteBuiltInProvidersExcept(kept)
+        deletedBuiltIns.forEach { deleted ->
+            runCatching { secrets().clearProvider(deleted.id, deleted.models.map { it.id }) }
+                .onFailure { logSecretFailure("clear deleted built-in secrets", it) }
+        }
+        cleanupLegacySecretArtifactsOnce()
         val current = allProviders()
         val existing = current.mapTo(mutableSetOf()) { it.id }
         val missing = BuiltinProviders.PROVIDERS.filter { it.id in kept && it.id !in existing }
@@ -252,20 +297,164 @@ internal object ProviderRepository {
     }
 
     private suspend fun replaceProvider(provider: ProviderSetting) {
+        val persisted = persistSecrets(provider)
         dao().replaceProvider(
-            provider = provider.toEntity(),
-            models = provider.toModelEntities(),
+            provider = provider.toEntity(
+                includeLegacyApiKey = !persisted.apiKeyStored,
+                includeLegacyHeaders = !persisted.headersStored,
+            ),
+            models = provider.toModelEntities(persisted.legacyHeaderModelIds),
         )
     }
 
     private suspend fun insertProviders(providers: List<ProviderSetting>) {
         dao().insertProvidersWithModels(
             providers.map { provider ->
+                val persisted = persistSecrets(provider)
                 ProviderWithModelsSeed(
-                    provider = provider.toEntity(),
-                    models = provider.toModelEntities(),
+                    provider = provider.toEntity(
+                        includeLegacyApiKey = !persisted.apiKeyStored,
+                        includeLegacyHeaders = !persisted.headersStored,
+                    ),
+                    models = provider.toModelEntities(persisted.legacyHeaderModelIds),
                 )
             }
+        )
+    }
+
+    private fun secrets(): ProviderSecretStore = ProviderSecretStore(appContext())
+
+    private data class PersistedSecrets(
+        val apiKeyStored: Boolean,
+        val headersStored: Boolean,
+        val legacyHeaderModelIds: Set<String>,
+    )
+
+    /**
+     * 先把凭据写进 Keystore 加密存储，再落 Room（Room 只存清空后的列）。
+     *
+     * 任一字段写失败时返回对应标记，调用方把该字段暂存回旧明文列，
+     * 下次读取时 [hydrate] 会重试迁移——失败不丢 key，也不让保存动作整体失败。
+     */
+    private fun persistSecrets(provider: ProviderSetting): PersistedSecrets {
+        val store = secrets()
+        val apiKeyStored = runCatching {
+            if (provider.authMode == ProviderAuthModes.API_KEY) {
+                store.setApiKey(provider.id, provider.apiKey)
+            } else {
+                // 订阅/借用模式不保留 API Key 残留，切换认证方式后旧 key 不得复活。
+                store.setApiKey(provider.id, "")
+            }
+        }.onFailure { logSecretFailure("store provider api key", it) }.isSuccess
+        val headersStored = runCatching {
+            store.setProviderHeadersJson(
+                provider.id,
+                ProviderJson.encodeHeaders(provider.customHeaders),
+            )
+        }.onFailure { logSecretFailure("store provider headers", it) }.isSuccess
+        return PersistedSecrets(
+            apiKeyStored = apiKeyStored,
+            headersStored = headersStored,
+            legacyHeaderModelIds = persistModelSecrets(provider.models),
+        )
+    }
+
+    /** 返回加密写失败、需暂存旧列的模型 id 集合。 */
+    private fun persistModelSecrets(models: List<Model>): Set<String> {
+        val store = secrets()
+        return models.mapNotNull { model ->
+            val stored = runCatching {
+                store.setModelHeadersJson(model.id, ProviderJson.encodeHeaders(model.customHeaders))
+            }.onFailure { logSecretFailure("store model headers", it) }.isSuccess
+            if (stored) null else model.id
+        }.toSet()
+    }
+
+    /**
+     * Room 行 -> 领域对象：回填加密存储中的凭据，并迁移旧明文列。
+     *
+     * 旧列有明文时它就是最新值（旧版本写入、旧备份导入、或加密写失败暂存），
+     * 先加密写入再清列；加密失败则保留旧列原样，领域对象仍拿到明文，
+     * 下次读取重试。清列后标记待 VACUUM，旧页不长期留在 freelist/WAL。
+     */
+    private suspend fun hydrate(row: ProviderWithModels): ProviderSetting {
+        val entity = row.provider
+        val store = secrets()
+        val legacyApiKey = entity.apiKey.takeIf {
+            entity.hasLegacyApiKey && entity.authMode == ProviderAuthModes.API_KEY
+        }
+        val apiKeyMigrated = legacyApiKey == null || runCatching {
+            store.setApiKey(entity.id, legacyApiKey)
+        }.onFailure { logSecretFailure("migrate provider api key", it) }.isSuccess
+        val legacyHeadersJson = entity.customHeadersJson.takeIf { entity.hasLegacyHeaders }
+        val headersMigrated = legacyHeadersJson == null || runCatching {
+            store.setProviderHeadersJson(entity.id, legacyHeadersJson)
+        }.onFailure { logSecretFailure("migrate provider headers", it) }.isSuccess
+        if ((entity.hasLegacyApiKey || entity.hasLegacyHeaders) && apiKeyMigrated && headersMigrated) {
+            runCatching {
+                dao().clearLegacyProviderSecrets(entity.id)
+                store.markLegacyMigrationPendingVacuum()
+            }.onFailure { logSecretFailure("clear legacy provider columns", it) }
+        }
+        val domain = row.toDomain()
+        val apiKey = when {
+            entity.authMode != ProviderAuthModes.API_KEY -> ""
+            legacyApiKey != null && !apiKeyMigrated -> legacyApiKey
+            else -> store.apiKey(entity.id) ?: legacyApiKey.orEmpty()
+        }
+        val headersJson = store.providerHeadersJson(entity.id) ?: legacyHeadersJson
+        val headers = headersJson?.let { ProviderJson.decodeHeaders(it) }.orEmpty()
+        val legacyModelHeaders = row.models.associate { it.id to it }
+        val models = domain.models.map { model ->
+            val modelEntity = legacyModelHeaders[model.id]
+            val legacyModelHeadersJson = modelEntity?.customHeadersJson
+                ?.takeIf { modelEntity.hasLegacyHeaders }
+            val modelMigrated = legacyModelHeadersJson == null || runCatching {
+                store.setModelHeadersJson(model.id, legacyModelHeadersJson)
+            }.onFailure { logSecretFailure("migrate model headers", it) }.isSuccess
+            if (legacyModelHeadersJson != null && modelMigrated) {
+                runCatching {
+                    dao().clearLegacyModelSecrets(model.id)
+                    store.markLegacyMigrationPendingVacuum()
+                }.onFailure { logSecretFailure("clear legacy model columns", it) }
+            }
+            val modelHeadersJson = store.modelHeadersJson(model.id) ?: legacyModelHeadersJson
+            model.copy(
+                customHeaders = modelHeadersJson
+                    ?.let { ProviderJson.decodeHeaders(it) }
+                    .orEmpty(),
+            )
+        }
+        return domain.withApiKey(apiKey).withCustomHeaders(headers).withModels(models)
+    }
+
+    @Volatile
+    private var legacyCleanupDone = false
+
+    /**
+     * 每进程一次：清隔离坏库里的旧明文凭据列，迁移过旧列时 VACUUM 活库。
+     * 失败只记日志，下次启动重试（待 VACUUM 标记在加密偏好里持久化）。
+     */
+    private suspend fun cleanupLegacySecretArtifactsOnce() {
+        if (legacyCleanupDone) return
+        legacyCleanupDone = true
+        withContext(Dispatchers.IO) {
+            runCatching { EtaDatabase.scrubQuarantinedProviderSecrets(appContext()) }
+                .onFailure { logSecretFailure("scrub quarantined databases", it) }
+            val store = secrets()
+            if (store.legacyMigrationPendingVacuum()) {
+                runCatching {
+                    EtaDatabase.vacuumAfterProviderSecretMigration(appContext())
+                    store.clearLegacyMigrationPendingVacuum()
+                }.onFailure { logSecretFailure("vacuum after secret migration", it) }
+            }
+        }
+    }
+
+    private fun logSecretFailure(action: String, error: Throwable) {
+        AndroidAgentLogger.warn(
+            "Provider secret $action failed: type=${error.safeLogType()}，" +
+                "旧列明文保留并将在下次读取时重试迁移",
         )
     }
 

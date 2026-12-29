@@ -473,7 +473,17 @@ internal object InstallerShellRunner {
     ): InstallerCommandResult = runInterruptible(Dispatchers.IO) {
         val supervisor = ShellProcessSupervisor()
         val process = supervisor.startShellProcess(
-            identity = identity ?: TerminalRuntime.defaultIdentity(environment, linuxRootfsPath),
+            // 安装器是用户主动发起的环境搭建（解压 rootfs、挂载、装包），
+            // Android 侧保留「root 可用则 root」的旧缺省，不跟随 Agent 终端
+            // 缺省身份翻 user（TerminalRuntime.defaultIdentity）一起降级，
+            // 否则 chroot 环境安装会在无 root 时静默失败。Linux 仍由后端决定。
+            identity = identity ?: if (environment.isLinux) {
+                TerminalRuntime.defaultIdentity(environment, linuxRootfsPath)
+            } else if (TerminalRuntime.rootAvailable) {
+                "root"
+            } else {
+                "user"
+            },
             command = command,
             mergeStderr = true,
             environment = environment,

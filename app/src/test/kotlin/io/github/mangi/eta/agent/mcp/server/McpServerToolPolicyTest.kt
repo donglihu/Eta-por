@@ -34,6 +34,9 @@ class McpServerToolPolicyTest {
             "skills_manage", "tools_use_group", "tool_call", "tools_search",
             // 运行时透视要读目标进程内存：只在 Eta 本机内由模型按设置开关调用，不对外开放。
             "runtime_inspect",
+            // MCP 服务器管理：改的是 Eta 自身的 MCP 客户端配置与加密凭据，
+            // 对外开放等于让外部 Agent 给自己加服务器/换令牌，绝不对外。
+            "list_mcp_servers", "manage_mcp_servers",
         )
         val unclassified = AgentToolRequirements.toolNames - McpServerToolPolicy.classifiedToolNames - excluded
         assertEquals(emptySet<String>(), unclassified)

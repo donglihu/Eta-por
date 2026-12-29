@@ -96,7 +96,16 @@ class RuntimeConfigRepositoryTest {
             config.reasoningCapabilities?.selectableEfforts,
         )
         assertEquals("false", root.getValue("autoCompactionEnabled").jsonPrimitive.content)
-        assertEquals(config.copy(autoCompactionEnabled = false), Json.decodeFromString<AgentModelClient.ModelConfig>(raw))
+        // RemotePreferences 投影不含凭据：apiKey 与 customHeaders 一律剥离，
+        // Hook 进程只凭 providerId/model 触发，凭据由 App 进程回填。
+        assertFalse(raw.contains("fixture-key"))
+        val projected = Json.decodeFromString<AgentModelClient.ModelConfig>(raw)
+        assertEquals("", projected.apiKey)
+        assertEquals(emptyList<CustomHeader>(), projected.customHeaders)
+        assertEquals(
+            config.copy(autoCompactionEnabled = false, apiKey = "", customHeaders = emptyList()),
+            projected,
+        )
         assertEquals(config.autoCompactionEnabled,
             Json.decodeFromString<AgentModelClient.ModelConfig>(RuntimeConfigRepository.runtimeConfigJson(config)).autoCompactionEnabled)
     }

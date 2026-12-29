@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,6 +149,33 @@ internal fun AgentOverlayCapsule(
 
     LaunchedEffect(expanded) {
         if (!expanded && supplementMode) leaveSupplementMode()
+    }
+
+    // 停止是 fire-and-forget：目标解析不到时运行时什么都不做，旧实现点完
+    // 界面纹丝不动，用户只能反复点。点下先锁定按钮并显示「停止中」，
+    // 状态迟迟不进停止/终态就解锁并明说未生效，重复点击也不会叠发。
+    var stopRequested by remember { mutableStateOf(false) }
+    var stopFailed by remember { mutableStateOf(false) }
+    val latestState by rememberUpdatedState(state)
+    LaunchedEffect(stopRequested) {
+        if (!stopRequested) return@LaunchedEffect
+        // 只以 stopRequested 为键：运行中状态本就频繁变化（工具名轮换），
+        // 若跟着重启计时，停止未生效时按钮会一直锁着、反馈永远不出现。
+        delay(STOP_FEEDBACK_TIMEOUT_MS)
+        val current = latestState
+        val stopAccepted = current.phase == AgentOverlayPhase.FINISHED ||
+            current.phase == AgentOverlayPhase.FAILED ||
+            current.status == AgentOverlayStatus.Stopping ||
+            current.status == AgentOverlayStatus.Stopped
+        stopRequested = false
+        // 停止已被运行时接住时不报错，后续状态由运行时状态机接管。
+        stopFailed = !stopAccepted
+    }
+    LaunchedEffect(state.phase) {
+        if (state.phase == AgentOverlayPhase.FINISHED || state.phase == AgentOverlayPhase.FAILED) {
+            stopRequested = false
+            stopFailed = false
+        }
     }
 
     // 为 Agent 手势让路：离开时快速上移收小淡出，回来时用弹簧落回，只改绘制层不触发重排。
@@ -374,9 +402,30 @@ internal fun AgentOverlayCapsule(
                                 }
                                 CapsuleAction(
                                     icon = Icons.Rounded.Stop,
-                                    label = stringResource(R.string.action_stop),
+                                    label = stringResource(
+                                        if (stopRequested) R.string.overlay_stopping else R.string.action_stop,
+                                    ),
                                     tint = MiuixTheme.colorScheme.error,
-                                    onClick = onStop,
+                                    enabled = !stopRequested,
+                                    onClick = {
+                                        if (!stopRequested) {
+                                            stopRequested = true
+                                            stopFailed = false
+                                            onStop()
+                                        }
+                                    },
+                                )
+                            }
+                            if (stopFailed) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    // 暂无对应字符串资源，先硬编码中文（与仪表盘「终止任务」同口径），
+                                    // 补资源时三语一起加。
+                                    text = "停止未生效，请再试一次",
+                                    color = MiuixTheme.colorScheme.error,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.align(Alignment.CenterHorizontally),
                                 )
                             }
                         }
@@ -472,7 +521,14 @@ private fun ThoughtLine(thought: String) {
 }
 
 @Composable
-private fun CapsuleAction(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit) {
+private fun CapsuleAction(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    val effectiveTint = if (enabled) tint else tint.copy(alpha = 0.4f)
     if (LocalUiStyle.current == AppearanceUiStyle.COUI) {
         val dark = CouiTheme.isDark
         val source = remember { MutableInteractionSource() }
@@ -484,27 +540,31 @@ private fun CapsuleAction(icon: ImageVector, label: String, tint: Color, onClick
                     scaleX = press.scale.value
                     scaleY = press.scale.value
                 }
-                .couiPressMotion(press)
+                .couiPressMotion(press, enabled, cancelOnConsumedMove = true)
                 .clip(CouiCapsuleShape)
                 .background(if (dark) Color(0x1FFFFFFF) else Color(0x0F11141A), CouiCapsuleShape)
-                .couiButtonFeedback(dark, source, enabled = true)
-                .clickable(source, indication = null, role = Role.Button, onClick = onClick),
+                .couiButtonFeedback(dark, source, enabled = enabled)
+                .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(17.dp), tint = tint)
+            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(17.dp), tint = effectiveTint)
         }
     } else {
         IconButton(
-            onClick = onClick,
+            // Miuix IconButton 的 enabled 形参未核实，不猜签名：禁用靠守卫 + 图标变淡。
+            onClick = { if (enabled) onClick() },
             backgroundColor = MiuixTheme.colorScheme.surfaceContainerHigh,
             minWidth = 40.dp,
             minHeight = 34.dp,
             cornerRadius = 17.dp,
         ) {
-            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(17.dp), tint = tint)
+            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(17.dp), tint = effectiveTint)
         }
     }
 }
 
 private val CapsuleCorner = 22.dp
 private val StageOuterCorner = 28.dp
+
+/** 点停止后等运行时状态变化的窗口；超时仍无变化就判定未生效并解锁重试。 */
+private const val STOP_FEEDBACK_TIMEOUT_MS = 2_500L

@@ -35,6 +35,20 @@ internal interface ProviderDao {
     @Query("UPDATE model_providers SET is_built_in = 0 WHERE is_built_in = 1 AND TRIM(api_key) != ''")
     suspend fun promoteConfiguredBuiltInProviders(): Int
 
+    /**
+     * 按 id 转正内置项。凭据已迁入加密存储后旧列为空，上面按旧列判定的查询看不见
+     * 已配置的内置项，ProviderRepository 按回填后的领域对象判定后走这里。
+     */
+    @Query("UPDATE model_providers SET is_built_in = 0 WHERE is_built_in = 1 AND id IN (:ids)")
+    suspend fun promoteBuiltInProviders(ids: List<String>): Int
+
+    /** 旧明文迁移成功后清列；只清凭据列，不动其余配置。 */
+    @Query("UPDATE model_providers SET api_key = '', custom_headers_json = '[]' WHERE id = :providerId")
+    suspend fun clearLegacyProviderSecrets(providerId: String): Int
+
+    @Query("UPDATE provider_models SET custom_headers_json = '[]' WHERE id = :modelId")
+    suspend fun clearLegacyModelSecrets(modelId: String): Int
+
     @Transaction
     @Query("SELECT * FROM model_providers WHERE id = :id")
     suspend fun providerById(id: String): ProviderWithModels?

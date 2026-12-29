@@ -265,7 +265,10 @@ internal object AgentPromptBuilder {
             messages.put(systemMessage(
                 "应用运行时透视已开启：需要快速提取长列表文本，或 observe_screen 因无障碍受限而节点为空 / 不完整（自绘、WebView 等）时，" +
                     "可调用 runtime_inspect 只读目标应用的 ART 内存与原生 View 树；它不产生 observation_id，" +
-                    "节点动作仍先用 observe_screen 获取 observation_id，或用坐标 tap / tap_area 并写明 coordinate_space；操作后重新 observe_screen 复核。"
+                    "节点动作仍先用 observe_screen 获取 observation_id，或用坐标 tap / tap_area 并写明 coordinate_space；操作后重新 observe_screen 复核。" +
+                    "package_name 与 pid 二选一即可；结果先读 summary_text / summary 判断是否够用，effective 是实际生效参数。" +
+                    "报错时先按结果里的 next_step（若有）处理：retryable=false 不要同参数重试，先改参数或处理前置条件；" +
+                    "retryable=true 也只同参数重试一次，仍失败就换 observe_screen 等其它路径。同参数 2 秒内可能返回 cached:true 的缓存快照，不要当实时界面。"
             ))
         }
         if (config.terminalTools) {
@@ -454,13 +457,13 @@ internal object AgentPromptBuilder {
 
     private fun rootInstructions(available: Boolean): String =
         (if (available) {
-            "Root 授权已确认，Android 命令与文件工具默认直接使用 Root，无需先以 user 尝试，也无需重复检测。"
+            "Root 授权已确认；Android 命令与文件工具默认使用 user 身份，需要 Root 时显式传 identity=root（root 命令会逐条审批），无需重复检测 Root。"
         } else {
             "Root 授权尚未确认；这不代表设备不支持 Root。"
         }) +
             "identity=user 是显式选择 Eta App 身份，不代表终端没有 Root 通道。" +
             "用户说明已授权、授权状态发生变化或需要确认 Root 时，调用 terminal(action=check_root) 实际验证；" +
-            "它执行固定的 su -c 'id -u'，可能显示系统授权请求，结果会说明最近一次检测的状态。成功后的新命令默认使用 Root；既有会话与后台任务保持创建时的身份。" +
+            "它执行固定的 su -c 'id -u'，可能显示系统授权请求，结果会说明最近一次检测的状态。成功后新命令仍默认 user，需要 Root 时显式传 identity=root；既有会话与后台任务保持创建时的身份。" +
             "不得根据 su 文件大小、是否为符号链接或 ro.build.type 推断 Root 真伪；结论以实际检测和工具结果为准。"
 
     private fun buildMemorySystemMessage(context: AgentMemoryContext, writable: Boolean): JSONObject? {

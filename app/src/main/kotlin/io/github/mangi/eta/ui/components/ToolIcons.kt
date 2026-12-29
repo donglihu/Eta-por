@@ -98,7 +98,7 @@ internal fun iconForTool(toolId: String): ImageVector = when (toolId) {
     "virtual_screen" -> Icons.Rounded.ScreenshotMonitor
     "scheduled_tasks", "scheduled_task_update_memo", "scheduled_task_report" -> Icons.Rounded.Schedule
     "image_generation", "image_generation_call", "generate_image", "图像生成" -> Icons.Rounded.Image
-    "mcp_call", "MCP 工具" -> Icons.Rounded.Extension
+    "mcp_call", "MCP 工具", "list_mcp_servers", "manage_mcp_servers" -> Icons.Rounded.Extension
     "memory_get", "memory_write", "character_memory_get", "character_memory_write",
     "mind_read", "mind_update",
         -> Icons.Rounded.Psychology

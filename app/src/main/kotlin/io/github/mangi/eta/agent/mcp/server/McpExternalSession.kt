@@ -49,6 +49,11 @@ internal class McpExternalSession(
         beforeToolExecution = ::beforeToolExecution,
     )
 
+    init {
+        // 供胶囊停止键按 GUI 操作权持有者 runId 找到本会话（见 companion）。
+        activeSession = this
+    }
+
     fun execute(name: String, arguments: JSONObject): AgentModelClient.ToolResult = lock.withLock {
         val call = AgentModelClient.ToolCall(id = "mcp-${UUID.randomUUID()}", name = name, argumentsJson = arguments.toString())
         try {
@@ -67,6 +72,35 @@ internal class McpExternalSession(
      */
     fun releaseGuiIfIdle(idleMs: Long) {
         if (SystemClock.elapsedRealtime() - lastGuiAtMs < idleMs) return
+        releaseGuiBetweenCalls()
+    }
+
+    /**
+     * 胶囊停止键的安全释放入口：外部会话持有画布时，用户点停止释放操作权
+     * 并回收虚拟屏，走与空闲回收完全相同的链路（release_gui 工具 +
+     * [releaseVirtualDisplayIfUnowned]）。
+     *
+     * 刻意不做「取消」：[controller] 是会话级长生命周期对象，cancel() 置位后
+     * 永不复位，[close] 还会关掉 tools/guiRun——两者都会把整个 MCP 会话毒死
+     * 到服务重启为止，不是「停下当前这一步」的语义。在途单次工具调用持有
+     * [lock]，tryLock 失败即放弃（不阻塞胶囊所在的主线程、也不强行打断
+     * 正在执行的手势/命令）；停止只在两次调用之间生效，外部客户端之后仍可
+     * 重新 acquire_gui——这是释放，不是封禁。
+     *
+     * 在后台线程执行：release_gui 与虚拟屏回收可能走 shell，不能堵主线程。
+     * @return 是否已受理（持有者确为本会话）；受理不等于已释放完成。
+     */
+    private fun releaseGuiForCapsuleStop(): Boolean {
+        if (GuiControlCoordinator.shared.state.value.ownerRunId != runId) return false
+        Thread({ releaseGuiBetweenCalls() }, "eta-mcp-capsule-stop").apply {
+            isDaemon = true
+            start()
+        }
+        return true
+    }
+
+    /** 仅当没有工具调用在途时释放操作权并回收虚拟屏；调用在途时直接放弃。 */
+    private fun releaseGuiBetweenCalls() {
         val ownsGui = GuiControlCoordinator.shared.state.value.ownerRunId == runId
         if (!ownsGui && !usedVirtualDisplay) return
         if (!lock.tryLock(0, TimeUnit.MILLISECONDS)) return
@@ -93,10 +127,28 @@ internal class McpExternalSession(
     }
 
     override fun close() {
+        if (activeSession === this) activeSession = null
         controller.cancel()
         tools.close()
         guiRun.close()
         runCatching { releaseVirtualDisplayIfUnowned() }
+    }
+
+    companion object {
+        /**
+         * 当前 MCP 外部会话（至多一个，由 EtaMcpServerHost 持有）。
+         * 胶囊停止键只能拿到 GUI 操作权持有者的 runId，靠这里反查会话实例；
+         * runId 不匹配一律不受理，避免停错会话。
+         */
+        @Volatile
+        private var activeSession: McpExternalSession? = null
+
+        /** 胶囊停止：[ownerRunId] 确为当前外部会话时受理释放，见实例方法说明。 */
+        fun releaseGuiForCapsuleStop(ownerRunId: String): Boolean {
+            val session = activeSession ?: return false
+            if (session.runId != ownerRunId) return false
+            return session.releaseGuiForCapsuleStop()
+        }
     }
 
     private fun beforeToolExecution(toolName: String): ToolExecutionDecision {

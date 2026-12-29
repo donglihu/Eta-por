@@ -339,7 +339,13 @@ internal class ConsoleStore(
 
     private fun startSession(environment: TerminalEnvironment, cols: Int, rows: Int) {
         val rootfs = environment.linuxDistribution?.let { LinuxEnvironmentPaths.rootfsDir(appContext, it).absolutePath }
-        val identity = TerminalRuntime.defaultIdentity(environment, rootfs)
+        // Android 新会话默认普通身份，root 由用户在会话里显式 su 开启（H2）；
+        // Linux 身份由后端决定（chroot=root / proot=user），保持原口径。
+        val identity = if (environment.isLinux) {
+            TerminalRuntime.defaultIdentity(environment, rootfs)
+        } else {
+            "user"
+        }
         val lease = if (identity == "user") {
             TerminalSessionLease.acquire(appContext) { sessionId -> scope.launch { closeSession(sessionId) } } ?: run {
                 _uiState.update { it.copy(failMessage = appContext.getString(R.string.capability_background_failed)) }

@@ -14,7 +14,7 @@ class TerminalExecutionContextTest {
 
     @Test fun rootChangesDefaultIdentityWithoutMovingTheWorkspace() {
         val context = TerminalExecutionContext(TerminalEnvironment.DEBIAN, null, "/eta/workspace")
-        assertEquals("root", context.identityFor(TerminalEnvironment.ANDROID, true))
+        assertEquals("user", context.identityFor(TerminalEnvironment.ANDROID, true))
         assertEquals("user", context.identityFor(TerminalEnvironment.ANDROID, false))
         assertEquals("/eta/workspace", context.androidWorkspacePath)
         assertTrue(context.description(true).contains("identity=root"))

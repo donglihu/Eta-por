@@ -27,6 +27,11 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
+/**
+ * Provider 行。`api_key` 与 `custom_headers_json`（含模型级）是旧明文列，
+ * 只保留作迁移暂存：正常写入一律清空，凭据本体在 ProviderSecretStore 的
+ * Keystore 密文中；读到旧明文时由 ProviderRepository 加密迁移后清列。
+ */
 @Serializable
 @Entity(tableName = "model_providers")
 internal data class ProviderEntity(
@@ -106,19 +111,34 @@ internal data class ProviderWithModels(
     val models: List<ProviderModelEntity>,
 )
 
-internal fun ProviderSetting.toEntity(): ProviderEntity =
+/**
+ * 领域对象落 Room。默认不写凭据明文（[includeLegacyApiKey] / [includeLegacyHeaders]
+ * 仅供加密存储写失败时暂存旧列、下次读取重试迁移，避免丢 key）。
+ */
+internal fun ProviderSetting.toEntity(
+    includeLegacyApiKey: Boolean = false,
+    includeLegacyHeaders: Boolean = false,
+): ProviderEntity =
     ProviderEntity(
         id = id,
         type = storageType,
         name = name,
         baseUrl = baseUrl,
-        apiKey = apiKey.takeIf { authMode == ProviderAuthModes.API_KEY }.orEmpty(),
+        apiKey = if (includeLegacyApiKey) {
+            apiKey.takeIf { authMode == ProviderAuthModes.API_KEY }.orEmpty()
+        } else {
+            ""
+        },
         authMode = authMode,
         isEnabled = isEnabled,
         isBuiltIn = isBuiltIn,
         sortOrder = sortOrder,
         systemPrompt = systemPrompt,
-        customHeadersJson = ProviderJson.encodeHeaders(customHeaders),
+        customHeadersJson = if (includeLegacyHeaders) {
+            ProviderJson.encodeHeaders(customHeaders)
+        } else {
+            "[]"
+        },
         customBodyJson = ProviderJson.encodeBody(customBody),
         createdAt = createdAt,
         endpointMode = when (this) {
@@ -134,9 +154,14 @@ internal fun ProviderSetting.toEntity(): ProviderEntity =
         },
     )
 
-internal fun ProviderSetting.toModelEntities(): List<ProviderModelEntity> =
-    models.map { model -> model.toEntity(providerId = id) }
+internal fun ProviderSetting.toModelEntities(
+    legacyHeaderModelIds: Set<String> = emptySet(),
+): List<ProviderModelEntity> =
+    models.map { model ->
+        model.toEntity(providerId = id, includeLegacyHeaders = model.id in legacyHeaderModelIds)
+    }
 
+/** 只映射 Room 行本身；凭据回填与旧明文迁移由 ProviderRepository 在此之上完成。 */
 internal fun ProviderWithModels.toDomain(): ProviderSetting {
     val domainModels = models
         .sortedBy { it.sortOrder }
@@ -232,7 +257,10 @@ private val ProviderSetting.storageType: String
         is CustomProviderSetting -> ProviderTypes.CUSTOM
     }
 
-private fun Model.toEntity(providerId: String): ProviderModelEntity =
+private fun Model.toEntity(
+    providerId: String,
+    includeLegacyHeaders: Boolean = false,
+): ProviderModelEntity =
     ProviderModelEntity(
         id = id,
         providerId = providerId,
@@ -258,7 +286,11 @@ private fun Model.toEntity(providerId: String): ProviderModelEntity =
         ),
         structuredOutput = structuredOutput,
         supportsTemperature = supportsTemperature,
-        customHeadersJson = ProviderJson.encodeHeaders(customHeaders),
+        customHeadersJson = if (includeLegacyHeaders) {
+            ProviderJson.encodeHeaders(customHeaders)
+        } else {
+            "[]"
+        },
         customBodyJson = ProviderJson.encodeBody(customBody),
         source = source.name.lowercase(),
         createdAt = createdAt,
@@ -301,7 +333,7 @@ private fun ProviderModelEntity.toDomain(): Model =
         createdAt = createdAt,
     )
 
-private object ProviderJson {
+internal object ProviderJson {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -339,3 +371,22 @@ private object ProviderJson {
                 }.getOrNull()
             }
 }
+
+/** 旧明文列里是否还留着待迁移的凭据（空串 / 空数组视为已迁移）。 */
+internal val ProviderEntity.hasLegacyApiKey: Boolean
+    get() = apiKey.isNotBlank()
+
+internal val ProviderEntity.hasLegacyHeaders: Boolean
+    get() = customHeadersJson.isNotBlank() && customHeadersJson != "[]"
+
+internal val ProviderModelEntity.hasLegacyHeaders: Boolean
+    get() = customHeadersJson.isNotBlank() && customHeadersJson != "[]"
+
+/** ProviderRepository 从加密存储回填请求头时用；其余字段原样保留。 */
+internal fun ProviderSetting.withCustomHeaders(headers: List<CustomHeader>): ProviderSetting =
+    when (this) {
+        is OpenAiCompatibleProviderSetting -> copy(customHeaders = headers)
+        is AnthropicProviderSetting -> copy(customHeaders = headers)
+        is GeminiProviderSetting -> copy(customHeaders = headers)
+        is CustomProviderSetting -> copy(customHeaders = headers)
+    }
