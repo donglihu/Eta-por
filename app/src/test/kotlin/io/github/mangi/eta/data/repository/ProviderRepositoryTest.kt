@@ -95,7 +95,9 @@ class ProviderRepositoryTest {
         assertTrue(prefs.all.values.none { it.toString().contains("fixture-header") })
 
         // 清空 key 后不得从加密存储复活。
-        ProviderRepository.updateProvider(stored.copy(apiKey = "", customHeaders = emptyList()))
+        ProviderRepository.updateProvider(
+            (stored as OpenAiCompatibleProviderSetting).copy(apiKey = "", customHeaders = emptyList())
+        )
         val cleared = requireNotNull(ProviderRepository.providerById(added.id))
         assertEquals("", cleared.apiKey)
         assertTrue(cleared.customHeaders.isEmpty())
