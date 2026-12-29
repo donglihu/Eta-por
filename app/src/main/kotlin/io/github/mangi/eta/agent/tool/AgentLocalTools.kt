@@ -2333,7 +2333,7 @@ internal class AgentLocalTools(
      * 为 private、无公开入口，这里同口径复刻，改规则时两处同步）：
      * 其它应用私有目录、LSPosed/root 数据、shared_prefs、SSH/GnuPG/Git/AWS 凭据、
      * 本应用主库 eta.db、Keystore 目录、/proc 下 environ，以及任意目录下的凭据
-     * 文件名（id_rsa 等私钥、*.pem/*.key/*.keystore/*.jks/*.p12）都算；
+     * 文件名（id_rsa 等私钥、*.pem、*.key、*.keystore、*.jks、*.p12）都算；
      * 本应用终端工作区豁免（工作区里的凭据文件名仍拦），正常工作区读写不弹卡。
      * 纯字符串判定：编码/拼接混淆看不出来，与终端侧同一局限。
      */

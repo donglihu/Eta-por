@@ -412,7 +412,7 @@ internal class McpServerManageTools(
         val warnings: List<String>,
     ) {
         val credentialDescription: String
-            get() = credentialDescription(server.authorizationType, bearerToken != null, headers.keys)
+            get() = describeCredentials(server.authorizationType, bearerToken != null, headers.keys)
 
         fun secrets(): List<String> = listOfNotNull(bearerToken) + headers.values
     }
@@ -544,7 +544,7 @@ internal class McpServerManageTools(
             clearOAuthCredential = clearOAuth,
             probe = args.optBoolean("probe", false),
             warnings = warnings,
-            credentialDescription = credentialDescription(
+            credentialDescription = describeCredentials(
                 authorizationType = authorizationType,
                 hasToken = when {
                     bearerTokenArg == null -> summary.hasBearerToken
@@ -764,19 +764,6 @@ internal class McpServerManageTools(
         warnings.forEach { add(ConfirmField("警告", it)) }
     }
 
-    private fun credentialDescription(
-        authorizationType: String,
-        hasToken: Boolean,
-        headerNames: Collection<String>,
-    ): String {
-        val auth = when (authorizationType) {
-            McpAuthorizationType.BEARER -> if (hasToken) "Bearer 令牌（加密保存）" else "Bearer（未配令牌）"
-            McpAuthorizationType.OAUTH -> "OAuth（设置页授权）"
-            else -> "无认证"
-        }
-        return if (headerNames.isEmpty()) auth
-        else "$auth；自定义请求头：${headerNames.sorted().joinToString("、")}"
-    }
 
     private fun duplicateEndpointWarning(
         existing: List<McpServerSetting>,
@@ -861,5 +848,19 @@ internal class McpServerManageTools(
         const val MAX_LISTED_TOOLS = 100
         const val MAX_ERROR_CHARS = 400
         const val MIN_SCRUB_SECRET_CHARS = 6
+
+        fun describeCredentials(
+            authorizationType: String,
+            hasToken: Boolean,
+            headerNames: Collection<String>,
+        ): String {
+            val auth = when (authorizationType) {
+                McpAuthorizationType.BEARER -> if (hasToken) "Bearer 令牌（加密保存）" else "Bearer（未配令牌）"
+                McpAuthorizationType.OAUTH -> "OAuth（设置页授权）"
+                else -> "无认证"
+            }
+            return if (headerNames.isEmpty()) auth
+            else "$auth；自定义请求头：${headerNames.sorted().joinToString("、")}"
+        }
     }
 }
