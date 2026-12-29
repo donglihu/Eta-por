@@ -39,6 +39,8 @@ class PrefsDefaultsTest {
                 Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED to false,
                 // 运行时探针同样默认关：它是调试向能力，需用户在工具页显式开启。
                 Prefs.Keys.AGENT_RUNTIME_INSPECTOR_ENABLED to false,
+                // 计划批准默认关：保持交清单即执行，开启后每轮需确认（不破坏现有用户）。
+                Prefs.Keys.AGENT_PLAN_APPROVAL_REQUIRED to false,
             Prefs.Keys.OVERLAY_FLUID_DOWNGRADE to false,
             ),
             Prefs.Keys.BOOLEAN_DEFAULTS,

@@ -1192,10 +1192,13 @@ internal class AgentAppState(
         // 值域保护：三态只有 0/1/2。越界值会让 chip 文案落到 else 分支、面板判定也错位。
         val mode = newMode.coerceIn(AGENT_RUN_MODE_NORMAL, AGENT_RUN_MODE_GOAL)
         if (homeState.runMode == mode) return
-        // 从普通切走＝新开一轮，旧清单必须清空；PLAN↔GOAL 之间交叉切换是同一轮，
-        // 清单（计划待办/目标步骤）继续沿用，不清空。
-        // 目标描述不随切回普通清空：它是用户对本会话终点的设定，重新切回目标时还要用；
-        // 真正要作废旧目标时由模型在新一轮 update_goal 覆盖。
+        // 从普通切走＝新开一轮，旧计划清单必须清空；PLAN↔GOAL 之间交叉切换是同一轮，
+        // 清单继续沿用，不清空。
+        // 目标三件套（描述/步骤/验收条件）都不随模式切换清空：它是用户对本会话终点的
+        // 设定，重新切回目标时还要用。旧实现在这里清 goalSteps/goalCriteria，
+        // 用户手动保存的目标只要模式循环点过普通再回目标，验收条件就没了
+        // （真机复现「保存不回显、编辑为空」的一条路径）。
+        // 真正要作废旧目标时由用户点面板叉号，或模型在新一轮 update_goal 覆盖。
         // planMode 不再单独存：它由 runMode 派生，这里只改 runMode 一份事实，
         // 运行时读到的 planMode 自然跟着变（之前两份各存一份，这就是切了不生效的根因）。
         if (homeState.runMode == AGENT_RUN_MODE_NORMAL) {
@@ -1203,8 +1206,6 @@ internal class AgentAppState(
                 homeState.copy(
                     runMode = mode,
                     planSteps = emptyList(),
-                    goalSteps = emptyList(),
-                    goalCriteria = emptyList(),
                 ),
             )
         } else {
@@ -1253,11 +1254,24 @@ internal class AgentAppState(
         // 合并而不是覆盖：弹窗只交文本，已经核对通过的条目由文本匹配保留状态。
         val normalized = io.github.mangi.eta.ui.model.mergeGoalCriteria(lines, homeState.goalCriteria)
         if (homeState.goalText == text && homeState.goalCriteria == normalized) return
+        if (selectedConversationId == null) {
+            // 还没发送过的新会话没有会话行：旧实现只改内存 homeState 且不落库，
+            // 切走/重启后刚保存的目标就没了。保存目标是明确的持久化意图，
+            // 这里直接分配会话 id 落库，标题用目标首段（用户在列表里能认出这条会话）。
+            val conversationId = allocateConversationId()
+            selectedConversationId = conversationId
+            conversationTitles = conversationTitles + (conversationId to text.take(24))
+            conversationPaneState = conversationPaneState.copy(
+                recentOpenedIds = recentOpenedIds,
+                selectedConversationId = conversationId,
+            )
+        }
         updateCurrentConversation(
             homeState.copy(goalText = text, goalCriteria = normalized),
             updateTimestamp = false,
         )
-        if (selectedConversationId != null) persistConversations()
+        persistConversations()
+        refreshConversationSummaries()
     }
 
     /** 目标面板右上角叉号：清掉目标描述与目标步骤，保留 runMode——面板切回「尚未设定」。 */
@@ -3261,6 +3275,19 @@ internal class AgentAppState(
                         // 目标闸门要的「本轮开跑前目标是否已经成立」：目标与验收条件都有才算成立。
                         // 只有目标、没有验收条件仍是半成品，闸门继续挡，逼模型补齐（对齐 Nexo）。
                         goalEstablished = state.goalText.isNotBlank() && state.goalCriteria.isNotEmpty(),
+                        // 目标原文快照随 run 下发：Runtime 每 run 注入系统段，压缩后不丢。
+                        // 只在目标模式填，避免普通/计划 run 白占 Binder 预算。
+                        goalText = if (goalModeForRun) state.goalText else "",
+                        goalCriteriaJson = if (goalModeForRun) {
+                            PlanStepsCodec.encode(state.goalCriteria)
+                        } else {
+                            ""
+                        },
+                        goalStepsJson = if (goalModeForRun) {
+                            PlanStepsCodec.encode(state.goalSteps)
+                        } else {
+                            ""
+                        },
                         images = modelImages,
                         history = history,
                         handoff = AgentRuntimeWire.EntryHandoff(
@@ -4166,6 +4193,13 @@ internal class AgentAppState(
                 queuedMessages = state.queuedMessages,
                 messageEdit = state.messageEdit,
                 commandConfirm = state.commandConfirm,
+                // 占位状态本就带了元数据里的 runMode/计划/目标（buildPlaceholderState），
+                // 用户在补载完成前的手改必须接住，否则保存目标会被这层保护静默丢弃。
+                runMode = state.runMode,
+                planSteps = state.planSteps,
+                goalText = state.goalText,
+                goalSteps = state.goalSteps,
+                goalCriteria = state.goalCriteria,
             )
         } else {
             state
@@ -4376,28 +4410,9 @@ internal class AgentAppState(
         // 只有 messages / journal / history 是库里的真值；草稿、待发送图片、排队消息、
         // 编辑态这些都在内存里，补载必须原样留住，否则切会话会丢一次输入。
         val base = if (selectedConversationId == conversationId) homeState else placeholder
-        val merged = if (base == null) {
-            loaded
-        } else {
-            loaded.copy(
-                input = base.input.ifBlank { placeholderInput },
-                isStreaming = base.isStreaming,
-                isCompacting = base.isCompacting,
-                thinkingEnabled = base.thinkingEnabled,
-                reasoningEffort = base.reasoningEffort,
-                availableReasoningEfforts = base.availableReasoningEfforts,
-                pendingImages = base.pendingImages,
-                pendingFileReferences = base.pendingFileReferences,
-                queuedMessages = base.queuedMessages,
-                inputSyncVersion = base.inputSyncVersion,
-                messageEdit = base.messageEdit,
-                searchJump = base.searchJump,
-                resumableRun = base.resumableRun,
-                commandConfirm = base.commandConfirm,
-                inputResetToken = base.inputResetToken,
-                pendingMessageRefs = base.pendingMessageRefs,
-            )
-        }
+        // 合并口径抽到 mergeLoadedConversationState：补载期间用户手改的目标/计划/模式
+        // 必须盖过库里读到的旧值，否则刚保存的目标会被补载结果冲掉（编辑为空）。
+        val merged = mergeLoadedConversationState(loaded, base, placeholderInput)
         conversationsById = conversationsById + (conversationId to merged)
         conversationPersistence.markLoaded(
             conversationId,

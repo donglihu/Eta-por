@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 诊断与日志：崩溃记录内置查看 -->
+    <string name="diag_crash_tap_hint">点开看摘要</string>
+    <string name="diag_crash_view_hint">脱敏摘要（不含日志尾部）；复制即把这段文本放进剪贴板</string>
+    <string name="diag_crash_copy">复制脱敏摘要</string>
+    <string name="diag_crash_copied">已复制脱敏摘要</string>
+    <string name="diag_crash_close">关闭</string>
+    <string name="diag_crash_read_failed">这份崩溃记录读不出来</string>
+    <string name="diag_crash_label_time">时间</string>
+    <string name="diag_crash_label_exception">异常</string>
+    <string name="diag_crash_label_message">信息</string>
+    <string name="diag_crash_label_stack">调用栈摘要</string>
+    <string name="diag_crash_unknown">未知</string>
+    <string name="diag_crash_stack_truncated">…（调用栈已截断；全文请分享该记录或生成诊断包）</string>
+    <string name="diag_crash_stack_empty">（没有记录到调用栈）</string>
+</resources>

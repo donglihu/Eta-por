@@ -126,11 +126,11 @@ internal fun ConversationSidePaneScaffold(
                 }
             }
         }
-        val isRevealed by remember(paneDragState) {
-            derivedStateOf {
-                val offset = paneDragState.offset
-                !offset.isNaN() && offset > 0.5f
-            }
+        // offset 未就绪（锚点还没量出来）时回落到目标锚点：ConversationPaneState.isRevealed
+        // 已有这套口径，这里再抄一份「NaN 即未露出」会让初始/恢复为 Open 的侧栏
+        // 语义被 clearAndSetSemantics 清空（内容在、读屏与测试都看不见）。
+        val isRevealed by remember(paneState) {
+            derivedStateOf { paneState.isRevealed }
         }
         val panelListState = rememberLazyListState()
         val scope = rememberCoroutineScope()

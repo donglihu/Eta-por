@@ -912,10 +912,12 @@ internal object AgentToolErrorEnvelope {
             true to "重新提交完整参数后再调用；不要续写上一次的截断参数。"
         "RESOURCE_BUSY" ->
             true to "等待 retry_after_ms 后同参数重试一次；仍忙就换路径或告知用户。"
+        "PLAN_MODE_OFF", "GOAL_MODE_OFF" ->
+            true to "按 message 指明的当前模式工具改用 update_goal/update_plan，不要原样重发被拒的那个。"
         "TOOL_DISABLED" ->
             false to "该工具已被关闭，不要重试；告知用户在工具能力页打开，或改用其它可用工具。"
         "TOOL_NOT_ALLOWED_BY_EXPERT", "TOOL_NOT_ALLOWED_BY_POLICY", "REVIEW_TOOL_DENIED",
-        "PLAN_TOOL_DISABLED", "PLAN_MODE_OFF", "GOAL_TOOL_DISABLED" ->
+        "PLAN_TOOL_DISABLED", "GOAL_TOOL_DISABLED" ->
             false to "当前模式/策略不允许该调用，不要重试或换名绕过；改用允许的工具或如实告知用户。"
         "TOOL_GROUP_EMPTY", "MCP_TOOL_LIMIT_REACHED" ->
             false to "打开组或重试不会让该工具出现；换其它可用工具，或如实告知用户。"

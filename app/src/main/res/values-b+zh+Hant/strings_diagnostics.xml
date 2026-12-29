@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 診斷與日誌：崩潰記錄內建檢視 -->
+    <string name="diag_crash_tap_hint">點開看摘要</string>
+    <string name="diag_crash_view_hint">去敏摘要（不含日誌尾部）；複製即把這段文字放進剪貼簿</string>
+    <string name="diag_crash_copy">複製去敏摘要</string>
+    <string name="diag_crash_copied">已複製去敏摘要</string>
+    <string name="diag_crash_close">關閉</string>
+    <string name="diag_crash_read_failed">這份崩潰記錄讀不出來</string>
+    <string name="diag_crash_label_time">時間</string>
+    <string name="diag_crash_label_exception">異常</string>
+    <string name="diag_crash_label_message">訊息</string>
+    <string name="diag_crash_label_stack">呼叫堆疊摘要</string>
+    <string name="diag_crash_unknown">未知</string>
+    <string name="diag_crash_stack_truncated">…（呼叫堆疊已截斷；全文請分享該記錄或產生診斷包）</string>
+    <string name="diag_crash_stack_empty">（沒有記錄到呼叫堆疊）</string>
+</resources>

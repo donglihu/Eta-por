@@ -152,6 +152,13 @@ internal object Prefs {
         const val AGENT_RUNTIME_INSPECTOR_ENABLED = "agent_runtime_inspector_enabled"
 
         /**
+         * 计划模式「批准后执行」：交清单后暂停发确认卡，用户确认才执行副作用动作。
+         * 默认关＝交清单即执行的历史行为；现有用户已习惯该节奏，默认开启会让每轮
+         * 多一次打断（含连贯执行），所以由用户在设置里显式开启。
+         */
+        const val AGENT_PLAN_APPROVAL_REQUIRED = "agent_plan_approval_required"
+
+        /**
          * Magpie 本机网关「随 Eta 启动」：打开后 Eta 主进程启动时若 Magpie 已安装，
          * 自动启动网关。默认 `false`，只在 Magpie 设置页由用户显式开启。
          *
@@ -205,6 +212,8 @@ internal object Prefs {
             AGENT_VIRTUAL_DISPLAY_ENABLED to false,
             // 默认关：读取其他应用进程内存属于高权限能力，需用户在设置页显式开启并已授权 Root。
             AGENT_RUNTIME_INSPECTOR_ENABLED to false,
+            // 计划批准默认关：保持交清单即执行，开启后每轮清单需用户确认（见键注释）。
+            AGENT_PLAN_APPROVAL_REQUIRED to false,
             // 必须显式登记默认值：isEnabled 对未登记键回退 true，漏登记会让「降级」默认全开。
             OVERLAY_FLUID_DOWNGRADE to false,
         )
@@ -224,6 +233,7 @@ internal object Prefs {
             AGENT_MIND_PROACTIVE_NOTIFICATIONS_ENABLED,
             AGENT_VIRTUAL_DISPLAY_ENABLED,
             AGENT_RUNTIME_INSPECTOR_ENABLED,
+            AGENT_PLAN_APPROVAL_REQUIRED,
             // 「流体云通知降级」同口径：设置页写本地、reconcile 推送到 RemotePreferences，
             // hook 侧（vivo Copilot 进程）Prefs.fluidDowngradeEnabled 才读得到。
             OVERLAY_FLUID_DOWNGRADE,

@@ -112,6 +112,9 @@ internal class AgentLoop(
     )
     private var supplementIndex = initialSupplementIndex
 
+    /** 重复失败熔断（轻量版）：同工具同参数同错误码连败 3 次注入换方法提示。 */
+    private val failureCircuit = AgentToolFailureCircuit()
+
     /**
      * 每一轮定稿后的用量（每个 assistant 消息对应一轮请求）。
      *
@@ -311,10 +314,18 @@ internal class AgentLoop(
                 val outcomes = executeToolBatch(round, toolCalls, providerResponse.stopReason)
                 publishToolDuration(round, (SystemClock.elapsedRealtime() - batchStartedAt).coerceAtLeast(0))
                 outcomes.forEach { outcome ->
+                    val bounded = boundedToolResult(outcome)
+                    val circuitHint = failureCircuit.note(
+                        outcome.call.name, outcome.call.argumentsJson, outcome.result.content,
+                    )
                     appendMessage(
                         AgentConversationCodec.toolResultMessage(
                             outcome.call,
-                            boundedToolResult(outcome),
+                            if (circuitHint == null) {
+                                bounded
+                            } else {
+                                bounded.copy(content = withRepeatFailureHint(bounded.content, circuitHint))
+                            },
                         ),
                     )
                 }
@@ -386,6 +397,8 @@ internal class AgentLoop(
 
     private fun appendPendingSteeringMessage(): Boolean {
         val supplement = runController.pollSteeringMessage() ?: return false
+        // 用户补充指令是新一轮：重复失败计数清零，不拿上一轮的连败压新指令。
+        failureCircuit.reset()
         appendMessage(steeringMessage(supplement))
         context.userAppended()
         onUserTurnAppended?.invoke()
@@ -394,6 +407,7 @@ internal class AgentLoop(
 
     private fun appendPendingSteeringOrSeal(): Boolean {
         val supplement = runController.pollSteeringOrSeal() ?: return false
+        failureCircuit.reset()
         appendMessage(steeringMessage(supplement))
         context.userAppended()
         onUserTurnAppended?.invoke()
@@ -558,18 +572,31 @@ internal class AgentLoop(
             requestedCall.name, availableToolNames, disabledToolNames, expertAllowed, groupSession,
         )
         val toolCall = if (entry.name == requestedCall.name) requestedCall else requestedCall.copy(name = entry.name)
+        // 自动开组回路：模型按真名直调未打开组的工具是最常见的失败模式，
+        // 以前回 TOOL_GROUP_NOT_OPEN 让它先开组、下一轮再调，白付一整轮模型往返。
+        // 组加载只是 schema 预算机制、不是授权边界：目标工具在本轮语料内
+        // （目录裁剪后的可调用集合）时直接开组并同轮执行，后续计划/目标闸门、
+        // 专家/策略白名单、能力码、审批卡照常按真名把关。
+        var autoOpenedGroup: String? = null
         entry.rejection?.let { rejection ->
-            if (requestedCall.name.startsWith("mcp_", ignoreCase = true)) {
-                EtaTrace.log("tool.route", "entry=native_mcp code=${rejection.code}")
+            val opened = groupSession?.let { session ->
+                autoOpenGroupFor(session, toolCall.name, rejection.code)
             }
-            return rejectedToolOutcome(round, toolCall, rejection.code, rejection.message)
+            if (opened == null) {
+                if (requestedCall.name.startsWith("mcp_", ignoreCase = true)) {
+                    EtaTrace.log("tool.route", "entry=native_mcp code=${rejection.code}")
+                }
+                return rejectedToolOutcome(round, toolCall, rejection.code, rejection.message)
+            }
+            autoOpenedGroup = opened
         }
         val roundCall = if (toolCall.round == round) toolCall else toolCall.copy(round = round)
         // 按需加载：`tool_call` 必须在进入任何闸门之前还原成真实工具调用。
         // 解包放在这里（而不是 AgentLocalTools 里递归）是刻意的：计划模式、专家白名单、
         // 工具白名单、复盘白名单、能力码、资源域键、审批卡与逐工具开关看到的都必须是真名，
         // 否则等于给所有被禁工具开一条叫 tool_call 的通用后门。
-        val resolved = groupSession?.let { session ->
+        val session = groupSession
+        var resolved = session?.let { session ->
             // `tools_use_group` 必须先于解包处理：它自己不是转发，也不该落到 toolExecutor
             // （那里没有这个工具的分支，会回 UNKNOWN_TOOL）。
             if (roundCall.name == AgentToolGroupCatalog.USE_GROUP) {
@@ -589,6 +616,37 @@ internal class AgentLoop(
                 session.openedToolNames(),
             )
         } ?: AgentToolGroupCatalog.EffectiveCall.Direct(roundCall)
+        // 转发到未打开组同理：目标明确（Rejected 带 targetTool）时自动开组后
+        // 同轮重解包执行，不让模型为开组多跑一轮。被关掉/专家不允许的目标
+        // 不开组，并换回与 OFF 档一致的拒绝码（resolve 里组闸排在 disabled 之前）。
+        val forwardedRejection = resolved as? AgentToolGroupCatalog.EffectiveCall.Rejected
+        if (session != null && forwardedRejection?.targetTool != null) {
+            val target = checkNotNull(forwardedRejection.targetTool)
+            if (target in disabledToolNames) {
+                return rejectedToolOutcome(
+                    round, roundCall, "TOOL_DISABLED",
+                    "$target 已在工具能力页关闭，本次未执行；需要时先在该页重新打开，下一轮生效",
+                )
+            }
+            if (expertAllowed?.invoke(target) == false) {
+                return rejectedToolOutcome(
+                    round, roundCall, "TOOL_NOT_ALLOWED_BY_EXPERT",
+                    "$target 不在当前专家的工具集内，本轮未执行；要放宽请修改专家定义或取消召唤",
+                )
+            }
+            val opened = autoOpenGroupFor(session, target, forwardedRejection.code)
+            if (opened != null) {
+                autoOpenedGroup = opened
+                resolved = AgentToolGroupCatalog.resolve(
+                    roundCall,
+                    session.fullyOpenedGroups(),
+                    disabledToolNames,
+                    session.view,
+                    session.narrowedGroups(),
+                    session.openedToolNames(),
+                )
+            }
+        }
         var effective = when (resolved) {
             is AgentToolGroupCatalog.EffectiveCall.Direct -> roundCall
             is AgentToolGroupCatalog.EffectiveCall.Rejected -> {
@@ -614,7 +672,7 @@ internal class AgentLoop(
                     round = round,
                     toolCall = effective,
                     code = validation.code,
-                    message = validationError,
+                    message = validationError + autoOpenRetrySuffix(autoOpenedGroup),
                     retryable = validation.retryable,
                     nextStep = validation.nextStep,
                 )
@@ -656,7 +714,7 @@ internal class AgentLoop(
                     round = round,
                     toolCall = effective,
                     code = "INVALID_TOOL_ARGUMENTS",
-                    message = "工具参数不是合法的 JSON object",
+                    message = "工具参数不是合法的 JSON object" + autoOpenRetrySuffix(autoOpenedGroup),
                     retryable = true,
                     nextStep = "把 arguments 改成合法的 JSON object 字符串后重新调用；不要原样重发。",
                 )
@@ -706,10 +764,16 @@ internal class AgentLoop(
                 content = AgentToolErrorEnvelope.exceptionJson(throwable = throwable),
             )
         }
-        val notedResult = if (coercions.isEmpty()) {
+        val coercedResult = if (coercions.isEmpty()) {
             result
         } else {
             result.copy(content = withCoercionNote(result.content, coercions))
+        }
+        val openedGroup = autoOpenedGroup
+        val notedResult = if (openedGroup == null) {
+            coercedResult
+        } else {
+            coercedResult.copy(content = withAutoOpenNote(coercedResult.content, openedGroup))
         }
         if (notedResult.sensitive || AgentSensitiveToolPolicy.isSensitive(effective.name)) {
             sensitiveToolCallIds += effective.id
@@ -939,6 +1003,81 @@ internal class AgentLoop(
         if (result.sensitive) sensitiveToolCallIds += toolCall.id
         emitToolFinished(round, toolCall, result)
         return ToolOutcome(toolCall, result)
+    }
+
+    /**
+     * 自动打开目标工具所属组；成功（或本就已放行）返回组 id，否则 null 走原拒绝。
+     *
+     * 守卫缺一不可：
+     * 1. 只认组未开/未放行两类拒绝码，其余失败不靠开组解决；
+     * 2. 目标必须是延迟组工具，常驻/未知工具不开组；
+     * 3. 逐工具开关与专家白名单先行，被裁掉的工具不许借自动开组复活；
+     * 4. 目标必须在本轮搜索语料内——语料是目录裁剪后「这次真能调到」的集合，
+     *    能力不可用、被策略/复盘白名单裁掉的工具不在里面，自动开组不扩大可调用面。
+     *
+     * 窄放行档只放行这一个工具（与 tools_search 同口径），不整组解锁，
+     * 目录预算不因自动开组膨胀；整组档开整组，下一轮由 toolsForRound 转正下发，
+     * 与模型显式 tools_use_group 的成本完全一致。
+     */
+    private fun autoOpenGroupFor(
+        session: AgentToolGroupSession,
+        toolName: String,
+        rejectionCode: String,
+    ): String? {
+        if (rejectionCode != "TOOL_GROUP_NOT_OPEN" &&
+            rejectionCode != "TOOL_NOT_OPENED" &&
+            rejectionCode != "TOOL_NOT_AVAILABLE"
+        ) return null
+        val group = session.view.groupOf(toolName) ?: return null
+        if (group == AgentToolGroups.BASIC) return null
+        if (toolName in disabledToolNames) return null
+        if (expertAllowed?.invoke(toolName) == false) return null
+        if (toolSearchCorpus.none { it.name == toolName }) return null
+        if (session.isToolOpen(group, toolName)) return group
+        val rejection = if (toolSearchNarrowToHits) {
+            session.openTools(group, listOf(toolName))
+        } else {
+            session.open(group)
+        }
+        if (rejection != null) return null
+        EtaTrace.log("perf.tools.auto_open", "group=$group tool=$toolName narrow=$toolSearchNarrowToHits")
+        return group
+    }
+
+    /** 自动开组后参数仍不合法时的尾注：组已开，改好参数立即重试同一调用。 */
+    private fun autoOpenRetrySuffix(group: String?): String =
+        if (group == null) "" else "（组 $group 已自动打开，修正参数后立即重试同一调用即可，无需再开组。）"
+
+    /**
+     * 自动开组回执注记：JSON 结果加字段、非 JSON 附一行。
+     * 文案不宣称执行成功——结果本身可能是闸门拒绝，模型按结果判读；
+     * 只交代「组已打开、下一轮直调、失败改好后重试同一调用」。
+     */
+    private fun withAutoOpenNote(content: String, group: String): String {
+        val note = "组 $group 已自动打开，本次调用已同轮按直调处理（结果见上）；" +
+            "下一轮该组工具将直接下发，无需 tools_use_group/tool_call。" +
+            "若上为失败，按失败原因修正后立即重试同一调用。"
+        val parsed = runCatching { JSONObject(content) }.getOrNull()
+        return if (parsed != null) {
+            parsed.put("_eta_auto_opened_group", group)
+                .put("_eta_auto_open_note", note)
+                .toString()
+        } else {
+            content + "\n[工具组已自动打开] " + note
+        }
+    }
+
+    /** 重复失败熔断提示注入：JSON 结果加字段并并入 next_step，非 JSON 附一行。 */
+    private fun withRepeatFailureHint(content: String, hint: String): String {
+        val parsed = runCatching { JSONObject(content) }.getOrNull()
+        return if (parsed != null) {
+            val nextStep = parsed.optString("next_step")
+            parsed.put("_eta_repeat_failure", hint)
+            if (nextStep.isNotBlank()) parsed.put("next_step", "$nextStep $hint")
+            parsed.toString()
+        } else {
+            content + "\n" + hint
+        }
     }
 
     /**

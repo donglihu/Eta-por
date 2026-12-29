@@ -20,6 +20,12 @@ internal object PlanModePolicy {
     /** 计划未提交就想动手时的错误码，模型据此自我纠正。 */
     const val CODE_PLAN_REQUIRED_FIRST = "PLAN_REQUIRED_FIRST"
 
+    /** 清单已交但用户还没批准就想动手时的错误码（「批准后执行」开启时）。 */
+    const val CODE_PLAN_AWAITING_APPROVAL = "PLAN_AWAITING_APPROVAL"
+
+    /** 计划清单步数上限：与目标步骤同口径，超出截断并在工具结果里回告模型。 */
+    const val MAX_PLAN_STEPS = 40
+
     /**
      * 按前缀识别的只读工具。
      *
@@ -72,4 +78,10 @@ internal object PlanModePolicy {
         "Plan 模式：本轮还没提交计划清单，$toolName 未执行。" +
             "先用 $PLAN_TOOL_NAME 提交完整计划清单（一步一句话，写清交付结果与验收点），" +
             "再按清单逐项执行并回写状态。"
+
+    /** 清单已交但未获批准时被拦下的统一回复：只读可继续，副作用必须等用户确认。 */
+    fun planAwaitingApprovalMessage(toolName: String): String =
+        "Plan 模式（批准后执行）：计划清单已提交但用户尚未确认，$toolName 未执行。" +
+            "不要换方式绕过，也不要重复提交同一份清单刷确认卡；" +
+            "可以继续只读查询，或停下等用户在确认卡上选择「确认执行 / 修改计划」。"
 }

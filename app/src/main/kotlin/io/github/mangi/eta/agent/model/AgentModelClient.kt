@@ -13,6 +13,9 @@ import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import io.github.mangi.eta.agent.tool.AgentToolRequirements
 import io.github.mangi.eta.agent.tool.GoalModePolicy
+import io.github.mangi.eta.agent.tool.GoalRunContext
+import io.github.mangi.eta.agent.tool.PlanApprovalOutcome
+import io.github.mangi.eta.agent.tool.PlanListNormalizer
 import io.github.mangi.eta.agent.tool.PlanModePolicy
 import io.github.mangi.eta.core.StableLogType
 import io.github.mangi.eta.core.safeLogType
@@ -175,6 +178,17 @@ internal object AgentModelClient {
          * MCP schema 不再每轮全量进请求，只有已打开的 `mcp:<server>` 组才下发。
          */
         mcpProjection: McpToolProjection? = null,
+        /**
+         * 开跑时已成立的目标快照（目标模式主 run 由 Runtime 传入）：原文+criteria+当前步骤
+         * 每 run 注入系统段，压缩不丢。null 表示本 run 无目标可注入。
+         */
+        goalContext: GoalRunContext? = null,
+        /**
+         * 「批准后执行」确认通道：非 null 时计划清单提交后暂停发确认卡等用户选择，
+         * 批准前副作用工具被计划闸门挡住。null（默认）＝交清单即执行的历史行为；
+         * 是否启用由调用方按设置决定，这里只执行契约。
+         */
+        planApprovalRequester: ((stepsJson: String) -> PlanApprovalOutcome)? = null,
         onEvent: (AgentEvent) -> Unit = {}
     ): ModelResponse.Text {
         config.validate()
@@ -454,6 +468,13 @@ internal object AgentModelClient {
         // 目标闸门：目标模式下本轮还没有「目标 + 验收条件」时，除 update_goal 外一律拒绝。
         // 对齐 Nexo 的建目标流程——GOAL 模式下先 status，没有目标就归纳用户意图 create，
         // 且 completion_criteria 必须非空；只靠提示词会出现「选了目标模式但面板一直空」。
+        // 目标原文段只渲染一次：首轮组装、系统段计数、能力变化重建三处必须用同一份字节，
+        // 否则 systemCount 对不上、压缩/裁剪的保护边界会错位。
+        val goalContextText = if (initialCapabilities.goalMode && !rewriteReply && !compactOnly) {
+            goalContext?.render().orEmpty()
+        } else {
+            ""
+        }
         val goalGateActive = initialCapabilities.goalMode && goalToolsEnabled && !rewriteReply && !compactOnly
         val goalGate = io.github.mangi.eta.agent.tool.GoalGate(
             active = goalGateActive,
@@ -491,6 +512,7 @@ internal object AgentModelClient {
             groupIndex = groupIndex,
             availableToolNames = initialToolNames,
             extraSystemContext = extraSystemContext,
+            goalContext = goalContextText,
         )
         if (rewriteReply) {
             messages.put(messages.length() - 1, AgentConversationCodec.userTextMessage(
@@ -509,7 +531,7 @@ internal object AgentModelClient {
         val transcript = JSONArray()
         // 旧 history 中的无效消息可能在组装时被跳过，系统边界不能由 history 条数倒推。
         val systemCount = AgentPromptBuilder.buildSystemMessages(
-            config, skillContext, memoryContext, initialCapabilities.rootAvailable, roleplayContext, executionContext, initialCapabilities.virtualScreenEnabled, initialCapabilities.virtualScreenFallbackEnabled, customization, initialCapabilities.planMode, initialCapabilities.goalMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, initialToolNames, extraSystemContext,
+            config, skillContext, memoryContext, initialCapabilities.rootAvailable, roleplayContext, executionContext, initialCapabilities.virtualScreenEnabled, initialCapabilities.virtualScreenFallbackEnabled, customization, initialCapabilities.planMode, initialCapabilities.goalMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, initialToolNames, extraSystemContext, goalContextText,
         ).length()
         val tools = initialTools
         // 只在请求侧丢最老轮次：数据库与界面一条不删；系统提示、记忆与当前输入永不裁。
@@ -552,7 +574,7 @@ internal object AgentModelClient {
                 // 重建时技能索引判据要跟「这一轮下发的目录」走：Root 授权变化可能让
                 // skills_read 一起进出目录，拿首轮的名字集合会把索引和目录重新拆开。
                 val systemMessages = AgentPromptBuilder.buildSystemMessages(
-                    config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext, executionContext, capabilities.virtualScreenEnabled, capabilities.virtualScreenFallbackEnabled, customization, capabilities.planMode, capabilities.goalMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, toolNames(nextTools), extraSystemContext,
+                    config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext, executionContext, capabilities.virtualScreenEnabled, capabilities.virtualScreenFallbackEnabled, customization, capabilities.planMode, capabilities.goalMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, toolNames(nextTools), extraSystemContext, goalContextText,
                 )
                 for (index in 0 until systemMessages.length()) {
                     messages.put(index, systemMessages.getJSONObject(index))
@@ -576,7 +598,10 @@ internal object AgentModelClient {
         // 只在「plan 模式 + 主会话 + 正常对话」时生效；重写回复、压缩、子代理都不参与。
         // 它不裁剪工具目录——工具照常声明，只是把「先计划」从口头约定变成确定性行为。
         val planGateActive = initialCapabilities.planMode && planToolsEnabled && !rewriteReply && !compactOnly
-        val planGate = io.github.mangi.eta.agent.tool.PlanGate(active = planGateActive)
+        val planGate = io.github.mangi.eta.agent.tool.PlanGate(
+            active = planGateActive,
+            approvalRequired = planGateActive && planApprovalRequester != null,
+        )
         // 运行中用户补发指令＝新的一轮：重新武装闸门。
         // 以前闸门一个 run 只武装一次，第二轮起的插话都会绕过「先计划」直接动手，
         // 表现就是「开着 Plan 模式，多轮对话后不生效」。
@@ -617,17 +642,103 @@ internal object AgentModelClient {
                         ToolResult(
                             AgentToolErrorEnvelope.json(
                                 "PLAN_MODE_OFF",
-                                "本次运行未启用计划模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
-                                    "直接按用户要求推进任务，不要输出计划清单，也不要用文字代替清单。",
+                                if (initialCapabilities.goalMode) {
+                                    "本次运行是目标模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
+                                        "改用 ${GoalModePolicy.GOAL_TOOL_NAME} 提交目标、验收条件与步骤，" +
+                                        "不要再调 ${PlanModePolicy.PLAN_TOOL_NAME}。"
+                                } else if (goalToolsEnabled) {
+                                    "本次运行未启用计划模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
+                                        "直接按用户要求推进任务，不要输出计划清单；" +
+                                        "如确需长程目标清单，可用目录里声明的 ${GoalModePolicy.GOAL_TOOL_NAME}。"
+                                } else {
+                                    "本次运行未启用计划模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
+                                        "直接按用户要求推进任务，不要输出计划清单，也不要用文字代替清单。"
+                                },
                             ),
                         )
                     } else {
                         val published = publishPlan(call, onEvent)
-                        // 只有真的收下计划才放闸；参数不合法要让模型继续被挡，先修好清单。
-                        val accepted = runCatching { JSONObject(published.content) }
-                            .getOrNull()?.optBoolean("ok") == true
-                        if (accepted) planGate.onPlanAccepted()
-                        published
+                        // 只有真的收下计划才算提交；参数不合法要让模型继续被挡，先修好清单。
+                        val publishedJson = runCatching { JSONObject(published.content) }.getOrNull()
+                        val accepted = publishedJson?.optBoolean("ok") == true
+                        if (!accepted || publishedJson == null) {
+                            published
+                        } else {
+                            planGate.onPlanAccepted()
+                            val requester = planApprovalRequester
+                            if (requester == null || !planGate.awaitingApproval) {
+                                // 未开批准模式（或本轮已批准后的状态回写）：交清单即执行。
+                                ToolResult(
+                                    publishedJson.put("approved", true).toString(),
+                                    published.images,
+                                    published.sensitive,
+                                    published.command,
+                                )
+                            } else {
+                                val stepsJson = publishedJson.optJSONArray("steps")?.toString().orEmpty()
+                                if (!planGate.needsApproval(stepsJson)) {
+                                    // 同一份清单已问过且未获批准：不重复刷卡，明确告诉模型在等什么。
+                                    ToolResult(
+                                        publishedJson
+                                            .put("approved", false)
+                                            .put(
+                                                "message",
+                                                "计划已提交但尚未获用户批准（同一份清单已发过确认卡）。" +
+                                                    "不要执行副作用动作，不要原样重交；等用户确认，或修改清单后重新提交。",
+                                            )
+                                            .toString(),
+                                        published.images,
+                                        published.sensitive,
+                                        published.command,
+                                    )
+                                } else {
+                                    planGate.markApprovalRequested(stepsJson)
+                                    // 阻塞等用户在确认卡上选择（现有 ask 通道）；等待期间
+                                    // 副作用工具仍被闸门挡住，只读工具不受影响。
+                                    when (val outcome = requester(stepsJson)) {
+                                        PlanApprovalOutcome.Approved -> {
+                                            planGate.onPlanApproved()
+                                            ToolResult(
+                                                publishedJson
+                                                    .put("approved", true)
+                                                    .put("message", "用户已确认执行。按计划清单逐项推进并回写状态。")
+                                                    .toString(),
+                                                published.images,
+                                                published.sensitive,
+                                                published.command,
+                                            )
+                                        }
+                                        is PlanApprovalOutcome.Revise -> ToolResult(
+                                            publishedJson
+                                                .put("approved", false)
+                                                .put(
+                                                    "message",
+                                                    "用户要求修改计划，尚未批准执行。反馈：" + outcome.feedback +
+                                                        "。按反馈修改清单后用 update_plan 重新提交，批准前不要执行副作用动作。",
+                                                )
+                                                .toString(),
+                                            published.images,
+                                            published.sensitive,
+                                            published.command,
+                                        )
+                                        is PlanApprovalOutcome.Unavailable -> ToolResult(
+                                            publishedJson
+                                                .put("approved", false)
+                                                .put(
+                                                    "message",
+                                                    "计划尚未获用户批准（" + outcome.reason + "）。" +
+                                                        "不要执行副作用动作，不要重复提交同一份清单刷卡；" +
+                                                        "可继续只读查询，或停下说明在等用户确认。",
+                                                )
+                                                .toString(),
+                                            published.images,
+                                            published.sensitive,
+                                            published.command,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else if (call.name == GoalModePolicy.GOAL_TOOL_NAME) {
                     // 与 update_plan 同两道门，但各自独立判定：目标模式不参与计划闸门，
@@ -637,6 +748,17 @@ internal object AgentModelClient {
                             AgentToolErrorEnvelope.json(
                                 GoalModePolicy.CODE_GOAL_TOOL_DISABLED,
                                 GoalModePolicy.goalToolDisabledMessage(),
+                            ),
+                        )
+                    } else if (initialCapabilities.planMode && !initialCapabilities.goalMode) {
+                        // 目录侧本就不声明 update_goal（计划/目标互斥），这里是硬调的兜底：
+                        // 与 update_plan 的 PLAN_MODE_OFF 对称，指路回计划工具。
+                        ToolResult(
+                            AgentToolErrorEnvelope.json(
+                                GoalModePolicy.CODE_GOAL_MODE_OFF,
+                                "本次运行是计划模式，${GoalModePolicy.GOAL_TOOL_NAME} 未执行；" +
+                                    "改用 ${PlanModePolicy.PLAN_TOOL_NAME} 提交完整计划清单并回写状态，" +
+                                    "不要再调 ${GoalModePolicy.GOAL_TOOL_NAME}。",
                             ),
                         )
                     } else {
@@ -659,12 +781,20 @@ internal object AgentModelClient {
                         ),
                     )
                 } else if (!planGate.allowsTool(call.name)) {
-                    // Plan 模式首步：先给清单，别先动手。拒绝理由写清楚，模型下一轮就会改走 update_plan。
+                    // Plan 模式首步：先给清单，别先动手；清单已交但未批准时换批准文案，
+                    // 否则模型会以为清单没交成、反复重交刷确认卡。
                     ToolResult(
-                        AgentToolErrorEnvelope.json(
-                            PlanModePolicy.CODE_PLAN_REQUIRED_FIRST,
-                            PlanModePolicy.planRequiredFirstMessage(call.name),
-                        ),
+                        if (planGate.awaitingApproval) {
+                            AgentToolErrorEnvelope.json(
+                                PlanModePolicy.CODE_PLAN_AWAITING_APPROVAL,
+                                PlanModePolicy.planAwaitingApprovalMessage(call.name),
+                            )
+                        } else {
+                            AgentToolErrorEnvelope.json(
+                                PlanModePolicy.CODE_PLAN_REQUIRED_FIRST,
+                                PlanModePolicy.planRequiredFirstMessage(call.name),
+                            )
+                        },
                     )
                 } else if (activeExpert != null && activeExpert.restrictsTools &&
                     call.name == AgentExpertToolCatalog.TOOL_NAME &&
@@ -788,17 +918,14 @@ internal object AgentModelClient {
                 AgentToolErrorEnvelope.json("PLAN_STEPS_MISSING", "缺少 steps 数组，计划未更新"),
             )
         }
-        val normalized = JSONArray()
-        for (index in 0 until steps.length()) {
-            val item = steps.optJSONObject(index) ?: continue
-            val text = item.optString("text").ifBlank { item.optString("step") }.trim()
-            if (text.isEmpty()) continue
-            normalized.put(
-                JSONObject()
-                    .put("text", text.take(MAX_PLAN_STEP_CHARS))
-                    .put("status", item.optString("status")),
-            )
-        }
+        // 去重 + 40 步封顶 + 状态归一（五态）；截断/合并量必须回告，不能静默丢步。
+        val result = PlanListNormalizer.normalize(
+            array = steps,
+            maxItems = PlanModePolicy.MAX_PLAN_STEPS,
+            maxTextChars = MAX_PLAN_STEP_CHARS,
+            textKeys = listOf("text", "step"),
+        )
+        val normalized = result.items
         if (normalized.length() == 0) {
             return ToolResult(
                 AgentToolErrorEnvelope.json("PLAN_STEPS_EMPTY", "计划步骤为空，计划未更新"),
@@ -808,8 +935,15 @@ internal object AgentModelClient {
         onEvent(AgentEvent.PlanUpdated(payload))
         return ToolResult(
             JSONObject().put("ok", true).put("count", normalized.length())
+                .put("submitted_count", result.submitted)
+                .put("truncated_count", result.truncated)
+                .put("duplicate_count", result.duplicatesDropped)
                 .put("steps", normalized)
-                .put("message", "计划已更新并显示在会话框上方；按计划清单继续推进。")
+                .put(
+                    "message",
+                    "计划已更新并显示在会话框上方；按计划清单继续推进。" +
+                        (result.notice?.let { "注意：$it。" } ?: ""),
+                )
                 .toString(),
         )
     }
@@ -846,36 +980,27 @@ internal object AgentModelClient {
             )
         }
         val steps = root.optJSONArray("steps") ?: root.optJSONObject("goal")?.optJSONArray("steps")
-        val normalized = JSONArray()
-        for (index in 0 until (steps?.length() ?: 0)) {
-            val item = steps?.optJSONObject(index) ?: continue
-            if (normalized.length() >= GoalModePolicy.MAX_GOAL_STEPS) break
-            val text = item.optString("text").ifBlank { item.optString("step") }.trim()
-            if (text.isEmpty()) continue
-            normalized.put(
-                JSONObject()
-                    .put("text", text.take(MAX_PLAN_STEP_CHARS))
-                    .put("status", item.optString("status")),
-            )
-        }
+        // 与计划清单同一归一口径：去重、封顶、状态归一，丢弃量回告模型。
+        val stepsResult = PlanListNormalizer.normalize(
+            array = steps,
+            maxItems = GoalModePolicy.MAX_GOAL_STEPS,
+            maxTextChars = MAX_PLAN_STEP_CHARS,
+            textKeys = listOf("text", "step"),
+        )
+        val normalized = stepsResult.items
         val payload = normalized.toString()
         // 验收条件与步骤同构：文本 + 可选状态。用户手填时状态留空＝尚未验收，
         // 模型回写时必须原样带回已完成的条目标记，否则一次更新会把验收进度清零。
         // 对齐 Nexo：每次建/改目标都必须连验收条件一起提交（没有判据的目标不允许存在），
         // 所以这里不再有「没带就保留旧值」的分支——少了 criteria 直接在上面判空里拒绝。
         val criteriaArray = root.optJSONArray("criteria")
-        val criteria = JSONArray()
-        for (index in 0 until (criteriaArray?.length() ?: 0)) {
-            val item = criteriaArray?.optJSONObject(index) ?: continue
-            if (criteria.length() >= GoalModePolicy.MAX_GOAL_CRITERIA) break
-            val text = item.optString("text").ifBlank { item.optString("criterion") }.trim()
-            if (text.isEmpty()) continue
-            criteria.put(
-                JSONObject()
-                    .put("text", text.take(GoalModePolicy.MAX_GOAL_CRITERION_CHARS))
-                    .put("status", item.optString("status")),
-            )
-        }
+        val criteriaResult = PlanListNormalizer.normalize(
+            array = criteriaArray,
+            maxItems = GoalModePolicy.MAX_GOAL_CRITERIA,
+            maxTextChars = GoalModePolicy.MAX_GOAL_CRITERION_CHARS,
+            textKeys = listOf("text", "criterion"),
+        )
+        val criteria = criteriaResult.items
         // 对齐 Nexo 的 goal_manage(create)：建/更新目标必须同时给出验收条件，
         // 否则「完成」没有可核对的判据，模型很容易把「做了一部分」当成做完。
         if (criteria.length() == 0) {
@@ -894,11 +1019,21 @@ internal object AgentModelClient {
                 escalateToGoal = escalateToGoal,
             ),
         )
+        val notices = listOfNotNull(
+            stepsResult.notice?.let { "步骤：$it" },
+            criteriaResult.notice?.let { "验收条件：$it" },
+        )
         return ToolResult(
             JSONObject().put("ok", true).put("goal", goal).put("count", normalized.length())
                 .put("steps", normalized)
                 .put("criteria", criteria)
-                .put("message", "目标已更新并显示在会话框上方；按目标与验收条件继续推进。")
+                .put("truncated_count", stepsResult.truncated + criteriaResult.truncated)
+                .put("duplicate_count", stepsResult.duplicatesDropped + criteriaResult.duplicatesDropped)
+                .put(
+                    "message",
+                    "目标已更新并显示在会话框上方；按目标与验收条件继续推进。" +
+                        if (notices.isEmpty()) "" else "注意：" + notices.joinToString("；") + "。",
+                )
                 .toString(),
         )
     }

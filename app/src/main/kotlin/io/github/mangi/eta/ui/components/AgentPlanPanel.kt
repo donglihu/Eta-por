@@ -395,6 +395,23 @@ internal fun AgentPlanPanel(
                     Spacer(modifier = Modifier.width(10.dp))
                     ProgressBadge(done = done, total = steps.size)
                 }
+                // run 已结束但验收没全过：标题行显式标未完成 x/y，折叠态也看得见，
+                // 不能让模型一句「已完成」把没验收的条目盖过去。跳过视为已了结不计。
+                if (goalMode && !isRunning && criteria.isNotEmpty() &&
+                    criteria.any { !it.isSettled }
+                ) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.chat_goal_criteria_unfinished,
+                            criteria.count { it.isDone },
+                            criteria.size,
+                        ),
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.error,
+                        maxLines = 1,
+                    )
+                }
                 if (!expanded) {
                     // 折叠态只留一行摘要：目标模式显示目标本身（这轮到底在冲什么），
                     // 计划模式显示当前步骤。去掉「有步骤才显示」的限制——目标模式下
@@ -514,10 +531,11 @@ private fun PlanStepRow(
     val markerColor = when {
         step.isDone -> MiuixTheme.colorScheme.primary
         step.isActive -> MiuixTheme.colorScheme.primary
+        step.isBlocked -> MiuixTheme.colorScheme.error
         else -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
     }
     val textColor = when {
-        step.isDone -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+        step.isDone || step.isSkipped -> MiuixTheme.colorScheme.onSurfaceVariantSummary
         else -> MiuixTheme.colorScheme.onSurface
     }
     Row(
@@ -562,7 +580,13 @@ private fun PlanStepRow(
             style = MiuixTheme.textStyles.body2,
             color = textColor,
         )
-        if (showActiveBadge) {
+        val badgeText = when {
+            showActiveBadge -> stringResource(R.string.chat_plan_step_active)
+            step.isBlocked -> stringResource(R.string.chat_plan_step_blocked)
+            step.isSkipped -> stringResource(R.string.chat_plan_step_skipped)
+            else -> null
+        }
+        if (badgeText != null) {
             Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier
@@ -572,9 +596,13 @@ private fun PlanStepRow(
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.chat_plan_step_active),
+                    text = badgeText,
                     style = MiuixTheme.textStyles.footnote2,
-                    color = MiuixTheme.colorScheme.primary,
+                    color = if (step.isBlocked) {
+                        MiuixTheme.colorScheme.error
+                    } else {
+                        MiuixTheme.colorScheme.primary
+                    },
                 )
             }
         }
@@ -617,16 +645,20 @@ private fun GoalCriteriaSection(criteria: List<PlanStepUi>) {
     }
 }
 
-/** 一条验收条件：通过＝实心点 + 降色，未通过＝空心环 + 正文色。 */
+/** 一条验收条件：通过＝实心点 + 降色，未通过＝空心环 + 正文色；受阻/跳过带文字标。 */
 @Composable
 private fun GoalCriteriaRow(index: Int, item: PlanStepUi) {
     val passed = item.isDone
-    val markerColor = if (passed) {
-        MiuixTheme.colorScheme.primary
-    } else {
-        MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
+    val markerColor = when {
+        passed -> MiuixTheme.colorScheme.primary
+        item.isBlocked -> MiuixTheme.colorScheme.error
+        else -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
     }
-    val textColor = if (passed) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onSurface
+    val textColor = if (passed || item.isSkipped) {
+        MiuixTheme.colorScheme.onSurfaceVariantSummary
+    } else {
+        MiuixTheme.colorScheme.onSurface
+    }
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Text(
             text = "$index.",
@@ -658,5 +690,20 @@ private fun GoalCriteriaRow(index: Int, item: PlanStepUi) {
             style = MiuixTheme.textStyles.body2,
             color = textColor,
         )
+        if (item.isBlocked || item.isSkipped) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(
+                    if (item.isBlocked) R.string.chat_plan_step_blocked
+                    else R.string.chat_plan_step_skipped,
+                ),
+                style = MiuixTheme.textStyles.footnote2,
+                color = if (item.isBlocked) {
+                    MiuixTheme.colorScheme.error
+                } else {
+                    MiuixTheme.colorScheme.onSurfaceVariantSummary
+                },
+            )
+        }
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Dashboard
@@ -585,6 +586,8 @@ private fun SettingsPageContent(
                     EtaPreferenceDivider()
                     RuntimeInspectorPref()
                     EtaPreferenceDivider()
+                    PlanApprovalPref()
+                    EtaPreferenceDivider()
                     EtaArrowPreference(
                         title = stringResource(R.string.route_subagents),
                         startAction = {
@@ -1045,6 +1048,34 @@ private fun RuntimeInspectorPref() {
             }
         },
         startAction = { EtaPreferenceIcon(icon = Icons.Rounded.Visibility) },
+    )
+}
+
+/**
+ * 计划模式「批准后执行」：默认关（交清单即执行的历史行为）；
+ * 开启后每轮清单提交先发确认卡，用户确认才执行副作用动作。
+ */
+@Composable
+private fun PlanApprovalPref() {
+    val agentPrefs = remember { Prefs.localAgentPreferences() }
+    val key = Prefs.Keys.AGENT_PLAN_APPROVAL_REQUIRED
+    val default = Prefs.Keys.BOOLEAN_DEFAULTS[key] ?: false
+    var enabled by remember(agentPrefs) {
+        mutableStateOf(agentPrefs?.getBoolean(key, default) ?: default)
+    }
+    EtaSwitchPreference(
+        title = stringResource(R.string.plan_approval_title),
+        summary = stringResource(R.string.plan_approval_summary),
+        checked = enabled,
+        enabled = agentPrefs != null,
+        onCheckedChange = { value ->
+            val target = agentPrefs ?: return@EtaSwitchPreference
+            if (target.edit().putBoolean(key, value).commit()) {
+                enabled = value
+                Prefs.reconcileAgentPreferences(EtaApp.serviceInstance)
+            }
+        },
+        startAction = { EtaPreferenceIcon(icon = Icons.Rounded.CheckBox) },
     )
 }
 

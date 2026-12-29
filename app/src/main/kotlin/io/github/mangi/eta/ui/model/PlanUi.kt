@@ -17,11 +17,19 @@ internal data class PlanStepUi(
 ) {
     val isDone: Boolean get() = status == PLAN_STEP_DONE
     val isActive: Boolean get() = status == PLAN_STEP_ACTIVE
+    val isBlocked: Boolean get() = status == PLAN_STEP_BLOCKED
+    val isSkipped: Boolean get() = status == PLAN_STEP_SKIPPED
+
+    /** 已了结：完成或明确跳过，不再计入未完成；受阻仍算未完成。 */
+    val isSettled: Boolean get() = isDone || isSkipped
 }
 
-internal const val PLAN_STEP_PENDING = "pending"
-internal const val PLAN_STEP_ACTIVE = "in_progress"
-internal const val PLAN_STEP_DONE = "done"
+// 五态口径与 agent 层共用一份（PlanStepStatus），这里只做 UI 侧别名，避免两处漂移。
+internal const val PLAN_STEP_PENDING = io.github.mangi.eta.agent.tool.PlanStepStatus.PENDING
+internal const val PLAN_STEP_ACTIVE = io.github.mangi.eta.agent.tool.PlanStepStatus.ACTIVE
+internal const val PLAN_STEP_DONE = io.github.mangi.eta.agent.tool.PlanStepStatus.DONE
+internal const val PLAN_STEP_BLOCKED = io.github.mangi.eta.agent.tool.PlanStepStatus.BLOCKED
+internal const val PLAN_STEP_SKIPPED = io.github.mangi.eta.agent.tool.PlanStepStatus.SKIPPED
 
 /**
  * 计划面板的四种整体状态。
@@ -47,9 +55,10 @@ internal enum class PlanPanelState {
 /** 计划面板状态的唯一判定入口；面板渲染与单测共用这一份口径。 */
 internal fun planPanelState(steps: List<PlanStepUi>, isRunning: Boolean): PlanPanelState {
     if (steps.isEmpty()) return PlanPanelState.ENDED
-    if (steps.all { it.isDone }) return PlanPanelState.DONE
+    // 全部完成或明确跳过才算 DONE：只跳过不完成也已了结，不能永远停在「已结束」。
+    if (steps.all { it.isSettled }) return PlanPanelState.DONE
     if (!isRunning) return PlanPanelState.ENDED
-    val started = steps.any { it.isDone || it.isActive }
+    val started = steps.any { it.isDone || it.isActive || it.isBlocked }
     return if (started) PlanPanelState.EXECUTING else PlanPanelState.PLANNING
 }
 
@@ -62,24 +71,19 @@ internal fun planPanelState(steps: List<PlanStepUi>, isRunning: Boolean): PlanPa
 internal fun planFocusStep(steps: List<PlanStepUi>): PlanStepUi? {
     if (steps.isEmpty()) return null
     steps.firstOrNull { it.isActive }?.let { return it }
-    steps.firstOrNull { !it.isDone }?.let { return it }
+    // 跳过的步骤不占焦点；受阻的仍是当前卡点，要能一眼看到。
+    steps.firstOrNull { !it.isSettled }?.let { return it }
     return steps.last()
 }
 
-private val KNOWN_STATUS = setOf(PLAN_STEP_PENDING, PLAN_STEP_ACTIVE, PLAN_STEP_DONE)
-
-/** 状态归一：模型给 `completed`、`doing`、`todo` 这类近义词时统一成三种。 */
-internal fun normalizePlanStepStatus(raw: String?): String {
-    val value = raw.orEmpty().trim().lowercase()
-    if (value in KNOWN_STATUS) return value
-    return when {
-        value.contains("done") || value.contains("complete") || value.contains("finish") ||
-            value.contains("success") || value == "ok" || value == "1" -> PLAN_STEP_DONE
-        value.contains("progress") || value.contains("active") || value.contains("doing") ||
-            value.contains("running") || value.contains("current") || value == "2" -> PLAN_STEP_ACTIVE
-        else -> PLAN_STEP_PENDING
-    }
-}
+/**
+ * 状态归一：与 agent 层共用 [io.github.mangi.eta.agent.tool.PlanStepStatus.normalize]。
+ *
+ * 旧实现 contains("done") 会把 not_done / undone / 未完成误判成已完成，
+ * 且没有 blocked / skipped 两态，受阻与跳过只能伪装成 pending。
+ */
+internal fun normalizePlanStepStatus(raw: String?): String =
+    io.github.mangi.eta.agent.tool.PlanStepStatus.normalize(raw)
 
 /** 计划清单的 JSON 编解码：工具结果、事件载荷与数据库列共用同一份口径。 */
 internal object PlanStepsCodec {

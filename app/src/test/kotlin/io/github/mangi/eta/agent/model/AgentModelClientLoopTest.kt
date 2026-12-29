@@ -151,6 +151,168 @@ class AgentModelClientLoopTest {
     }
 
     @Test
+    fun directCallToUnopenedGroupToolAutoOpensAndExecutesSameRound() {
+        val executed = mutableListOf<String>()
+        val roundToolNames = mutableListOf<List<String>>()
+        val roundMessages = mutableListOf<String>()
+        fun record(request: ProviderRequest) {
+            roundToolNames += (0 until request.tools.length()).map {
+                request.tools.getJSONObject(it).getJSONObject("function").getString("name")
+            }
+            roundMessages += request.messages.toString()
+        }
+        val provider = ScriptedProvider(listOf(
+            { request, _ ->
+                record(request)
+                // 首轮目录里没有 tap（screen 组未打开），只有开组入口。
+                assertFalse("tap" in roundToolNames.last())
+                assertTrue(AgentToolGroupCatalog.USE_GROUP in roundToolNames.last())
+                assistant(
+                    finishReason = "tool_calls",
+                    toolCalls = listOf(toolCall(
+                        "tap-1", "tap",
+                        """{"x":500,"y":800,"coordinate_space":"normalized"}""",
+                    )),
+                )
+            },
+            { request, _ ->
+                record(request)
+                assistant(content = "完成", finishReason = "stop")
+            },
+        ))
+        AgentModelClient.complete(
+            config = modelConfig(), prompt = "做个小任务", provider = provider,
+            toolGroupLoading = true,
+            toolExecutor = AgentModelClient.ToolExecutor { call ->
+                executed += call.name
+                AgentModelClient.ToolResult("""{"ok":true}""")
+            },
+        )
+        // 不再白付一轮开组：同轮自动开组并执行，下一轮 screen 组工具转正下发。
+        assertEquals(listOf("tap"), executed)
+        assertTrue("tap" in roundToolNames[1])
+        assertTrue(roundMessages[1].contains("_eta_auto_opened_group"))
+        assertTrue(roundMessages[1].contains("screen"))
+        assertFalse(roundMessages[1].contains("TOOL_GROUP_NOT_OPEN"))
+    }
+
+    @Test
+    fun forwardedCallToUnopenedGroupToolAutoOpensAndExecutesSameRound() {
+        val executed = mutableListOf<String>()
+        val roundMessages = mutableListOf<String>()
+        val forwardArgs = JSONObject()
+            .put("tool", "tap")
+            .put("arguments", """{"x":500,"y":800,"coordinate_space":"normalized"}""")
+            .toString()
+        val provider = ScriptedProvider(listOf(
+            { request, _ ->
+                roundMessages += request.messages.toString()
+                assistant(
+                    finishReason = "tool_calls",
+                    toolCalls = listOf(toolCall("fwd-1", AgentToolGroupCatalog.CALL, forwardArgs)),
+                )
+            },
+            { request, _ ->
+                roundMessages += request.messages.toString()
+                assistant(content = "完成", finishReason = "stop")
+            },
+        ))
+        AgentModelClient.complete(
+            config = modelConfig(), prompt = "做个小任务", provider = provider,
+            toolGroupLoading = true,
+            toolExecutor = AgentModelClient.ToolExecutor { call ->
+                executed += call.name
+                AgentModelClient.ToolResult("""{"ok":true}""")
+            },
+        )
+        assertEquals(listOf("tap"), executed)
+        assertTrue(roundMessages[1].contains("_eta_auto_opened_group"))
+        assertFalse(roundMessages[1].contains("TOOL_GROUP_NOT_OPEN"))
+    }
+
+    @Test
+    fun planGoalCrossModeCallsAreGuidedToTheDeclaredTool() {
+        fun runOnce(
+            capabilities: AgentToolCapabilities,
+            toolName: String,
+        ): Pair<List<String>, String> {
+            val executed = mutableListOf<String>()
+            var lastMessages = ""
+            val provider = ScriptedProvider(listOf(
+                { _, _ ->
+                    assistant(
+                        finishReason = "tool_calls",
+                        toolCalls = listOf(toolCall("cross-1", toolName, "{}")),
+                    )
+                },
+                { request, _ ->
+                    lastMessages = request.messages.toString()
+                    assistant(content = "完成", finishReason = "stop")
+                },
+            ))
+            AgentModelClient.complete(
+                config = modelConfig(), prompt = "做个小任务", provider = provider,
+                capabilitiesProvider = { capabilities },
+                toolExecutor = AgentModelClient.ToolExecutor { call ->
+                    executed += call.name
+                    AgentModelClient.ToolResult("""{"ok":true}""")
+                },
+            )
+            return executed to lastMessages
+        }
+
+        // 目标模式调 update_plan：不执行，指路 update_goal。
+        val (goalExecuted, goalMessages) = runOnce(
+            AgentToolCapabilities(rootAvailable = false, goalMode = true, goalEstablished = true),
+            "update_plan",
+        )
+        assertEquals(emptyList<String>(), goalExecuted)
+        assertTrue(goalMessages.contains("PLAN_MODE_OFF"))
+        assertTrue(goalMessages.contains("改用 update_goal"))
+
+        // 计划模式调 update_goal：不执行，指路 update_plan。
+        val (planExecuted, planMessages) = runOnce(
+            AgentToolCapabilities(rootAvailable = false, planMode = true),
+            "update_goal",
+        )
+        assertEquals(emptyList<String>(), planExecuted)
+        assertTrue(planMessages.contains("GOAL_MODE_OFF"))
+        assertTrue(planMessages.contains("改用 update_plan"))
+    }
+
+    @Test
+    fun thirdIdenticalToolFailureInjectsRepeatFailureHint() {
+        val roundMessages = mutableListOf<String>()
+        fun failingRound(): (ProviderRequest, AgentRunController) -> JSONObject = { request, _ ->
+            roundMessages += request.messages.toString()
+            assistant(
+                finishReason = "tool_calls",
+                toolCalls = listOf(toolCall("ctx", "get_current_context", "{}")),
+            )
+        }
+        val provider = ScriptedProvider(listOf(
+            failingRound(), failingRound(), failingRound(),
+            { request, _ ->
+                roundMessages += request.messages.toString()
+                assistant(content = "停下说明卡点", finishReason = "stop")
+            },
+        ))
+        AgentModelClient.complete(
+            config = modelConfig(), prompt = "做个小任务", provider = provider,
+            toolExecutor = AgentModelClient.ToolExecutor {
+                AgentModelClient.ToolResult(
+                    """{"ok":false,"code":"CONTEXT_UNAVAILABLE","message":"不可用",""" +
+                        """"retryable":true,"next_step":"稍后重试"}""",
+                )
+            },
+        )
+        // 两次失败后还不注入；第三次同工具同参数同错误码后注入熔断提示。
+        assertFalse(roundMessages[2].contains("重复失败熔断"))
+        assertTrue(roundMessages[3].contains("_eta_repeat_failure"))
+        assertTrue(roundMessages[3].contains("停止原样重试"))
+    }
+
+    @Test
     fun hostedSearchReplacesOnlyTheLocalSearchInSupportedConfigurations() {
         for (providerType in listOf(ProviderTypes.OPENAI_COMPATIBLE, ProviderTypes.ANTHROPIC)) {
             for (endpoint in listOf(OpenAiEndpointMode.RESPONSES, OpenAiEndpointMode.CHAT_COMPLETIONS)) {

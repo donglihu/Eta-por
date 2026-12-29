@@ -494,7 +494,77 @@ class AgentToolGroupsTest {
         assertTrue(resolved is AgentToolGroupCatalog.EffectiveCall.Rejected)
         val rejected = resolved as AgentToolGroupCatalog.EffectiveCall.Rejected
         assertEquals("UNKNOWN_TOOL", rejected.code)
-        assertEquals("未知工具：make_coffee", rejected.message)
+        // 非 MCP 未知工具仍走通用文案（不列任何 server 的成员名），
+        // 但校验器轮次后带上了纠正提示，不再是光秃秃一句「未知工具」。
+        assertTrue(rejected.message.startsWith("未知工具：make_coffee"))
+        assertTrue(
+            rejected.message.contains("请改用本轮目录已声明的工具名") ||
+                rejected.message.contains("相近的工具名"),
+        )
+        assertFalse(rejected.message.contains("mcp_"))
+    }
+
+    @Test
+    fun planGoalCrossModeCallsGetModeGuidanceInsteadOfGenericNotAvailable() {
+        // 目标/普通模式目录声明 update_goal：调 update_plan 必须指路回 update_goal。
+        val planInGoal = AgentToolGroupCatalog.resolveRoundEntry(
+            "update_plan", declaredNames = setOf("update_goal", "ask_user"),
+        ).rejection!!
+        assertEquals("PLAN_MODE_OFF", planInGoal.code)
+        assertTrue(planInGoal.message.contains("update_goal"))
+        assertTrue(planInGoal.message.contains("不要再调 update_plan"))
+
+        // 计划模式目录声明 update_plan：调 update_goal 必须指路回 update_plan。
+        val goalInPlan = AgentToolGroupCatalog.resolveRoundEntry(
+            "update_goal", declaredNames = setOf("update_plan", "ask_user"),
+        ).rejection!!
+        assertEquals("GOAL_MODE_OFF", goalInPlan.code)
+        assertTrue(goalInPlan.message.contains("update_plan"))
+        assertTrue(goalInPlan.message.contains("不要再调 update_goal"))
+
+        // 组加载档（带 session）同一套说法，不能退回通用「不在目录里」。
+        val session = AgentToolGroupSession()
+        val withSession = AgentToolGroupCatalog.resolveRoundEntry(
+            "update_plan", declaredNames = setOf("update_goal"), session = session,
+        ).rejection!!
+        assertEquals("PLAN_MODE_OFF", withSession.code)
+        assertTrue(withSession.message.contains("update_goal"))
+
+        // 两个都没声明（子代理等禁用清单工具的入口）：直接推进，不输出清单。
+        val neither = AgentToolGroupCatalog.resolveRoundEntry(
+            "update_plan", declaredNames = setOf("ask_user"),
+        ).rejection!!
+        assertEquals("PLAN_MODE_OFF", neither.code)
+        assertTrue(neither.message.contains("不要输出计划清单"))
+
+        // 经 tool_call 转发计划/目标工具：不能说「直接调用即可」
+        // （对方模式下目录里没有它），要指路到目录里声明的另一个。
+        val forwarded = AgentToolGroupCatalog.resolve(
+            toolCall(AgentToolGroupCatalog.CALL, """{"tool":"update_plan","arguments":"{}"}"""),
+            openedGroups = setOf("screen"),
+        ) as AgentToolGroupCatalog.EffectiveCall.Rejected
+        assertEquals("TOOL_NOT_DEFERRED", forwarded.code)
+        assertTrue(forwarded.message.contains("update_goal"))
+    }
+
+    @Test
+    fun closedGroupForwardRejectionCarriesTargetForAutoOpen() {
+        // 自动开组回路靠 targetTool/targetGroup 定位目标；其余拒绝不得带目标，
+        // 否则未知/常驻工具也会触发开组尝试。
+        val closed = AgentToolGroupCatalog.resolve(
+            toolCall(AgentToolGroupCatalog.CALL, """{"tool":"tap","arguments":"{}"}"""),
+            openedGroups = emptySet(),
+        ) as AgentToolGroupCatalog.EffectiveCall.Rejected
+        assertEquals("TOOL_GROUP_NOT_OPEN", closed.code)
+        assertEquals("tap", closed.targetTool)
+        assertEquals("screen", closed.targetGroup)
+
+        val unknown = AgentToolGroupCatalog.resolve(
+            toolCall(AgentToolGroupCatalog.CALL, """{"tool":"make_coffee","arguments":"{}"}"""),
+            openedGroups = emptySet(),
+        ) as AgentToolGroupCatalog.EffectiveCall.Rejected
+        assertNull(unknown.targetTool)
+        assertNull(unknown.targetGroup)
     }
 
     @Test

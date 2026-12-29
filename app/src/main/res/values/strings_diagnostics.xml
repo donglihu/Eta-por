@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Diagnostics center: in-app crash record viewer -->
+    <string name="diag_crash_tap_hint">Tap to view summary</string>
+    <string name="diag_crash_view_hint">Redacted summary (log tail excluded); copy puts this text on the clipboard</string>
+    <string name="diag_crash_copy">Copy redacted summary</string>
+    <string name="diag_crash_copied">Copied redacted summary</string>
+    <string name="diag_crash_close">Close</string>
+    <string name="diag_crash_read_failed">Could not read this crash record</string>
+    <string name="diag_crash_label_time">Time</string>
+    <string name="diag_crash_label_exception">Exception</string>
+    <string name="diag_crash_label_message">Message</string>
+    <string name="diag_crash_label_stack">Stack trace summary</string>
+    <string name="diag_crash_unknown">Unknown</string>
+    <string name="diag_crash_stack_truncated">… (stack trace truncated; share the record or export a diagnostics bundle for the full text)</string>
+    <string name="diag_crash_stack_empty">(no stack trace recorded)</string>
+</resources>

@@ -38,7 +38,7 @@ internal object AgentGoalToolCatalog {
                             .put(
                                 "criteria",
                                 JSONObject().put("type", "array")
-                                    .put("description", "验收条件：一条一句「怎么算完成」，逐条可核对；每次都提交全量，与上一轮相同也要原样带上，已完成条目保留 status=done。")
+                                    .put("description", "验收条件：一条一句「怎么算完成」，逐条可核对；每次都提交全量，与上一轮相同也要原样带上，已完成条目保留 status=done。最多 30 条，超出截断并回告；重复条目会被合并。")
                                     .put(
                                         "items",
                                         JSONObject()
@@ -54,8 +54,8 @@ internal object AgentGoalToolCatalog {
                                                     .put(
                                                         "status",
                                                         JSONObject().put("type", "string")
-                                                            .put("enum", JSONArray().put("pending").put("in_progress").put("done"))
-                                                            .put("description", "pending 未验收；done 已逐条核对通过。"),
+                                                            .put("enum", JSONArray().put("pending").put("in_progress").put("done").put("blocked").put("skipped"))
+                                                            .put("description", "pending 未验收；done 已逐条核对通过；blocked 受阻暂时无法验收；skipped 经确认不再验收。未全部 done 不得宣称目标完成。"),
                                                     ),
                                             )
                                             .put("required", JSONArray().put("text")),
@@ -65,7 +65,7 @@ internal object AgentGoalToolCatalog {
                                 "steps",
                                 JSONObject()
                                     .put("type", "array")
-                                    .put("description", "推进目标的完整步骤清单，顺序即执行顺序；每次都提交全量，不要只提交增量。")
+                                    .put("description", "推进目标的完整步骤清单，顺序即执行顺序；每次都提交全量，不要只提交增量。最多 40 步，超出截断并回告；重复步骤会被合并。")
                                     .put(
                                         "items",
                                         JSONObject()
@@ -81,8 +81,8 @@ internal object AgentGoalToolCatalog {
                                                     .put(
                                                         "status",
                                                         JSONObject().put("type", "string")
-                                                            .put("enum", JSONArray().put("pending").put("in_progress").put("done"))
-                                                            .put("description", "pending 未开始；in_progress 进行中；done 已完成。"),
+                                                            .put("enum", JSONArray().put("pending").put("in_progress").put("done").put("blocked").put("skipped"))
+                                                            .put("description", "pending 未开始；in_progress 进行中；done 已完成；blocked 受阻做不下去；skipped 明确跳过不做。"),
                                                     ),
                                             )
                                             .put("required", JSONArray().put("text")),

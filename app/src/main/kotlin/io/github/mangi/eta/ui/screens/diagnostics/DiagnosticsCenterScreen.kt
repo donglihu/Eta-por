@@ -1,9 +1,17 @@
 package io.github.mangi.eta.ui.screens.diagnostics
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -11,8 +19,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import io.github.mangi.eta.R
+import io.github.mangi.eta.core.CrashRecordView
 import io.github.mangi.eta.core.CrashRecorder
 import io.github.mangi.eta.core.DiagnosticsBundle
 import io.github.mangi.eta.core.SharedStorage
@@ -32,12 +46,15 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 设置 → 关于 → 诊断与日志：把「导出诊断包」和「崩溃记录」合成一个入口。
  *
  * 两件事性质相关（都是出事之后的现场），原来在关于页各占一行、还各自带箭头指向不存在
- * 的下一级；合并后动作就地执行：生成诊断包、逐份分享崩溃记录、清空留证，都不离开本页。
+ * 的下一级；合并后动作就地执行：生成诊断包、点开看崩溃摘要（脱敏，可复制）、
+ * 逐份分享崩溃记录、清空留证，都不离开本页。
  */
 @Composable
 internal fun DiagnosticsCenterScreen(onBack: () -> Unit) {
@@ -56,6 +73,11 @@ internal fun DiagnosticsCenterScreen(onBack: () -> Unit) {
     var lastSaved by remember { mutableStateOf<String?>(null) }
     var round by remember { mutableStateOf(0) }
     var dbChecking by remember { mutableStateOf(false) }
+    // 崩溃记录内置查看：列表行异常简名（只读文件头部）+ 当前打开的脱敏摘要。
+    var crashLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var viewingName by remember { mutableStateOf<String?>(null) }
+    var viewingDetail by remember { mutableStateOf<CrashRecordView.Detail?>(null) }
+    var viewingLoading by remember { mutableStateOf(false) }
 
     // 目录不可写（没给所有文件访问权限等）时退回系统文件选择器。
     val saver = rememberLauncherForActivityResult(
@@ -82,9 +104,41 @@ internal fun DiagnosticsCenterScreen(onBack: () -> Unit) {
 
     LaunchedEffect(round) {
         withContext(Dispatchers.IO) {
-            crashes = CrashRecorder.records(context)
+            val records = CrashRecorder.records(context)
+            crashes = records
+            // 列表行顺带显示异常类型：每份只读头部 4 KB 解析，不整份读入。
+            crashLabels = records.mapNotNull { file ->
+                val head = runCatching {
+                    file.inputStream().use { stream ->
+                        String(stream.readNBytes(4096), Charsets.UTF_8)
+                    }
+                }.getOrNull() ?: return@mapNotNull null
+                CrashRecordView.exceptionLabel(head)?.let { file.name to it }
+            }.toMap()
             bundleCount = countZips(File(DiagnosticsBundle.DEFAULT_DIR))
             autoCount = countZips(File(SharedStorage.DIAGNOSTICS_AUTO_DIR))
+        }
+    }
+
+    val openCrash: (File) -> Unit = { file ->
+        if (!viewingLoading) {
+            viewingLoading = true
+            scope.launch {
+                val detail = withContext(Dispatchers.IO) {
+                    runCatching { CrashRecordView.parse(file.readText(Charsets.UTF_8)) }.getOrNull()
+                }
+                viewingLoading = false
+                if (detail == null) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.diag_crash_read_failed),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    viewingName = file.name
+                    viewingDetail = detail
+                }
+            }
         }
     }
 
@@ -245,8 +299,10 @@ internal fun DiagnosticsCenterScreen(onBack: () -> Unit) {
                         if (index > 0) EtaPreferenceDivider(hasLeading = true)
                         EtaPreference(
                             title = file.name,
-                            summary = crashSummary(file),
+                            summary = crashSummary(file, crashLabels[file.name]) +
+                                " · " + stringResource(R.string.diag_crash_tap_hint),
                             enabled = sharingName == null,
+                            onClick = { openCrash(file) },
                             endActions = {
                                 EtaTextButton(
                                     text = "分享",
@@ -269,6 +325,67 @@ internal fun DiagnosticsCenterScreen(onBack: () -> Unit) {
                     )
                 }
             }
+        }
+    }
+
+    val detail = viewingDetail
+    if (detail != null) {
+        // 展示与复制共用同一份脱敏文本，所见即所复制。
+        val unknown = stringResource(R.string.diag_crash_unknown)
+        val summaryText = buildString {
+            append(stringResource(R.string.diag_crash_label_time)).append("：")
+                .append(detail.time ?: unknown).append('\n')
+            append(stringResource(R.string.diag_crash_label_exception)).append("：")
+                .append(detail.exceptionType ?: unknown).append('\n')
+            detail.message?.let {
+                append(stringResource(R.string.diag_crash_label_message)).append("：")
+                    .append(it).append('\n')
+            }
+            detail.metaLines.forEach { append(it).append('\n') }
+            append('\n').append(stringResource(R.string.diag_crash_label_stack)).append("：\n")
+            append(detail.stackSummary.ifBlank { stringResource(R.string.diag_crash_stack_empty) })
+            if (detail.stackTruncated) {
+                append('\n').append(stringResource(R.string.diag_crash_stack_truncated))
+            }
+        }
+        EtaWindowDialog(
+            show = true,
+            title = viewingName,
+            summary = stringResource(R.string.diag_crash_view_hint),
+            onDismissRequest = { viewingDetail = null; viewingName = null },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = summaryText,
+                        style = MiuixTheme.textStyles.body2.copy(fontFamily = FontFamily.Monospace),
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
+            MiuixDialogActions(
+                confirmText = stringResource(R.string.diag_crash_copy),
+                cancelText = stringResource(R.string.diag_crash_close),
+                onCancel = { viewingDetail = null; viewingName = null },
+                onConfirm = {
+                    val manager = context.getSystemService(ClipboardManager::class.java)
+                    val copied = manager != null && runCatching {
+                        manager.setPrimaryClip(ClipData.newPlainText("Eta crash summary", summaryText))
+                    }.isSuccess
+                    Toast.makeText(
+                        context,
+                        context.getString(
+                            if (copied) R.string.diag_crash_copied else R.string.diag_crash_read_failed,
+                        ),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+            )
         }
     }
 
@@ -300,8 +417,8 @@ private fun countZips(dir: File): Int = dir
     .listFiles { file -> file.isFile && file.name.startsWith("Eta-诊断包-") && file.name.endsWith(".zip") }
     ?.size ?: 0
 
-private fun crashSummary(file: File): String {
+private fun crashSummary(file: File, exceptionLabel: String?): String {
     val kb = (file.length() + 1023) / 1024
     val time = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date(file.lastModified()))
-    return "$time · $kb KB"
+    return if (exceptionLabel.isNullOrBlank()) "$time · $kb KB" else "$time · $kb KB · $exceptionLabel"
 }

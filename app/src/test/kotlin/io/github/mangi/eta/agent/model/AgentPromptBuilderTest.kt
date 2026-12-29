@@ -450,6 +450,34 @@ class AgentPromptBuilderTest {
     }
 
     @Test
+    fun goalContextIsInjectedAsSystemSectionUnderGoalInstruction() {
+        val config = modelConfig("", terminalTools = true, browserTools = false)
+        val goalContext = "【当前目标】\n目标：把周报发给团队\n当前步骤：[in_progress] 发送周报"
+        val withGoal = AgentPromptBuilder.buildSystemMessages(
+            config = config,
+            skillContext = SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED,
+            rootAvailable = false,
+            goalMode = true,
+            goalContext = goalContext,
+        )
+        // 目标原文进系统段（压缩/裁剪原样保留系统段），紧贴目标约束段之下。
+        assertEquals(AgentPromptBuilder.GOAL_MODE_INSTRUCTION, withGoal.getJSONObject(0).getString("content"))
+        assertEquals("system", withGoal.getJSONObject(1).getString("role"))
+        assertEquals(goalContext, withGoal.getJSONObject(1).getString("content"))
+        // 无目标时不注入空段，前缀与历史行为一致。
+        val withoutGoal = AgentPromptBuilder.buildSystemMessages(
+            config = config,
+            skillContext = SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED,
+            rootAvailable = false,
+            goalMode = true,
+        )
+        assertEquals(withoutGoal.length() + 1, withGoal.length())
+        assertTrue(withoutGoal.systemContents().none { it.contains("把周报发给团队") })
+    }
+
+    @Test
     fun planModeWinsOverGoalModeWhenBothAreOn() {
         val config = modelConfig("", terminalTools = true, browserTools = false)
         val both = AgentPromptBuilder.buildSystemMessages(

@@ -707,6 +707,33 @@ internal class AgentRuntimeRunExecutor(
                 mcpOriginalToolNames = mcpSnapshot.originalToolNames(),
                 mcpOmittedToolNames = mcpSnapshot.omittedToolNames,
                 mcpProjection = if (mcpExposureDeferred) mcpSnapshot else null,
+                // 目标原文每 run 注入系统段：只在目标模式主 run 传，压缩/裁剪不丢。
+                goalContext = if (request.goalMode && request.operation == AgentRuntimeWire.OP_CHAT) {
+                    io.github.mangi.eta.agent.tool.GoalRunContext.fromJson(
+                        goal = request.goalText,
+                        criteriaJson = request.goalCriteriaJson,
+                        stepsJson = request.goalStepsJson,
+                    )
+                } else {
+                    null
+                },
+                // 「批准后执行」默认关（设置显式开启才传确认通道）：开启后计划清单
+                // 提交即暂停发确认卡（复用 ask_user 的卡与回灌），用户确认才放闸。
+                planApprovalRequester = if (
+                    request.planMode &&
+                    request.operation == AgentRuntimeWire.OP_CHAT &&
+                    io.github.mangi.eta.config.Prefs.isEnabled(
+                        io.github.mangi.eta.config.Prefs.Keys.AGENT_PLAN_APPROVAL_REQUIRED,
+                    )
+                ) {
+                    { stepsJson: String ->
+                        requestPlanApproval(appContext, request.runId, stepsJson) {
+                            runController.isCancelled
+                        }
+                    }
+                } else {
+                    null
+                },
                 onContextSnapshot = { snapshot ->
                     // 压缩会把历史里的记忆写入摘要掉，下一轮需要重新注入最新记忆。
                     ConversationMemoryPins.forget(conversationId)
@@ -1044,5 +1071,61 @@ internal class AgentRuntimeRunExecutor(
     private fun snapshotArchivedEvents(archivedEvents: MutableList<AgentEvent>?): List<AgentEvent> {
         if (archivedEvents == null) return emptyList()
         return synchronized(archivedEvents) { archivedEvents.toList() }
+    }
+
+    /**
+     * 计划批准确认卡：复用 ask_user 的确认通道（同一张卡、同一套回灌与超时语义），
+     * 不新造 UI 状态机。选项只有「确认执行 / 修改计划」；用户在卡上自由输入的文字
+     * 按修改意见回灌。阻塞在工具线程等裁决，run 取消经 isCancelled 中断等待。
+     */
+    private fun requestPlanApproval(
+        context: Context,
+        runId: String,
+        stepsJson: String,
+        isCancelled: () -> Boolean,
+    ): io.github.mangi.eta.agent.tool.PlanApprovalOutcome {
+        val steps = runCatching { org.json.JSONArray(stepsJson) }.getOrNull()
+        val body = buildString {
+            if (steps != null) {
+                for (index in 0 until steps.length()) {
+                    val text = steps.optJSONObject(index)?.optString("text").orEmpty()
+                    if (text.isBlank()) continue
+                    append(index + 1).append(". ").append(text).append('\n')
+                }
+            }
+        }.trim().take(1200)
+        val reply = io.github.mangi.eta.agent.display.dashboard.AgentConfirmGuard.ask(
+            context = context,
+            question = "计划已提交，确认后执行？",
+            body = body.ifBlank { "确认后将按会话框上方计划面板的清单逐项执行。" },
+            options = listOf(
+                io.github.mangi.eta.agent.display.dashboard.PromptOption(
+                    id = "plan_approve",
+                    label = "确认执行",
+                    description = "按这份清单开始执行",
+                ),
+                io.github.mangi.eta.agent.display.dashboard.PromptOption(
+                    id = "plan_revise",
+                    label = "修改计划",
+                    description = "先改清单，再重新确认",
+                ),
+            ),
+            runId = runId,
+            isCancelled = isCancelled,
+        )
+        val json = runCatching { org.json.JSONObject(reply) }.getOrNull()
+        val message = json?.optString("message").orEmpty()
+        return when {
+            json?.optBoolean("ok") == true && message.contains("「确认执行」") ->
+                io.github.mangi.eta.agent.tool.PlanApprovalOutcome.Approved
+            json?.optBoolean("ok") == true && message.contains("「修改计划」") ->
+                io.github.mangi.eta.agent.tool.PlanApprovalOutcome.Revise("用户选择先修改计划")
+            json?.optBoolean("ok") == true && message.isNotBlank() ->
+                // 卡上自由输入：原文就是修改意见。
+                io.github.mangi.eta.agent.tool.PlanApprovalOutcome.Revise(message)
+            else -> io.github.mangi.eta.agent.tool.PlanApprovalOutcome.Unavailable(
+                message.ifBlank { "确认卡未得到答复" },
+            )
+        }
     }
 }

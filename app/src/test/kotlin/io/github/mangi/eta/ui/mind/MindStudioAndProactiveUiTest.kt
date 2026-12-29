@@ -516,7 +516,17 @@ class MindStudioAndProactiveUiTest {
                 }
             }
 
-            repeat(6) { pumpFrames(activity, frameClock) }
+            // 先泵到侧栏真露出（会话标题可见）再断言空态：侧栏未露出时语义被清空，
+            // 直接断言「没有主动区」会假通过，后面的注入断言才爆。
+            repeat(30) {
+                if (collectAllTexts(activity).contains("常规技术讨论")) return@repeat
+                pumpFrames(activity, frameClock)
+            }
+            assertTrue(
+                "Conversation pane must be revealed before asserting the empty state: " +
+                    collectAllTexts(activity),
+                collectAllTexts(activity).contains("常规技术讨论"),
+            )
             val inboxSectionTitle = activity.getString(R.string.mind_inbox_section_title)
 
             // 1. 无未读主动来信时 0 占位呈现
@@ -554,10 +564,17 @@ class MindStudioAndProactiveUiTest {
                     ),
                 ),
             )
-            repeat(8) { pumpFrames(activity, frameClock) }
+            // 注入后泵到主动区出现为止（有界）：固定帧数在 CI 慢机上会偶发不够。
+            repeat(30) {
+                if (collectAllTexts(activity).contains(inboxSectionTitle)) return@repeat
+                pumpFrames(activity, frameClock)
+            }
 
             val populatedTexts = collectAllTexts(activity)
-            assertTrue("Proactive inbox section header must appear", populatedTexts.contains(inboxSectionTitle))
+            assertTrue(
+                "Proactive inbox section header must appear: $populatedTexts",
+                populatedTexts.contains(inboxSectionTitle),
+            )
             assertTrue(populatedTexts.contains("主动来信一：日程时间冲突提醒"))
             assertTrue(populatedTexts.contains("主动来信二：依赖库新版发布说明"))
             assertTrue(populatedTexts.contains("主动来信三：快递取件码即将超时"))
@@ -566,8 +583,13 @@ class MindStudioAndProactiveUiTest {
                 populatedTexts.contains("主动来信四：超出三条上限的隐藏项"),
             )
 
-            // 点击忽略按钮与点击来信条目均准确回调
-            clickByLabel(activity, activity.getString(R.string.mind_inbox_dismiss_desc))
+            // 点击忽略按钮与点击来信条目均准确回调。
+            // 忽略按钮在可点击行内：优先未合并节点，避免点到整行（打开）而非忽略。
+            clickByLabel(
+                activity,
+                activity.getString(R.string.mind_inbox_dismiss_desc),
+                preferUnmerged = true,
+            )
             assertEquals(listOf("inbox-1"), dismissedInboxIds)
 
             clickByLabel(activity, "主动来信二：依赖库新版发布说明")
@@ -601,21 +623,23 @@ class MindStudioAndProactiveUiTest {
                 node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
         }
 
-    private fun clickByLabel(activity: ComponentActivity, label: String) {
-        val mergedTarget = collectSemanticsNodes(activity.window.decorView, unmerged = false).firstOrNull { node ->
-            node.config.contains(SemanticsActions.OnClick) && (
-                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
-                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label }
-                )
-        }
-        val target = mergedTarget ?: collectSemanticsNodes(activity.window.decorView, unmerged = true)
+    private fun clickByLabel(
+        activity: ComponentActivity,
+        label: String,
+        preferUnmerged: Boolean = false,
+    ) {
+        fun find(unmerged: Boolean) = collectSemanticsNodes(activity.window.decorView, unmerged = unmerged)
             .firstOrNull { node ->
                 node.config.contains(SemanticsActions.OnClick) && (
                     node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
                         node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label }
                     )
             }
-            ?: error("Expected clickable node with label '$label'")
+        val target = if (preferUnmerged) {
+            find(unmerged = true) ?: find(unmerged = false)
+        } else {
+            find(unmerged = false) ?: find(unmerged = true)
+        } ?: error("Expected clickable node with label '$label'")
         val clicked = target.config[SemanticsActions.OnClick].action?.invoke()
         assertEquals(true, clicked)
     }
