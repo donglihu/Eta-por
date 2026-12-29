@@ -12,6 +12,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
+import top.yukonga.miuix.kmp.basic.BasicComponentColors
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.RadioButton
 import top.yukonga.miuix.kmp.preference.CheckboxLocation
@@ -27,10 +29,12 @@ internal fun EtaSwitchPreference(
     startAction: (@Composable () -> Unit)? = null,
     bottomAction: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
+    summaryColor: BasicComponentColors = BasicComponentDefaults.summaryColor(),
 ) {
     EtaPreferenceRow(
         title = title, summary = summary, modifier = modifier,
         summaryMaxLines = summaryMaxLines,
+        summaryColor = summaryColor,
         startAction = startAction, bottomAction = bottomAction, enabled = enabled,
         interaction = Modifier.toggleable(
             value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange,

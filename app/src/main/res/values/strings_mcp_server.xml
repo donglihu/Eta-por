@@ -8,6 +8,13 @@
     <string name="mcp_host_status_foreground_rejected">启动失败：系统拒绝了前台服务，请在 Eta 前台重试</string>
     <string name="mcp_host_status_bind_failed">启动失败：无法监听端口</string>
     <string name="mcp_host_group_connection">连接</string>
+    <string name="mcp_host_require_token">要求访问令牌</string>
+    <string name="mcp_host_require_token_summary_on">客户端请求需携带 Bearer 令牌</string>
+    <string name="mcp_host_require_token_summary_off">未受令牌保护，仅本机可访问</string>
+    <string name="mcp_host_require_token_disable_title">关闭访问令牌校验？</string>
+    <string name="mcp_host_require_token_disable_message">关闭后，本机任意应用都可直接调用 Eta 的 MCP 工具；「允许局域网」将被自动关闭，只保留 127.0.0.1 访问。</string>
+    <string name="mcp_host_require_token_disable_action">关闭校验</string>
+    <string name="mcp_host_token_off_warning">访问令牌校验已关闭：本机任意应用可直接调用 MCP 工具。</string>
     <string name="mcp_host_token">访问令牌</string>
     <string name="mcp_host_token_summary">复制客户端配置或重新生成</string>
     <string name="mcp_host_token_regenerate">重新生成令牌</string>
@@ -21,6 +28,7 @@
     <string name="mcp_host_url">连接地址</string>
     <string name="mcp_host_lan">局域网访问</string>
     <string name="mcp_host_lan_summary">明文传输，仅在可信网络下开启</string>
+    <string name="mcp_host_lan_token_off_summary">令牌校验关闭时仅允许本机（127.0.0.1）访问</string>
     <string name="mcp_host_lan_permission_missing">未授予局域网权限，连接会被系统丢弃；重新打开开关以授权</string>
     <string name="mcp_host_port">端口</string>
     <string name="mcp_host_port_invalid">请输入 1024–65535 之间的端口</string>

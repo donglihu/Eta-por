@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal data class McpServerHostSettings(
     val enabled: Boolean = false,
+    val requireToken: Boolean = true,
     val lanEnabled: Boolean = false,
     val port: Int = DEFAULT_PORT,
     val tiers: Set<McpExposureTier> = McpExposureTier.defaults,
@@ -26,6 +27,7 @@ internal data class McpServerHostSettings(
 internal object McpServerHostSettingsRepository {
     private const val PREFS = "eta_mcp_server"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_REQUIRE_TOKEN = "require_token"
     private const val KEY_LAN = "lan_enabled"
     private const val KEY_PORT = "port"
     private const val KEY_TIERS = "tiers"
@@ -53,9 +55,12 @@ internal object McpServerHostSettingsRepository {
     fun update(context: Context, transform: (McpServerHostSettings) -> McpServerHostSettings): McpServerHostSettings {
         init(context)
         synchronized(this) {
-            val next = transform(state.value)
+            val transformed = transform(state.value)
+            // 关闭令牌校验时强制仅本机监听：免令牌绝不允许局域网访问
+            val next = if (!transformed.requireToken && transformed.lanEnabled) transformed.copy(lanEnabled = false) else transformed
             requireNotNull(preferences).edit()
                 .putBoolean(KEY_ENABLED, next.enabled)
+                .putBoolean(KEY_REQUIRE_TOKEN, next.requireToken)
                 .putBoolean(KEY_LAN, next.lanEnabled)
                 .putInt(KEY_PORT, next.port)
                 .putStringSet(KEY_TIERS, next.tiers.mapTo(mutableSetOf()) { it.wireValue })
@@ -98,9 +103,12 @@ internal object McpServerHostSettingsRepository {
         val tiers = prefs.getStringSet(KEY_TIERS, null)
             ?.mapNotNullTo(linkedSetOf()) { McpExposureTier.fromWireValue(it) }
             ?: defaults.tiers
+        val requireToken = prefs.getBoolean(KEY_REQUIRE_TOKEN, defaults.requireToken)
         return McpServerHostSettings(
             enabled = prefs.getBoolean(KEY_ENABLED, defaults.enabled),
-            lanEnabled = prefs.getBoolean(KEY_LAN, defaults.lanEnabled),
+            requireToken = requireToken,
+            // 旧版本可能留下「免令牌 + 局域网」的组合，读取时同样收敛为仅本机
+            lanEnabled = requireToken && prefs.getBoolean(KEY_LAN, defaults.lanEnabled),
             port = prefs.getInt(KEY_PORT, defaults.port).takeIf { it in 1..65535 } ?: defaults.port,
             tiers = tiers,
             allowRoot = prefs.getBoolean(KEY_ALLOW_ROOT, defaults.allowRoot),

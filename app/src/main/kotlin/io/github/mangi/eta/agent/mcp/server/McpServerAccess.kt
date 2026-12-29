@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class McpServerAccess(
     private val token: () -> String?,
     private val lanEnabled: () -> Boolean,
+    private val requireToken: () -> Boolean = { true },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     sealed interface Decision {
@@ -39,6 +40,9 @@ internal class McpServerAccess(
                 return Decision.Denied(429, "Too many failed attempts", mapOf("Retry-After" to retryAfter.toString()))
             }
         }
+        // 令牌校验开关关闭时完全忽略 Authorization 头（含缺失、旧令牌或任意值）；
+        // 来源、Origin、Host 与失败限速判定仍在其上方生效。
+        if (!requireToken()) return Decision.Allowed
         val expected = token()?.takeIf { it.isNotBlank() }
             ?: return Decision.Denied(503, "Server token unavailable")
         val presented = request.header("authorization")

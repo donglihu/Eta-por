@@ -45,6 +45,7 @@ import io.github.mangi.eta.agent.mcp.server.McpServerToolBridge
 import io.github.mangi.eta.ui.app.rememberLocalNetworkPermissionRequest
 import io.github.mangi.eta.ui.components.EtaArrowPreference
 import io.github.mangi.eta.ui.components.EtaPreference
+import io.github.mangi.eta.ui.components.EtaPreferenceDefaults
 import io.github.mangi.eta.ui.components.EtaPreferenceDivider
 import io.github.mangi.eta.ui.components.EtaPreferenceGroup
 import io.github.mangi.eta.ui.components.EtaPreferenceGroupTitle
@@ -53,6 +54,8 @@ import io.github.mangi.eta.ui.components.EtaTextButton
 import io.github.mangi.eta.ui.components.EtaWindowDialog
 import io.github.mangi.eta.ui.components.MiuixDialogActions
 import io.github.mangi.eta.ui.components.MiuixScaffoldPage
+import top.yukonga.miuix.kmp.basic.BasicComponentColors
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import io.github.mangi.eta.ui.navigation.AppRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -118,6 +121,7 @@ internal fun McpServerHostScreen(
     var retainedTier by remember { mutableStateOf(McpExposureTier.SCREEN) }
     var confirmRoot by remember { mutableStateOf(false) }
     var confirmRegenerate by remember { mutableStateOf(false) }
+    var confirmDisableToken by remember { mutableStateOf(false) }
     var showTokenMenu by remember { mutableStateOf(false) }
     var editPort by remember { mutableStateOf(false) }
     var portError by remember { mutableStateOf(false) }
@@ -175,6 +179,16 @@ internal fun McpServerHostScreen(
         }
         // 关闭时服务完全不监听（包括本机地址），其余设置一并隐藏
         if (!settings.enabled) return@MiuixScaffoldPage
+        if (!settings.requireToken) {
+            item(key = "token_warning") {
+                Text(
+                    text = stringResource(R.string.mcp_host_token_off_warning),
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = EtaPreferenceDefaults.SidePadding, vertical = 8.dp),
+                )
+            }
+        }
 
         item(key = "connection") {
             EtaPreferenceGroupTitle(stringResource(R.string.mcp_host_group_connection))
@@ -183,6 +197,23 @@ internal fun McpServerHostScreen(
                     title = stringResource(R.string.mcp_host_url),
                     summary = urls.joinToString("\n"),
                     onClick = { copyToClipboard(primaryUrl, sensitive = false) },
+                )
+                EtaPreferenceDivider(hasLeading = false)
+                EtaSwitchPreference(
+                    title = stringResource(R.string.mcp_host_require_token),
+                    summary = stringResource(
+                        if (settings.requireToken) R.string.mcp_host_require_token_summary_on
+                        else R.string.mcp_host_require_token_summary_off,
+                    ),
+                    summaryColor = if (settings.requireToken) {
+                        BasicComponentDefaults.summaryColor()
+                    } else {
+                        BasicComponentColors(color = MiuixTheme.colorScheme.error, disabledColor = MiuixTheme.colorScheme.disabledOnSurface)
+                    },
+                    checked = settings.requireToken,
+                    onCheckedChange = { enabled ->
+                        if (enabled) update { it.copy(requireToken = true) } else confirmDisableToken = true
+                    },
                 )
                 EtaPreferenceDivider(hasLeading = false)
                 EtaArrowPreference(
@@ -194,9 +225,14 @@ internal fun McpServerHostScreen(
                 EtaSwitchPreference(
                     title = stringResource(R.string.mcp_host_lan),
                     summary = stringResource(
-                        if (settings.lanEnabled && !localNetworkGranted) R.string.mcp_host_lan_permission_missing else R.string.mcp_host_lan_summary,
+                        when {
+                            !settings.requireToken -> R.string.mcp_host_lan_token_off_summary
+                            settings.lanEnabled && !localNetworkGranted -> R.string.mcp_host_lan_permission_missing
+                            else -> R.string.mcp_host_lan_summary
+                        },
                     ),
-                    checked = settings.lanEnabled,
+                    checked = settings.lanEnabled && settings.requireToken,
+                    enabled = settings.requireToken,
                     onCheckedChange = { enabled ->
                         update { it.copy(lanEnabled = enabled) }
                         if (enabled && !localNetworkGranted) requestLocalNetwork()
@@ -320,6 +356,22 @@ internal fun McpServerHostScreen(
         )
     }
     EtaWindowDialog(
+        show = confirmDisableToken,
+        title = stringResource(R.string.mcp_host_require_token_disable_title),
+        summary = stringResource(R.string.mcp_host_require_token_disable_message),
+        onDismissRequest = { confirmDisableToken = false },
+    ) {
+        MiuixDialogActions(
+            confirmText = stringResource(R.string.mcp_host_require_token_disable_action),
+            destructive = true,
+            onCancel = { confirmDisableToken = false },
+            onConfirm = {
+                confirmDisableToken = false
+                update { it.copy(requireToken = false) }
+            },
+        )
+    }
+    EtaWindowDialog(
         show = confirmRegenerate,
         title = stringResource(R.string.mcp_host_token_regenerate),
         summary = stringResource(R.string.mcp_host_token_regenerate_summary),
@@ -345,14 +397,16 @@ internal fun McpServerHostScreen(
         Column(modifier = Modifier.fillMaxWidth()) {
             val current = token
             if (current != null) {
+                // 关闭令牌校验时生成不含令牌的配置，避免把用不到的凭据散播出去
+                val configToken = current.takeIf { settings.requireToken }
                 EtaTextButton(
                     text = stringResource(R.string.mcp_host_copy_claude_code),
-                    onClick = { showTokenMenu = false; copyToClipboard(claudeCodeCommand(primaryUrl, current), sensitive = true) },
+                    onClick = { showTokenMenu = false; copyToClipboard(claudeCodeCommand(primaryUrl, configToken), sensitive = configToken != null) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 EtaTextButton(
                     text = stringResource(R.string.mcp_host_copy_json),
-                    onClick = { showTokenMenu = false; copyToClipboard(jsonConfig(primaryUrl, current), sensitive = true) },
+                    onClick = { showTokenMenu = false; copyToClipboard(jsonConfig(primaryUrl, configToken), sensitive = configToken != null) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 EtaTextButton(
@@ -420,21 +474,20 @@ private fun notificationsReady(context: Context): Boolean =
 private fun localNetworkReady(context: Context): Boolean =
     LocalNetworkPermission.accessState(context) != LocalNetworkPermission.AccessState.DENIED
 
-private fun claudeCodeCommand(url: String, token: String): String =
-    "claude mcp add --transport http eta $url --header \"Authorization: Bearer $token\""
+private fun claudeCodeCommand(url: String, token: String?): String =
+    if (token == null) {
+        "claude mcp add --transport http eta $url"
+    } else {
+        "claude mcp add --transport http eta $url --header \"Authorization: Bearer $token\""
+    }
 
-private fun jsonConfig(url: String, token: String): String = JSONObject()
-    .put(
-        "mcpServers",
-        JSONObject().put(
-            "eta",
-            JSONObject()
-                .put("type", "http")
-                .put("url", url)
-                .put("headers", JSONObject().put("Authorization", "Bearer $token")),
-        ),
-    )
-    .toString(2)
+private fun jsonConfig(url: String, token: String?): String {
+    val server = JSONObject()
+        .put("type", "http")
+        .put("url", url)
+    if (token != null) server.put("headers", JSONObject().put("Authorization", "Bearer $token"))
+    return JSONObject().put("mcpServers", JSONObject().put("eta", server)).toString(2)
+}
 
 internal fun tierSummary(tier: McpExposureTier): Int = when (tier) {
     McpExposureTier.BASIC -> R.string.mcp_tier_basic_summary

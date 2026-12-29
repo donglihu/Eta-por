@@ -122,6 +122,7 @@ internal object EtaMcpServerHost {
             access = McpServerAccess(
                 token = McpServerHostSettingsRepository::cachedToken,
                 lanEnabled = { settings.lanEnabled },
+                requireToken = { McpServerHostSettingsRepository.settings.value.requireToken },
             ),
             serverVersion = BuildConfig.VERSION_NAME,
         )
