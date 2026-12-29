@@ -193,7 +193,7 @@ internal object ConfirmRiskDetector {
 
     /**
      * token 是否引用凭据位置。纯字符串判定，编码/变量拼接的混淆写法看不出来
-     * （那一层靠 root 逐条审批兜底）；本应用终端工作区是日常地界，豁免，
+     * （root 不设独立审批闸，这一层靠规则本身）；本应用终端工作区是日常地界，豁免，
      * 但工作区里的凭据文件名仍拦。
      */
     private fun isCredentialReference(token: String): Boolean {

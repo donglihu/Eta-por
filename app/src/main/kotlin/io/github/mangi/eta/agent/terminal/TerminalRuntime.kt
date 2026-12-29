@@ -59,7 +59,7 @@ internal object TerminalRuntime {
 
     /**
      * 缺省执行身份：Android 一律普通应用身份（user），不再因「root 可用」
-     * 默认 root——root 须显式 identity="root"（Agent 侧逐条审批）或会话内 su。
+     * 默认 root——root 须显式 identity="root"或会话内 su。
      * Linux 身份由后端决定（chroot=root / proot=user），保持原口径。
      *
      * 注意：用户主动发起的环境安装器不走这里的 Android 缺省值，

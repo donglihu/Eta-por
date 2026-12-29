@@ -82,7 +82,7 @@ internal data class TerminalExecutionContext(
     /**
      * 缺省身份：Linux 由后端决定，Android 一律 user（[rootAvailable] 保留入参
      * 兼容既有调用点，但不再决定缺省身份；显式 identity="root" 仍可用，
-     * 且在 Agent 侧逐条审批）。
+     * 按审查模式执行）。
      */
     fun identityFor(environment: TerminalEnvironment, rootAvailable: Boolean): String =
         if (environment.isLinux) linuxIdentity else "user"
@@ -109,7 +109,7 @@ internal data class TerminalExecutionContext(
         append(androidIdentity)
         append("，默认 cwd=")
         append(JSONObject.quote(androidCwd))
-        append("；Android 缺省为 App 身份（user），需要 Root 时显式 identity=root（逐条审批），不要缺省假定 root。\n")
+        append("；Android 缺省为 App 身份（user），需要 Root 时显式 identity=root，不要缺省假定 root。\n")
         append("工作区：Linux ")
         append(JSONObject.quote(linuxWorkspacePath))
         append(" 与 Android ")

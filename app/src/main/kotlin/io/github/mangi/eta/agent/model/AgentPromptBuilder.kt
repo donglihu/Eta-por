@@ -458,7 +458,7 @@ internal object AgentPromptBuilder {
 
     private fun rootInstructions(available: Boolean): String =
         (if (available) {
-            "Root 授权已确认；Android 命令与文件工具默认使用 user 身份，需要 Root 时显式传 identity=root（root 命令会逐条审批），无需重复检测 Root。"
+            "Root 授权已确认；Android 命令与文件工具默认使用 user 身份，需要 Root 时显式传 identity=root（按当前审查模式执行，完全放行时不弹审批），无需重复检测 Root。"
         } else {
             "Root 授权尚未确认；这不代表设备不支持 Root。"
         }) +

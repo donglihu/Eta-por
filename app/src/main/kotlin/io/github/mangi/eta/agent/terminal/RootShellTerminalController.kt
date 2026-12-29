@@ -30,41 +30,6 @@ internal class RootShellTerminalController(
         private const val MAX_TIMEOUT_SECONDS = 180
         private const val MAX_OUTPUT_CHARS = 16_000
         private const val MAX_COMMAND_OUTPUT_BYTES = 256 * 1024
-
-        /**
-         * 进程内全部终端会话的身份注册表：sessionId -> 身份计数。
-         *
-         * 策略层（ToolReviewMode）裁决带 session_id 的 exec 时查这里：
-         * 查到 user 就不再保守弹 root 卡，查到 root 逐条审批，查不到
-         * （会话已关 / 不在本进程 / id 碰撞且身份不一致）返回 null，
-         * 策略层按 root 保守处理。计数而非单值，是因为 sessionId 只有
-         * 8 位十六进制后缀、多个 controller 并存时可能撞 id：撞 id 且
-         * 身份不一致时绝不能拿 user 的记录放行 root 会话的命令。
-         * 会话身份创建后不可变，注册表不会被会话内 su 改写。
-         */
-        private val sessionIdentities = mutableMapOf<String, MutableMap<String, Int>>()
-
-        internal fun registerSessionIdentity(sessionId: String, identity: String) {
-            synchronized(sessionIdentities) {
-                val counts = sessionIdentities.getOrPut(sessionId) { mutableMapOf() }
-                counts[identity] = (counts[identity] ?: 0) + 1
-            }
-        }
-
-        internal fun unregisterSessionIdentity(sessionId: String, identity: String) {
-            synchronized(sessionIdentities) {
-                val counts = sessionIdentities[sessionId] ?: return
-                val remaining = (counts[identity] ?: 0) - 1
-                if (remaining > 0) counts[identity] = remaining else counts.remove(identity)
-                if (counts.isEmpty()) sessionIdentities.remove(sessionId)
-            }
-        }
-
-        /** 该 sessionId 在本进程的唯一身份；未知或撞 id 身份不一致时 null。 */
-        internal fun sessionIdentityOf(sessionId: String): String? =
-            synchronized(sessionIdentities) {
-                sessionIdentities[sessionId]?.keys?.singleOrNull()
-            }
     }
 
     private val sessions = linkedMapOf<String, TerminalSession>()
@@ -181,7 +146,6 @@ internal class RootShellTerminalController(
         }
         if (!processSupervisor.transferActiveProcess(process) {
                 synchronized(sessions) { sessions[id] = session }
-                registerSessionIdentity(id, normalizedIdentity)
             }
         ) {
             processSupervisor.terminateProcessTree(process)
@@ -410,7 +374,6 @@ internal class RootShellTerminalController(
 
     private fun closeSession(id: String): Boolean {
         val session = synchronized(sessions) { sessions.remove(id) } ?: return false
-        unregisterSessionIdentity(id, session.identity)
         session.closed = true
         runCatching { session.process.outputStream.close() }
         processSupervisor.terminateAndReap(session.process)
@@ -733,7 +696,7 @@ internal class RootShellTerminalController(
     /**
      * 缺省身份：Android 一律 user（不再因 root 可用默认 root），
      * Linux 由后端决定（chroot=root / proot=user）。
-     * root 仍可显式 identity="root"（策略层逐条审批）或在 user 会话内 su。
+     * root 仍可显式 identity="root"或在 user 会话内 su。
      */
     private fun defaultIdentity(environment: TerminalEnvironment): String =
         executionContext.identityFor(environment, rootAvailable())

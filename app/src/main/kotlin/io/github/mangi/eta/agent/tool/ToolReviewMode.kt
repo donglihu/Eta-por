@@ -1,7 +1,5 @@
 package io.github.mangi.eta.agent.tool
 
-import io.github.mangi.eta.agent.device.RootAccess
-import io.github.mangi.eta.agent.terminal.RootShellTerminalController
 import org.json.JSONObject
 
 /**
@@ -11,8 +9,8 @@ import org.json.JSONObject
  * - [STRICT]    严格：所有非只读工具都要先弹审批卡，用户批准才执行。
  * - [STANDARD]  标准：只拦截高风险（资金 / 隐私 / 不可撤销），即旧布尔开关的行为。
  * - [SMART]     智能：由「决策模型」逐次裁决每一跳（默认跟随对话模型，可单独指定）。
- * - [AUTO]      自动：全部自动执行，不弹审批（系统级硬安全仍保留；
- *   root 终端命令例外，见 [AgentToolReviewPolicy] 的逐条审批）。
+ * - [AUTO]      自动：全部自动执行，不弹审批（系统级硬安全仍保留）。
+ *   root 身份不额外审批：与普通身份一样按本档规则走。
  *
  * 持久化用 [key]；缺省回退到 [STANDARD]，与旧行为一致。
  */
@@ -91,26 +89,9 @@ internal object AgentToolReviewPolicy {
         args: JSONObject,
         riskDetector: () -> io.github.mangi.eta.agent.display.dashboard.ConfirmDraft?,
         arbiter: ((toolName: String, args: JSONObject) -> Boolean?)? = null,
-        // 保留入参兼容既有调用点：Android 缺省身份已翻 user，
-        // root 是否可用不再决定缺省命令是否弹 root 卡。
-        rootAvailable: () -> Boolean = { RootAccess.isGranted },
-        // 带 session_id 的 exec 查会话真实身份；查不到返回 null，保守按 root。
-        sessionIdentity: (String) -> String? = { sessionId ->
-            RootShellTerminalController.sessionIdentityOf(sessionId)
-        },
     ): ToolReviewOutcome {
-        // root 终端逐条审批（H2）：默认档（STANDARD）原先只拦规则命中的命令，
-        // 读凭据后外发、编码混淆、解释器内联脚本都直接以 root 放行，一次间接
-        // 提示注入 ≈ root shell。现在只要这次终端调用实际以 root 身份执行命令，
-        // 不论档位（AUTO 也不例外：AUTO 是用户对普通工具的显式选择，不等于
-        // 把 root shell 一并免批）都先弹审批卡；普通身份终端保持各档原行为，
-        // 正常终端不因此变卡。READ_ONLY 仍直接拒绝，不走审批。
-        val rootDraft = if (mode == ToolReviewMode.READ_ONLY) {
-            null
-        } else {
-            rootTerminalDraft(toolName, args, sessionIdentity)
-        }
-        if (rootDraft != null) return ToolReviewOutcome.Ask(rootDraft)
+        // root 身份不设独立审批闸：按当前审查模式正常裁决（AUTO 不弹，
+        // STANDARD/SMART 只走既有风险规则，READ_ONLY 仍拒绝非只读工具）。
         return when (mode) {
             ToolReviewMode.AUTO -> ToolReviewOutcome.Delegate
 
@@ -163,77 +144,6 @@ internal object AgentToolReviewPolicy {
                 }
             }
         }
-    }
-
-    /** 终端类工具：与 ConfirmRiskDetector.terminalTools 同一份名单口径。 */
-    private val terminalTools = setOf("terminal", "terminal_job", "terminal_daemon")
-
-    /**
-     * 这次终端调用是否实际以 root 身份执行命令；是则给出逐条审批草稿。
-     *
-     * 判定口径与执行侧（RootShellTerminalController）对齐：
-     * - 只有真正执行命令的动作算：terminal exec（缺省动作）、terminal_job start、
-     *   terminal_daemon start。open 只是建会话不执行命令，close/list/read/
-     *   wait/stop/logs 不执行新命令，都不弹卡；
-     * - identity="root" 显式 root，逐条审批；
-     * - identity 缺省：Android 执行侧缺省身份已翻 user，不再按 root 弹卡；
-     *   Linux 环境缺省由后端决定（chroot=root），策略层看不到后端，
-     *   缺省 + Linux 仍按 root 处理（proot 用户显式 identity=user 可免卡）；
-     * - 带 session_id 的 exec 以会话身份为准、忽略参数里的 identity：
-     *   经 [sessionIdentity] 查会话注册表，root 弹卡、user 不弹；
-     *   查不到（会话已关/不在本进程/撞 id 身份不一致）保守按 root，
-     *   否则先开 root 会话、再谎报 identity=user 就能绕过逐条审批；
-     * - identity="user" 且无 session_id：普通身份，不弹 root 卡，
-     *   仍受标准档规则判定（网络出口/凭据路径等）约束。
-     */
-    private fun rootTerminalDraft(
-        toolName: String,
-        args: JSONObject,
-        sessionIdentity: (String) -> String?,
-    ): io.github.mangi.eta.agent.display.dashboard.ConfirmDraft? {
-        if (toolName !in terminalTools) return null
-        val action = args.optString("action").trim().lowercase()
-        val executesCommand = when (toolName) {
-            "terminal" -> action.isEmpty() || action == "exec"
-            else -> action == "start"
-        }
-        if (!executesCommand) return null
-        if (args.optString("command").isBlank()) return null
-        val identity = args.optString("identity").trim().lowercase()
-        val environment = args.optString("environment").trim().lowercase()
-        val sessionId = args.optString("session_id").trim()
-        val hasSession = sessionId.isNotBlank()
-        val knownSessionIdentity = if (hasSession) sessionIdentity(sessionId) else null
-        val runsAsRoot = when {
-            hasSession -> knownSessionIdentity != "user"
-            identity == "root" -> true
-            identity == "user" -> false
-            environment.isNotEmpty() && environment != "android" -> true
-            else -> false
-        }
-        if (!runsAsRoot) return null
-        val command = args.optString("command").trim()
-        return io.github.mangi.eta.agent.display.dashboard.ConfirmDraft(
-            risk = io.github.mangi.eta.agent.display.dashboard.ConfirmRisk.IRREVERSIBLE,
-            title = "确认以 Root 身份执行命令",
-            fields = listOfNotNull(
-                io.github.mangi.eta.agent.display.dashboard.ConfirmField("工具", toolName),
-                command.takeIf { it.isNotEmpty() }?.let {
-                    io.github.mangi.eta.agent.display.dashboard.ConfirmField(
-                        "命令",
-                        it.take(120),
-                    )
-                },
-                io.github.mangi.eta.agent.display.dashboard.ConfirmField(
-                    "身份",
-                    when {
-                        hasSession && knownSessionIdentity == "root" -> "root（会话身份）"
-                        hasSession -> "会话身份未知（按 Root 保守处理）"
-                        else -> "root"
-                    },
-                ),
-            ),
-        )
     }
 
     /** 严格档草稿：不跑风险判定（用户选了「严格」就默认全部可疑），统一按不可撤销登记。 */
