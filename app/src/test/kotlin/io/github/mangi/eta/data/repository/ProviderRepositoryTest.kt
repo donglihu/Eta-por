@@ -1,6 +1,8 @@
 package io.github.mangi.eta.data.repository
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import io.github.mangi.eta.data.datastore.SettingsDataStore
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.db.EtaDatabase
@@ -17,6 +19,8 @@ import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.data.provider.BuiltinProviders
 import io.github.mangi.eta.data.provider.OfficialModelCatalog
 import io.github.mangi.eta.ui.model.AgentModelPickerProjector
+import java.security.KeyStore
+import javax.crypto.KeyGenerator
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
@@ -48,6 +52,30 @@ class ProviderRepositoryTest {
             SettingsDataStore.setOfficialModelCatalogRevision(0)
         }
     }
+
+    /**
+     * Robolectric 无 AndroidKeyStore 实现，加密写必然失败，生产逻辑按设计
+     * 保留 Room 明文列待下次重试（不丢 key）。探针与 ProviderSecretStore
+     * 走同一套 KeyGenerator 路径，区分「环境无 Keystore」与真回归：
+     * 可用时仍严格断言明文列已清，不可用时断言明文被保留而非丢失。
+     */
+    private fun androidKeyStoreAvailable(): Boolean = runCatching {
+        val alias = "eta_test_keystore_probe"
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(
+                KeyGenParameterSpec.Builder(
+                    alias,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .build()
+            )
+            generateKey()
+        }
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
+        true
+    }.getOrDefault(false)
 
     @Test
     fun oauthProviderRoundTripAndCopyKeepProfileWithoutLegacyKey() = runBlocking {
@@ -86,10 +114,15 @@ class ProviderRepositoryTest {
         assertEquals(listOf("x-model"), stored.models.single().customHeaders.map { it.name })
 
         // Room 行里不得留明文：凭据只在 Keystore 密文存储中。
+        // 无 Keystore 的环境（Robolectric）加密写失败，明文列按设计保留待重试。
         val row = requireNotNull(EtaDatabase.get(context).providerDao().providerById(added.id))
-        assertEquals("", row.provider.apiKey)
-        assertEquals("[]", row.provider.customHeadersJson)
-        assertEquals("[]", row.models.single().customHeadersJson)
+        if (androidKeyStoreAvailable()) {
+            assertEquals("", row.provider.apiKey)
+            assertEquals("[]", row.provider.customHeadersJson)
+            assertEquals("[]", row.models.single().customHeadersJson)
+        } else {
+            assertEquals("fixture-secret-key", row.provider.apiKey)
+        }
         val prefs = context.getSharedPreferences("eta_provider_secrets", Context.MODE_PRIVATE)
         assertTrue(prefs.all.values.none { it.toString().contains("fixture-secret-key") })
         assertTrue(prefs.all.values.none { it.toString().contains("fixture-header") })
@@ -121,10 +154,15 @@ class ProviderRepositoryTest {
         assertEquals("fixture-legacy-key", migrated.apiKey)
         assertEquals(listOf("x-legacy"), migrated.customHeaders.map { it.name })
 
-        // 迁移后旧列已清，再读仍能从加密存储拿到。
+        // 迁移后旧列已清，再读仍能从加密存储拿到；
+        // 无 Keystore 时旧列保留（下次读取重试），但值不得丢。
         val after = requireNotNull(dao.providerById(added.id))
-        assertEquals("", after.provider.apiKey)
-        assertEquals("[]", after.provider.customHeadersJson)
+        if (androidKeyStoreAvailable()) {
+            assertEquals("", after.provider.apiKey)
+            assertEquals("[]", after.provider.customHeadersJson)
+        } else {
+            assertEquals("fixture-legacy-key", after.provider.apiKey)
+        }
         assertEquals(
             "fixture-legacy-key",
             ProviderRepository.providerById(added.id)?.apiKey,

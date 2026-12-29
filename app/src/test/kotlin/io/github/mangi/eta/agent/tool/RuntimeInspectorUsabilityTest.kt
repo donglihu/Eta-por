@@ -6,6 +6,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -14,6 +15,11 @@ import org.junit.Test
  * 注意：引擎带 2 秒成功缓存，每个用例使用互不相同的包名，避免跨用例串缓存。
  */
 class RuntimeInspectorUsabilityTest {
+    @Before
+    fun clearInspectorCache() {
+        RuntimeInspectorEngine.clearCacheForTests()
+    }
+
     private fun successResponse(data: String): String =
         """{"ok":true,"meta":{"elapsedMs":5},"data":$data,"error":null}"""
 

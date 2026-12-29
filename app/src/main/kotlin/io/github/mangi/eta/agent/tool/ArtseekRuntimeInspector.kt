@@ -91,6 +91,12 @@ internal object RuntimeInspectorEngine {
 
     private val cache = LinkedHashMap<String, CacheEntry>()
 
+    /** 仅供单元测试隔离用例间缓存：成功结果缓存 2 秒会串到同参数的错误用例。 */
+    @Synchronized
+    internal fun clearCacheForTests() {
+        cache.clear()
+    }
+
     fun execute(
         args: JSONObject,
         enabled: Boolean,

@@ -174,6 +174,12 @@ internal object ConfirmRiskDetector {
         ".aws/credentials", "gh/hosts.yml", "eta.db",
     )
 
+    /** 本应用家目录的两种绝对写法（与 [homeCwd] 同包名）。 */
+    private val ownHomePrefixes = listOf(
+        "/data/user/0/io.github.mangi.eta",
+        "/data/data/io.github.mangi.eta",
+    )
+
     private val credentialExactDirs = setOf(
         "/data/data", "/data/user", "/data/adb", "/data/misc/keystore",
     )
@@ -199,6 +205,15 @@ internal object ConfirmRiskDetector {
             normalized.contains("/files/terminal/workspace/")
         ) {
             return false
+        }
+        // 本应用家目录本身不是凭据位置：`cd ~/Download` 展开后落在
+        // /data/user/0/<本包>/Download，只因含 /data/user/ 片段就拦是误伤。
+        // 只豁免家目录前缀，家目录内的 shared_prefs/eta.db/.ssh 等仍按片段拦。
+        for (home in ownHomePrefixes) {
+            if (normalized == home || normalized.startsWith("$home/")) {
+                val rest = normalized.removePrefix(home)
+                return credentialPathFragments.any { rest.contains(it) }
+            }
         }
         if (normalized.contains("/proc/") && normalized.contains("environ")) return true
         if (normalized.endsWith("/.ssh") || normalized.endsWith("/.gnupg")) return true

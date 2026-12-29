@@ -70,5 +70,10 @@ class ConfirmRiskDetectorEgressTest {
         assertPassed("cat /data/user/0/io.github.mangi.eta/files/terminal-user/workspace/notes.txt")
         assertPassed("cd /sdcard && cat a.txt")
         assertPassed("grep -r TODO /sdcard/project")
+        // 本应用家目录本身不算凭据位置：cd ~/Download 后相对写不误拦；
+        // 但 cd 进家目录内的凭据子目录仍拦。
+        assertPassed("cd ~/Download && cp a b")
+        assertBlocked("cd ~/.ssh && cat id_rsa")
+        assertBlocked("cd ~/shared_prefs && cat x.xml")
     }
 }

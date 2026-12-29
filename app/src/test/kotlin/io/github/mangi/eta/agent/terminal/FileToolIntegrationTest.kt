@@ -77,20 +77,27 @@ class FileToolIntegrationTest {
         }
     }
 
-    @Test fun confirmedRootIsUsedByDefaultWithoutRetryingAsApp() {
+    @Test fun defaultIdentityIsUserAndExplicitRootDoesNotRetryAsApp() {
+        // H2：默认身份 user，即使 Root 已确认也不默认提权；
+        // 显式 identity=root 且 Root 通道不可用时直接失败，不回退成 app 身份重试。
         val controller = RootShellTerminalController(NoopLogger, rootAvailable = { true },
             processSupervisor = ShellProcessSupervisor(rootAvailable = { false }))
         val file = File(TerminalRuntime.userWorkspacePath, "root-policy-${UUID.randomUUID()}.txt")
         try {
-            val command = JSONObject(controller.executeTool("terminal", JSONObject().put("command", "printf root-only")))
-            assertFalse(command.toString(), command.getBoolean("ok"))
-            val write = JSONObject(controller.fileTool("write_file", JSONObject().put("path", file.name).put("content", "root-only")))
-            assertFalse(write.toString(), write.getBoolean("ok"))
-            assertFalse(file.exists())
-            val explicitUser = JSONObject(controller.fileTool("write_file", JSONObject()
-                .put("path", file.name).put("content", "app").put("identity", "user")))
-            assertTrue(explicitUser.toString(), explicitUser.getBoolean("ok"))
-            assertEquals(file.canonicalPath, explicitUser.getString("path"))
+            val command = JSONObject(controller.executeTool("terminal", JSONObject().put("command", "printf default-user")))
+            assertTrue(command.toString(), command.getBoolean("ok"))
+            assertEquals("user", command.getString("identity"))
+            val write = JSONObject(controller.fileTool("write_file", JSONObject().put("path", file.name).put("content", "app")))
+            assertTrue(write.toString(), write.getBoolean("ok"))
+            assertEquals("user", write.getString("identity"))
+            assertEquals(file.canonicalPath, write.getString("path"))
+            assertEquals("app", file.readText())
+            val explicitRootCommand = JSONObject(controller.executeTool("terminal", JSONObject()
+                .put("command", "printf root-only").put("identity", "root")))
+            assertFalse(explicitRootCommand.toString(), explicitRootCommand.getBoolean("ok"))
+            val explicitRootWrite = JSONObject(controller.fileTool("write_file", JSONObject()
+                .put("path", file.name).put("content", "root-only").put("identity", "root")))
+            assertFalse(explicitRootWrite.toString(), explicitRootWrite.getBoolean("ok"))
             assertEquals("app", file.readText())
         } finally { controller.closeAll(); file.delete() }
     }

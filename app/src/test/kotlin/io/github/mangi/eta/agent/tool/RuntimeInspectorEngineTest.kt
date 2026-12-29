@@ -5,10 +5,16 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /** 执行编排：开关门控、超限重试、错误映射与结果元信息。纯 JVM。 */
 class RuntimeInspectorEngineTest {
+    @Before
+    fun clearInspectorCache() {
+        RuntimeInspectorEngine.clearCacheForTests()
+    }
+
     private fun args(action: String = "tree", maxDepth: Int = 8): JSONObject = JSONObject()
         .put("package_name", "com.example.app")
         .put("action", action)
