@@ -22,7 +22,10 @@ import io.github.mangi.eta.data.model.ScheduledTaskTriggerKind
 import io.github.mangi.eta.data.model.ScheduledTaskTriggerSource
 import java.time.ZoneId
 import java.util.UUID
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -36,15 +39,34 @@ internal object ScheduledTaskRepository {
     @Volatile
     private var appContext: Context? = null
 
+    /**
+     * 闹钟处理与 reconcile 共用同一把锁：冷启动/改时区 reconcile 不得与 onAlarmFired
+     * 的 claim/launch 抢跑（否则会把刚 claim 的活 run 标失败、覆盖已推进的排期）。
+     * Runner 的 onAlarmFired 持有此锁；reconcile 在内部获取。
+     */
+    internal val scheduleMutex = Mutex()
+
+    /** 进程内正在执行的任务 id 提供者，由 ScheduledTaskRunner 注册；reconcile 据此排除活 run。 */
+    @Volatile
+    internal var activeTaskIdsProvider: () -> Set<String> = { emptySet() }
+
+    /** 单元测试注入内存库用；生产恒为 null。 */
+    @Volatile
+    internal var databaseOverride: EtaDatabase? = null
+
     fun init(context: Context) {
         appContext = context.applicationContext
     }
 
-    private fun dao(context: Context? = null): ScheduledTaskDao {
+    private fun database(context: Context? = null): EtaDatabase {
+        databaseOverride?.let { return it }
         val ctx = context?.applicationContext ?: appContext
             ?: error("ScheduledTaskRepository 未初始化")
-        return EtaDatabase.get(ctx).scheduledTaskDao()
+        return EtaDatabase.get(ctx)
     }
+
+    private fun dao(context: Context? = null): ScheduledTaskDao =
+        database(context).scheduledTaskDao()
 
     fun observeTasks(context: Context? = null): Flow<List<ScheduledTask>> =
         dao(context).observeTasks().map { list -> list.map { it.toDomain() } }
@@ -77,10 +99,62 @@ internal object ScheduledTaskRepository {
     suspend fun dueTasks(nowMs: Long = System.currentTimeMillis(), context: Context? = null): List<ScheduledTask> =
         dao(context).dueTasks(nowMs).map { it.toDomain() }
 
-    /** Atomically claims the observed scheduled occurrence and advances its next alarm time. */
+    /** claim 成功的结果：运行记录已在同一事务内落库，执行段复用 [runId]，不得重复插入。 */
+    data class ClaimedOccurrence(
+        val runId: String,
+        val nextRunAt: Long?,
+    )
+
+    /**
+     * 原子 claim 本次排期并推进 next_run_at，同时在同一 Room 事务内插入 RUNNING 运行记录
+     * 并把任务状态列标为 running。进程在 claim 后、launch 前死亡时，reconcile 能凭这条
+     * 悬空 RUNNING 记录发现并标失败，不再静默丢排期。claim 失败（已被并发闹钟抢走）返回 null。
+     */
     suspend fun claimScheduledOccurrence(
         task: ScheduledTask,
         scheduledForAt: Long,
+        triggerSource: ScheduledTaskTriggerSource = ScheduledTaskTriggerSource.SCHEDULE,
+        nowMs: Long = System.currentTimeMillis(),
+        defaultZone: ZoneId = ZoneId.systemDefault(),
+        context: Context? = null,
+    ): ClaimedOccurrence? {
+        val nextRunAt = ScheduledTaskScheduleCalculator.computeNextRunAt(
+            schedule = task.schedule,
+            afterMs = maxOf(nowMs, scheduledForAt),
+            quietHours = task.quietHours,
+            defaultZone = defaultZone,
+        )
+        val db = database(context)
+        val d = db.scheduledTaskDao()
+        return db.withTransaction {
+            if (d.claimScheduledOccurrence(task.id, scheduledForAt, nextRunAt) != 1) {
+                return@withTransaction null
+            }
+            val runId = "sched-${UUID.randomUUID()}"
+            d.upsertRun(
+                ScheduledTaskRun(
+                    id = runId,
+                    taskId = task.id,
+                    triggerSource = triggerSource,
+                    scheduledForAt = scheduledForAt,
+                    startedAt = nowMs,
+                    status = ScheduledTaskRunStatus.RUNNING,
+                ).toEntity()
+            )
+            d.markTaskRunStarted(task.id, nowMs)
+            ClaimedOccurrence(runId = runId, nextRunAt = nextRunAt)
+        }
+    }
+
+    /**
+     * Skip 路径：先 claim 再记 skipped，同一事务完成。并发闹钟只有一个 claim 成功，
+     * 因此只会落一条 skipped 记录、排期只推进一次。返回是否由本次调用记账。
+     */
+    suspend fun claimAndRecordSkipped(
+        task: ScheduledTask,
+        scheduledForAt: Long,
+        triggerSource: ScheduledTaskTriggerSource,
+        reason: String,
         nowMs: Long = System.currentTimeMillis(),
         defaultZone: ZoneId = ZoneId.systemDefault(),
         context: Context? = null,
@@ -91,7 +165,43 @@ internal object ScheduledTaskRepository {
             quietHours = task.quietHours,
             defaultZone = defaultZone,
         )
-        return dao(context).claimScheduledOccurrence(task.id, scheduledForAt, nextRunAt) == 1
+        val db = database(context)
+        val d = db.scheduledTaskDao()
+        val recorded = db.withTransaction {
+            if (d.claimScheduledOccurrence(task.id, scheduledForAt, nextRunAt) != 1) {
+                return@withTransaction false
+            }
+            d.upsertRun(
+                ScheduledTaskRun(
+                    id = "sched-skip-${UUID.randomUUID()}",
+                    taskId = task.id,
+                    triggerSource = triggerSource,
+                    scheduledForAt = scheduledForAt,
+                    startedAt = nowMs,
+                    finishedAt = nowMs,
+                    status = ScheduledTaskRunStatus.SKIPPED,
+                    summary = reason,
+                    notified = false,
+                ).toEntity()
+            )
+            d.trimRuns(task.id, keepCount = 100)
+            d.updateTaskRunFinished(
+                taskId = task.id,
+                lastRunAt = nowMs,
+                lastStatus = ScheduledTaskRunStatus.SKIPPED.wireValue,
+                lastSummary = reason.take(300),
+                updatedAt = nowMs,
+            )
+            // ONCE 跳过即消费完毕：排期已推进为空时停用（用户已改期则 next 非空，不覆盖）。
+            if (task.schedule.kind == ScheduledTaskTriggerKind.ONCE) {
+                d.disableOneShotIfNoNextRun(task.id, nowMs)
+            }
+            true
+        }
+        if (recorded) {
+            resolveContext(context)?.let { ScheduledTaskAlarmScheduler.syncNextAlarm(it) }
+        }
+        return recorded
     }
 
     suspend fun listRuns(taskId: String, limit: Int = 50, context: Context? = null): List<ScheduledTaskRun> =
@@ -207,23 +317,32 @@ internal object ScheduledTaskRepository {
         }
     }
 
+    /**
+     * 记录运行开始。claim 路径的 RUNNING 记录已在 claim 事务内插入，这里以同一 runId
+     * upsert 补齐 archive/model 等字段，不会重复插入；手动触发则在此首次落库。
+     * 任务侧只写状态列，事务保证记录与状态一致。
+     */
     suspend fun recordRunStarted(
         run: ScheduledTaskRun,
         context: Context? = null,
     ) {
-        dao(context).upsertRun(run.toEntity())
-        val current = getTask(run.taskId, context) ?: return
-        dao(context).upsertTask(
-            current.copy(
-                lastRunAt = run.startedAt,
-                lastStatus = ScheduledTaskRunStatus.RUNNING,
-                updatedAt = run.startedAt,
-            ).toEntity()
-        )
+        val db = database(context)
+        val d = db.scheduledTaskDao()
+        db.withTransaction {
+            d.upsertRun(run.toEntity())
+            d.markTaskRunStarted(run.taskId, run.startedAt)
+        }
     }
 
     /**
-     * 提交单次执行结果，更新任务状态、推进下一次触发时间，并在连续失败达阈值时自动熔断暂停。
+     * 提交单次执行结果：更新运行记录、任务状态列与连续失败计数（SQL 自增/清零），
+     * 达阈值时自动熔断暂停。
+     *
+     * 排期推进只发生在 claim 时：已 claim 的 finish 绝不二次推进 next_run_at
+     * （INTERVAL 周期不再等于运行时长+间隔，DAILY/CRON 不吞排期），也不整行覆盖
+     * enabled/next_run_at/memo——运行期间用户改期不会被 finish 回滚。
+     * [advanceSchedule] 仅保留语义标记：true 表示本次是已 claim 的排期运行
+     * （ONCE 完成且未被改期时停用），false 表示手动试跑（不触碰排期与启用状态）。
      *
      * 返回更新后的任务快照（含是否触发了自动熔断）。
      */
@@ -235,69 +354,72 @@ internal object ScheduledTaskRepository {
         rescheduleAlarm: Boolean = true,
         context: Context? = null,
     ): FinishedRunCommit? {
-        val d = dao(context)
-        d.upsertRun(run.toEntity())
-        d.trimRuns(run.taskId, keepCount = 100)
-        val current = getTask(run.taskId, context) ?: return null
+        val db = database(context)
+        val d = db.scheduledTaskDao()
+        val commit = db.withTransaction {
+            d.upsertRun(run.toEntity())
+            d.trimRuns(run.taskId, keepCount = 100)
+            val current = d.getTask(run.taskId)?.toDomain()
+                ?: return@withTransaction null
 
-        val nextFailures = when {
-            run.status.isSuccess -> 0
-            run.status.countsAsFailure -> current.consecutiveFailures + 1
-            else -> current.consecutiveFailures
-        }
-        val autoDisabled = run.status.countsAsFailure &&
-            current.enabled &&
-            nextFailures >= ScheduledTask.MAX_CONSECUTIVE_FAILURES
-        val autoDisableReason = if (autoDisabled) {
-            AppStrings.quantity(
-                R.plurals.scheduled_auto_disabled_consecutive_failures,
-                nextFailures,
-                "连续失败 %1\$d 次，已自动暂停以避免反复耗电与重试",
-                "连续失败 %1\$d 次，已自动暂停以避免反复耗电与重试",
-                nextFailures,
-            )
-        } else if (run.status.isSuccess) {
-            null
-        } else {
-            current.autoDisabledReason
-        }
+            // 连续失败计数走 SQL 自增/清零，不读-改-写整行，避免并发 finish/memo 互相回滚。
+            when {
+                run.status.isSuccess -> d.resetConsecutiveFailures(run.taskId)
+                run.status.countsAsFailure -> d.incrementConsecutiveFailures(run.taskId)
+                else -> Unit
+            }
+            val nextFailures = d.getTask(run.taskId)?.consecutiveFailures
+                ?: current.consecutiveFailures
+            val autoDisabled = run.status.countsAsFailure &&
+                current.enabled &&
+                nextFailures >= ScheduledTask.MAX_CONSECUTIVE_FAILURES
 
-        val isOneShotFinished = advanceSchedule &&
-            current.schedule.kind == ScheduledTaskTriggerKind.ONCE &&
-            run.status != ScheduledTaskRunStatus.RUNNING
-        val nextEnabled = when {
-            autoDisabled -> false
-            isOneShotFinished -> false
-            else -> current.enabled
-        }
-        val nextRunAt = when {
-            !nextEnabled -> null
-            advanceSchedule -> ScheduledTaskScheduleCalculator.computeNextRunAt(
-                schedule = current.schedule,
-                afterMs = maxOf(nowMs, run.scheduledForAt ?: nowMs),
-                quietHours = current.quietHours,
-                defaultZone = defaultZone,
+            d.updateTaskRunFinished(
+                taskId = run.taskId,
+                lastRunAt = run.finishedAt ?: nowMs,
+                lastStatus = run.status.wireValue,
+                lastSummary = run.summary.take(300),
+                updatedAt = nowMs,
             )
-            else -> current.nextRunAt
+            when {
+                autoDisabled -> d.setAutoDisabled(
+                    taskId = run.taskId,
+                    reason = AppStrings.quantity(
+                        R.plurals.scheduled_auto_disabled_consecutive_failures,
+                        nextFailures,
+                        "连续失败 %1\$d 次，已自动暂停以避免反复耗电与重试",
+                        "连续失败 %1\$d 次，已自动暂停以避免反复耗电与重试",
+                        nextFailures,
+                    ),
+                    updatedAt = nowMs,
+                )
+                run.status.isSuccess -> d.clearAutoDisabledReason(run.taskId)
+                else -> Unit
+            }
+            // ONCE 已 claim 运行结束：仅当 next_run_at 仍为空（运行期间未改期）才停用。
+            if (advanceSchedule &&
+                current.schedule.kind == ScheduledTaskTriggerKind.ONCE &&
+                run.status != ScheduledTaskRunStatus.RUNNING
+            ) {
+                d.disableOneShotIfNoNextRun(run.taskId, nowMs)
+            }
+            val updatedTask = d.getTask(run.taskId)?.toDomain() ?: current
+            FinishedRunCommit(task = updatedTask, autoDisabledNow = autoDisabled)
         }
-        val updatedTask = current.copy(
-            enabled = nextEnabled,
-            nextRunAt = nextRunAt,
-            lastRunAt = run.finishedAt ?: nowMs,
-            lastStatus = run.status,
-            lastSummary = run.summary.take(300),
-            consecutiveFailures = nextFailures,
-            autoDisabledReason = autoDisableReason,
-            updatedAt = nowMs,
-        )
-        d.upsertTask(updatedTask.toEntity())
-        if (rescheduleAlarm) {
+        if (commit != null && rescheduleAlarm) {
             resolveContext(context)?.let { ScheduledTaskAlarmScheduler.syncNextAlarm(it) }
         }
-        return FinishedRunCommit(task = updatedTask, autoDisabledNow = autoDisabled)
+        return commit
     }
 
-    /** 进程重启或系统时间/时区变化时，清理上次进程残留的 running 状态并重算所有已启用任务的下次触发点。 */
+    /**
+     * 进程重启或系统时间/时区变化时，清理上次进程残留的 running 状态并重算排期。
+     *
+     * 与 onAlarmFired 共用 [scheduleMutex] 串行化，且排除进程内正在运行的任务：
+     * 改时间/时区发生在活 run 期间、或冷启动 reconcile 与闹钟 claim 抢跑时，
+     * 不得把活 run 标失败、不得覆盖已 claim 推进的 next_run_at。
+     * 全部写入走事务 + 列级 UPDATE，不整行覆盖 memo/排期。
+     */
     suspend fun reconcileAfterRestartOrClockChange(
         nowMs: Long = System.currentTimeMillis(),
         defaultZone: ZoneId = ZoneId.systemDefault(),
@@ -305,55 +427,45 @@ internal object ScheduledTaskRepository {
         rescheduleAlarm: Boolean = true,
         context: Context? = null,
     ) {
-        val d = dao(context)
-        val interruptedSummary = AppStrings.get(
-            R.string.scheduled_run_interrupted_process_exit,
-            "执行期间应用进程退出，任务已中断",
-        )
-        val dangling = d.runningRuns()
-        dangling.forEach { entity ->
-            d.upsertRun(
-                entity.copy(
-                    status = ScheduledTaskRunStatus.FAILED.wireValue,
-                    finishedAt = nowMs,
-                    summary = entity.summary.ifBlank { interruptedSummary },
-                )
+        scheduleMutex.withLock {
+            val db = database(context)
+            val d = db.scheduledTaskDao()
+            val interruptedSummary = AppStrings.get(
+                R.string.scheduled_run_interrupted_process_exit,
+                "执行期间应用进程退出，任务已中断",
             )
-        }
-        val tasks = d.allTasks().map { it.toDomain() }
-        tasks.forEach { task ->
-            val wasRunning = task.lastStatus == ScheduledTaskRunStatus.RUNNING
-            var updated = if (wasRunning) {
-                task.copy(
-                    lastStatus = ScheduledTaskRunStatus.FAILED,
-                    lastSummary = task.lastSummary.ifBlank { interruptedSummary },
-                    updatedAt = nowMs,
-                )
-            } else {
-                task
-            }
-            if (updated.enabled) {
-                val shouldRecompute = recomputeAllSchedules || updated.nextRunAt == null
-                if (shouldRecompute) {
-                    val recomputed = ScheduledTaskScheduleCalculator.computeNextRunAt(
-                        schedule = updated.schedule,
-                        afterMs = nowMs,
-                        quietHours = updated.quietHours,
-                        defaultZone = defaultZone,
-                    )
-                    updated = if (recomputed == null && updated.schedule.kind == ScheduledTaskTriggerKind.ONCE) {
-                        updated.copy(enabled = false, nextRunAt = null, updatedAt = nowMs)
-                    } else {
-                        updated.copy(nextRunAt = recomputed, updatedAt = nowMs)
+            val activeTaskIds = activeTaskIdsProvider()
+            db.withTransaction {
+                d.runningRuns()
+                    .filter { it.taskId !in activeTaskIds }
+                    .forEach { entity ->
+                        d.finishDanglingRun(entity.id, nowMs, interruptedSummary)
+                    }
+                d.allTasks().map { it.toDomain() }.forEach { task ->
+                    if (task.id in activeTaskIds) return@forEach
+                    if (task.lastStatus == ScheduledTaskRunStatus.RUNNING) {
+                        d.markTaskInterrupted(task.id, interruptedSummary, nowMs)
+                    }
+                    if (task.enabled && (recomputeAllSchedules || task.nextRunAt == null)) {
+                        val recomputed = ScheduledTaskScheduleCalculator.computeNextRunAt(
+                            schedule = task.schedule,
+                            afterMs = nowMs,
+                            quietHours = task.quietHours,
+                            defaultZone = defaultZone,
+                        )
+                        if (recomputed == null &&
+                            task.schedule.kind == ScheduledTaskTriggerKind.ONCE
+                        ) {
+                            d.updateTaskSchedule(task.id, enabled = false, nextRunAt = null, updatedAt = nowMs)
+                        } else {
+                            d.updateTaskSchedule(task.id, enabled = true, nextRunAt = recomputed, updatedAt = nowMs)
+                        }
                     }
                 }
             }
-            if (updated != task) {
-                d.upsertTask(updated.toEntity())
+            if (rescheduleAlarm) {
+                resolveContext(context)?.let { ScheduledTaskAlarmScheduler.syncNextAlarm(it) }
             }
-        }
-        if (rescheduleAlarm) {
-            resolveContext(context)?.let { ScheduledTaskAlarmScheduler.syncNextAlarm(it) }
         }
     }
 

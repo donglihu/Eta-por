@@ -31,6 +31,71 @@ internal interface ScheduledTaskDao {
     @Query("UPDATE scheduled_tasks SET next_run_at = :nextRunAt WHERE id = :taskId AND enabled = 1 AND next_run_at = :scheduledForAt")
     suspend fun claimScheduledOccurrence(taskId: String, scheduledForAt: Long, nextRunAt: Long?): Int
 
+    /** claim/启动时只写运行状态列，不整行覆盖 memo/排期/enabled。 */
+    @Query(
+        "UPDATE scheduled_tasks SET last_run_at = :startedAt, last_status = 'running', updated_at = :startedAt " +
+            "WHERE id = :taskId"
+    )
+    suspend fun markTaskRunStarted(taskId: String, startedAt: Long)
+
+    /** finish/skip 只写结果状态列；next_run_at 已由 claim 推进，这里绝不二次推进或覆盖用户改期。 */
+    @Query(
+        "UPDATE scheduled_tasks SET last_run_at = :lastRunAt, last_status = :lastStatus, " +
+            "last_summary = :lastSummary, updated_at = :updatedAt WHERE id = :taskId"
+    )
+    suspend fun updateTaskRunFinished(
+        taskId: String,
+        lastRunAt: Long,
+        lastStatus: String,
+        lastSummary: String,
+        updatedAt: Long,
+    )
+
+    @Query("UPDATE scheduled_tasks SET consecutive_failures = consecutive_failures + 1 WHERE id = :taskId")
+    suspend fun incrementConsecutiveFailures(taskId: String)
+
+    @Query("UPDATE scheduled_tasks SET consecutive_failures = 0 WHERE id = :taskId")
+    suspend fun resetConsecutiveFailures(taskId: String)
+
+    @Query(
+        "UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL, auto_disabled_reason = :reason, " +
+            "updated_at = :updatedAt WHERE id = :taskId"
+    )
+    suspend fun setAutoDisabled(taskId: String, reason: String, updatedAt: Long)
+
+    @Query("UPDATE scheduled_tasks SET auto_disabled_reason = NULL WHERE id = :taskId")
+    suspend fun clearAutoDisabledReason(taskId: String)
+
+    /** ONCE 已 claim 完成：仅当排期仍为空（用户未在运行期间改期重排）才停用，不覆盖新排期。 */
+    @Query(
+        "UPDATE scheduled_tasks SET enabled = 0, updated_at = :updatedAt " +
+            "WHERE id = :taskId AND next_run_at IS NULL"
+    )
+    suspend fun disableOneShotIfNoNextRun(taskId: String, updatedAt: Long): Int
+
+    /** reconcile 重算排期只写 enabled/next_run_at 列。 */
+    @Query(
+        "UPDATE scheduled_tasks SET enabled = :enabled, next_run_at = :nextRunAt, updated_at = :updatedAt " +
+            "WHERE id = :taskId"
+    )
+    suspend fun updateTaskSchedule(taskId: String, enabled: Boolean, nextRunAt: Long?, updatedAt: Long)
+
+    /** reconcile 标中断只写状态列，且仅当任务仍停在 running（活 run 的 finish 已写终态则不覆盖）。 */
+    @Query(
+        "UPDATE scheduled_tasks SET last_status = 'failed', " +
+            "last_summary = CASE WHEN last_summary = '' THEN :summary ELSE last_summary END, " +
+            "updated_at = :updatedAt WHERE id = :taskId AND last_status = 'running'"
+    )
+    suspend fun markTaskInterrupted(taskId: String, summary: String, updatedAt: Long): Int
+
+    /** reconcile 收尾悬空 run：仅 running 行可被标失败，已终态不覆盖。 */
+    @Query(
+        "UPDATE scheduled_task_runs SET status = 'failed', finished_at = :finishedAt, " +
+            "summary = CASE WHEN summary = '' THEN :summary ELSE summary END " +
+            "WHERE id = :runId AND status = 'running'"
+    )
+    suspend fun finishDanglingRun(runId: String, finishedAt: Long, summary: String): Int
+
     @Query("UPDATE scheduled_tasks SET memo = :memo, memo_updated_at = :updatedAt, updated_at = :updatedAt WHERE id = :taskId")
     suspend fun updateMemo(taskId: String, memo: String, updatedAt: Long)
 

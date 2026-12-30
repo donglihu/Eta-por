@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 定时任务执行协调器。
@@ -59,6 +60,11 @@ internal object ScheduledTaskRunner {
     )
 
     private val activeByTaskId = ConcurrentHashMap<String, ActiveExecution>()
+
+    init {
+        // reconcile 据此排除进程内活 run，不误标失败、不覆盖已 claim 的排期。
+        ScheduledTaskRepository.activeTaskIdsProvider = { activeByTaskId.keys.toSet() }
+    }
     private val _activeTaskIds = MutableStateFlow<Set<String>>(emptySet())
     val activeTaskIds: StateFlow<Set<String>> = _activeTaskIds.asStateFlow()
 
@@ -78,63 +84,86 @@ internal object ScheduledTaskRunner {
         return true
     }
 
-    /** 系统闹钟触发入口：扫描全部到期任务并按漏跑/安静时段策略调度，再立刻同步下一次闹钟。 */
+    /**
+     * 系统闹钟触发入口：扫描全部到期任务并按漏跑/安静时段策略调度。
+     *
+     * 与 reconcile 共用 Repository 的 scheduleMutex 串行化；单任务异常隔离，
+     * 任一任务 claim/skip/launch 抛错不中断其余任务；syncNextAlarm 放 finally，
+     * 闹钟链永不断（DB 有未来 next_run_at 时系统闹钟必然被补排）。
+     */
     suspend fun onAlarmFired(context: Context) {
         val appContext = context.applicationContext
-        val nowMs = System.currentTimeMillis()
-        val dueTasks = ScheduledTaskRepository.dueTasks(nowMs, appContext)
-        for (task in dueTasks) {
-            val scheduledFor = task.nextRunAt ?: nowMs
-            val decision = ScheduledTaskScheduleCalculator.evaluateMisfire(
-                task = task,
-                scheduledForAt = scheduledFor,
-                nowMs = nowMs,
-            )
-            when (decision) {
-                is ScheduledTaskScheduleCalculator.MisfireDecision.Skip -> {
-                    recordSkippedAndAdvance(
-                        context = appContext,
-                        task = task,
-                        triggerSource = ScheduledTaskTriggerSource.SCHEDULE,
-                        scheduledForAt = scheduledFor,
-                        reason = decision.reason,
-                    )
-                }
-                ScheduledTaskScheduleCalculator.MisfireDecision.RunNow -> {
-                    if (!ScheduledTaskRepository.claimScheduledOccurrence(
+        ScheduledTaskRepository.scheduleMutex.withLock {
+            try {
+                val nowMs = System.currentTimeMillis()
+                val dueTasks = ScheduledTaskRepository.dueTasks(nowMs, appContext)
+                for (task in dueTasks) {
+                    try {
+                        val scheduledFor = task.nextRunAt ?: nowMs
+                        val decision = ScheduledTaskScheduleCalculator.evaluateMisfire(
                             task = task,
                             scheduledForAt = scheduledFor,
                             nowMs = nowMs,
-                            context = appContext,
                         )
-                    ) continue
-                    launchExecution(
-                        context = appContext,
-                        task = task,
-                        triggerSource = ScheduledTaskTriggerSource.SCHEDULE,
-                        scheduledForAt = scheduledFor,
-                        advanceSchedule = true,
-                    )
-                }
-                ScheduledTaskScheduleCalculator.MisfireDecision.RunCatchUp -> {
-                    if (!ScheduledTaskRepository.claimScheduledOccurrence(
-                            task = task,
-                            scheduledForAt = scheduledFor,
-                            nowMs = nowMs,
-                            context = appContext,
+                        when (decision) {
+                            is ScheduledTaskScheduleCalculator.MisfireDecision.Skip -> {
+                                // 先 claim 再记 skipped（同事务）：并发闹钟只记一条。
+                                ScheduledTaskRepository.claimAndRecordSkipped(
+                                    task = task,
+                                    scheduledForAt = scheduledFor,
+                                    triggerSource = ScheduledTaskTriggerSource.SCHEDULE,
+                                    reason = decision.reason,
+                                    nowMs = nowMs,
+                                    context = appContext,
+                                )
+                            }
+                            ScheduledTaskScheduleCalculator.MisfireDecision.RunNow -> {
+                                val claimed = ScheduledTaskRepository.claimScheduledOccurrence(
+                                    task = task,
+                                    scheduledForAt = scheduledFor,
+                                    triggerSource = ScheduledTaskTriggerSource.SCHEDULE,
+                                    nowMs = nowMs,
+                                    context = appContext,
+                                ) ?: continue
+                                launchExecution(
+                                    context = appContext,
+                                    task = task,
+                                    triggerSource = ScheduledTaskTriggerSource.SCHEDULE,
+                                    scheduledForAt = scheduledFor,
+                                    advanceSchedule = true,
+                                    claimedRunId = claimed.runId,
+                                )
+                            }
+                            ScheduledTaskScheduleCalculator.MisfireDecision.RunCatchUp -> {
+                                val claimed = ScheduledTaskRepository.claimScheduledOccurrence(
+                                    task = task,
+                                    scheduledForAt = scheduledFor,
+                                    triggerSource = ScheduledTaskTriggerSource.MISFIRE_CATCHUP,
+                                    nowMs = nowMs,
+                                    context = appContext,
+                                ) ?: continue
+                                launchExecution(
+                                    context = appContext,
+                                    task = task,
+                                    triggerSource = ScheduledTaskTriggerSource.MISFIRE_CATCHUP,
+                                    scheduledForAt = scheduledFor,
+                                    advanceSchedule = true,
+                                    claimedRunId = claimed.runId,
+                                )
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Throwable) {
+                        AndroidAgentLogger.warn(
+                            "Scheduled alarm task failed: type=${failure.safeLogType()}"
                         )
-                    ) continue
-                    launchExecution(
-                        context = appContext,
-                        task = task,
-                        triggerSource = ScheduledTaskTriggerSource.MISFIRE_CATCHUP,
-                        scheduledForAt = scheduledFor,
-                        advanceSchedule = true,
-                    )
+                    }
                 }
+            } finally {
+                ScheduledTaskAlarmScheduler.syncNextAlarm(appContext)
             }
         }
-        ScheduledTaskAlarmScheduler.syncNextAlarm(appContext)
     }
 
     /** 立即试跑（不修改原计划排期，也不受安静时段限制）。 */
@@ -167,19 +196,22 @@ internal object ScheduledTaskRunner {
         triggerSource: ScheduledTaskTriggerSource,
         scheduledForAt: Long?,
         advanceSchedule: Boolean,
+        claimedRunId: String? = null,
     ): Boolean {
         val startedAt = System.currentTimeMillis()
-        val runId = "sched-${UUID.randomUUID()}"
+        // claim 路径复用 claim 事务已落库的 RUNNING 记录 id，不重复插入；手动触发新建。
+        val runId = claimedRunId ?: "sched-${UUID.randomUUID()}"
 
         // 若上次运行仍在进行，记为跳过并推进下次排期，防止重叠并发。
         if (activeByTaskId.containsKey(task.id)) {
             if (advanceSchedule) {
-                recordSkippedAndAdvance(
+                recordSkipped(
                     context = context,
                     task = task,
                     triggerSource = triggerSource,
                     scheduledForAt = scheduledForAt,
                     reason = context.getString(R.string.scheduled_skip_overlap_running),
+                    claimedRunId = claimedRunId,
                 )
             }
             return false
@@ -191,12 +223,13 @@ internal object ScheduledTaskRunner {
             shouldDeferLockedGuiTask(context)
         ) {
             val reason = context.getString(R.string.scheduled_skip_locked_gui_deferred)
-            recordSkippedAndAdvance(
+            recordSkipped(
                 context = context,
                 task = task,
                 triggerSource = triggerSource,
                 scheduledForAt = scheduledForAt,
                 reason = reason,
+                claimedRunId = claimedRunId,
             )
             ScheduledTaskNotificationManager.notifyGuiReadyForUser(context, task, reason)
             return false
@@ -217,12 +250,13 @@ internal object ScheduledTaskRunner {
                 cancelRunningTask(context, task.id)
             }
             if (!fgsAcquired && !allowBoundFallback) {
-                recordSkippedAndAdvance(
+                recordSkipped(
                     context = context,
                     task = task,
                     triggerSource = triggerSource,
                     scheduledForAt = scheduledForAt,
                     reason = context.getString(R.string.scheduled_skip_fgs_denied),
+                    claimedRunId = claimedRunId,
                 )
                 return false
             }
@@ -503,16 +537,21 @@ internal object ScheduledTaskRunner {
         }
     }
 
-    private suspend fun recordSkippedAndAdvance(
+    /**
+     * 记一条 skipped。claim 路径复用 claim 时已落库的 RUNNING 记录 id，将其转为
+     * SKIPPED 终态（排期已在 claim 时推进，finish 不再二次推进）；未 claim 时新建记录。
+     */
+    private suspend fun recordSkipped(
         context: Context,
         task: ScheduledTask,
         triggerSource: ScheduledTaskTriggerSource,
         scheduledForAt: Long?,
         reason: String,
+        claimedRunId: String? = null,
     ) {
         val nowMs = System.currentTimeMillis()
         val skippedRun = ScheduledTaskRun(
-            id = "sched-skip-${UUID.randomUUID()}",
+            id = claimedRunId ?: "sched-skip-${UUID.randomUUID()}",
             taskId = task.id,
             triggerSource = triggerSource,
             scheduledForAt = scheduledForAt,
@@ -524,7 +563,7 @@ internal object ScheduledTaskRunner {
         )
         ScheduledTaskRepository.recordRunFinished(
             run = skippedRun,
-            advanceSchedule = true,
+            advanceSchedule = claimedRunId != null,
             nowMs = nowMs,
             context = context,
         )
