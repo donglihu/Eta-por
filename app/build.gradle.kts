@@ -189,10 +189,10 @@ android {
             // 不会自动释放；按批重开既回收沙箱，也把单个 JVM 的堆峰值压住。
             it.forkEvery = 25L
             // CI runner 4核：2个测试JVM并行（各4GiB堆，runner 16GiB）缩短全量时长
-            it.maxParallelForks = 3
+            it.maxParallelForks = 2
             // 全量正常约 16 分钟；30 分钟超时让挂死快速失败并留 started 现场，
             // 而不是吃满 CI job 的 90 分钟被取消（CI #40）。
-            it.timeout = Duration.ofMinutes(75)
+            it.timeout = Duration.ofMinutes(60)
             // 类级进度打到控制台：run 被超时取消时 artifact 只有 in-progress 二进制，
             // 看不出卡在哪个类；带上 started 事件后，日志尾部就是现场。
             it.testLogging {
