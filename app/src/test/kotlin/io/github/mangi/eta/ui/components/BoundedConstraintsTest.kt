@@ -18,12 +18,15 @@ class BoundedConstraintsTest {
         assertEquals(60_000, MaxBoundedDimensionPx)
         assertEquals(MaxBoundedDimensionPx, boundedMaxDimension(Constraints.Infinity, 100_000))
         assertEquals(MaxBoundedDimensionPx, boundedMaxDimension(100_000, 99_862))
+        // 注意不能直接构造 minWidth=100_000 的 Constraints 当输入：那一步本身
+        // 就会抛同样的异常（真机崩溃正是下游拿 100_000x99_862 构造 fixed）。
+        // 输入用合法的无界约束 + 超限 fallback，验证钳制结果落在安全量级。
         val bounded = Constraints(
-            minWidth = 100_000,
+            minWidth = MaxBoundedDimensionPx,
             maxWidth = Constraints.Infinity,
-            minHeight = 99_862,
+            minHeight = MaxBoundedDimensionPx,
             maxHeight = Constraints.Infinity,
-        ).bounded(fallbackWidth = 100_000, fallbackHeight = 100_000)
+        ).bounded(fallbackWidth = 100_000, fallbackHeight = 99_862)
         assertEquals(MaxBoundedDimensionPx, bounded.maxWidth)
         assertEquals(MaxBoundedDimensionPx, bounded.maxHeight)
         assertEquals(MaxBoundedDimensionPx, bounded.minWidth)

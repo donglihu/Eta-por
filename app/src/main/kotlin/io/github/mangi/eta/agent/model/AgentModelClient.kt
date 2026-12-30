@@ -559,8 +559,13 @@ internal object AgentModelClient {
         var publishedTools = tools
         var promptVirtualScreenEnabled = initialCapabilities.virtualScreenEnabled
         var promptVirtualScreenFallbackEnabled = initialCapabilities.virtualScreenFallbackEnabled
+        // 执行侧白名单判定与本轮目录共用同一份能力快照：toolsForRound 取快照时
+        // 同步刷新，执行时不再单独调 capabilitiesProvider()（每轮一次快照的
+        // 不变量有单测锁定，多取一次还会让目录与执行判定看到不同开关状态）。
+        var roundRuntimeInspectorEnabled = initialCapabilities.runtimeInspectorEnabled
         fun toolsForRound(): JSONArray {
             val capabilities = capabilitiesProvider()
+            roundRuntimeInspectorEnabled = capabilities.runtimeInspectorEnabled
             // 目标刚被收下：目录要从「只有 update_goal」恢复成完整目录，否则这一轮
             // 模型拿到目标后仍然只有工作流工具可用，等于把任务卡死在建目标这一步。
             if (!goalBootstrapActive() && toolNames(publishedTools) == setOf(GoalModePolicy.GOAL_TOOL_NAME)) {
@@ -813,7 +818,7 @@ internal object AgentModelClient {
                     ))
                 } else if (!toolPolicy.allows(
                         call.name,
-                        capabilitiesProvider().runtimeInspectorEnabled,
+                        roundRuntimeInspectorEnabled,
                     ) && !isOpenedMcpTool(call.name)) {
                     ToolResult(AgentToolErrorEnvelope.json(
                         "TOOL_NOT_ALLOWED_BY_POLICY", "该工具不在本次工具白名单中，未执行",
