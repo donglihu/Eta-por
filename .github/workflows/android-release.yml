@@ -54,7 +54,11 @@ concurrency:
 
 jobs:
   unit-test:
-    name: 单元测试
+    name: 单元测试（分片 ${{ matrix.shard }}/4）
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     runs-on: ubuntu-latest
     # 冷 runner 首次要拉依赖 + 全量编译 + 跑全量用例（含 Robolectric），45 分钟不够；
     # 2026-12-15 实测在 45 分钟上限被取消，故放宽到 90 分钟，并允许 dispatch 时压小。
@@ -80,8 +84,10 @@ jobs:
         continue-on-error: true
         env:
           TEST_FILTER: ${{ github.event.inputs.test_filter }}
+          SHARD: ${{ matrix.shard }}
         run: |
           # 定向复现：TEST_FILTER 里每个类名各给一个 --tests，避免手写命令行。
+          if [ -n "${TEST_FILTER:-}" ] && [ "$SHARD" != "0" ]; then echo "定向模式非0片跳过"; exit 0; fi
           args=()
           # 空输入时 read 返回非零，GitHub 的 bash -e 会直接中断，故兜住。
           IFS=',' read -ra parts <<< "${TEST_FILTER:-}" || true
@@ -92,7 +98,14 @@ jobs:
           if [ ${#args[@]} -gt 0 ]; then
             echo "只跑：${TEST_FILTER}"
           else
-            echo "跑全量单元测试"
+            # 全量按测试类名排序后轮转分 4 片并行跑（单 job 全量多次拖满超时）；
+            # 分片只在 shard 0 跑定向过滤，其余片在有过滤时直接跳过
+            echo "跑分片 ${SHARD}/4"
+            while IFS= read -r cls; do args+=("--tests" "$cls"); done < <(
+              find app/src/test -name "*Test.kt" | sort | awk -v s="$SHARD" 'NR % 4 == s' |
+              sed -e 's#^app/src/test/kotlin/##' -e 's#/#.#g' -e 's#\.kt$##'
+            )
+            echo "本片 ${#args[@]} 个参数"
           fi
           ./gradlew --no-daemon --no-configuration-cache --continue \
             "-Peta.buildMetadata=${GITHUB_SHA::7}" \
@@ -100,7 +113,11 @@ jobs:
 
       - name: 对比失败基线
         if: always()
+        env:
+          TEST_FILTER: ${{ github.event.inputs.test_filter }}
+          SHARD: ${{ matrix.shard }}
         run: |
+          if [ -n "${TEST_FILTER:-}" ] && [ "$SHARD" != "0" ]; then echo "定向模式非0片跳过"; exit 0; fi
           python3 - <<'PYEOF'
           import glob, os, xml.etree.ElementTree as ET
 
@@ -155,7 +172,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: unit-test-reports-${{ github.sha }}
+          name: unit-test-reports-${{ github.sha }}-shard${{ matrix.shard }}
           path: |
             app/build/reports/tests/
             app/build/test-results/
