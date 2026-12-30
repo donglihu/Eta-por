@@ -12,6 +12,7 @@ on:
   push:
     branches:
       - main
+      - claude/integration-goal-scheduler-28fc06e
     tags:
       - "v*"
     # 仅作用于分支推送，GitHub Actions 对 v* 标签推送会自动忽略 paths-ignore；
