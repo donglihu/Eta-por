@@ -15,7 +15,7 @@ class BoundedConstraintsTest {
     fun clampCapStaysBelowCrashCombination() {
         // 真机崩溃：width=100_000/height=99_862 组合无法在 Constraints 中表示。
         // 钳制上限必须远低于该量级，任何钳制结果都能安全构造 Constraints。
-        assertEquals(60_000, MaxBoundedDimensionPx)
+        assertEquals(30_000, MaxBoundedDimensionPx)
         assertEquals(MaxBoundedDimensionPx, boundedMaxDimension(Constraints.Infinity, 100_000))
         assertEquals(MaxBoundedDimensionPx, boundedMaxDimension(100_000, 99_862))
         // 注意不能直接构造 minWidth=100_000 的 Constraints 当输入：那一步本身
