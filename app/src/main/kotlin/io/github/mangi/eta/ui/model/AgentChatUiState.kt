@@ -90,11 +90,11 @@ internal data class AgentChatUiState(
     val runMode: Int = AGENT_RUN_MODE_NORMAL,
     /** 计划清单：`update_plan` 产出，展示在会话框上方，可展开收起。 */
     val planSteps: List<PlanStepUi> = emptyList(),
-    /** 目标模式的目标描述；runMode=2 时展示在面板标题下方，空串表示尚未设定。 */
+    /** 旧目标模式数据（入口已删除，仅保留兼容持久化，不再展示/编辑）。 */
     val goalText: String = "",
-    /** 目标模式的目标步骤清单 JSON；与 [planSteps] 同构，runMode=2 时承载目标待办。 */
+    /** 旧目标模式步骤数据，仅保留兼容持久化。 */
     val goalSteps: List<PlanStepUi> = emptyList(),
-    /** 目标模式的验收条件：runMode=2 时逐条对照「怎么算完成」，可手动编辑。 */
+    /** 旧目标模式验收数据，仅保留兼容持久化。 */
     val goalCriteria: List<PlanStepUi> = emptyList(),
     val pendingImages: List<PendingImageUi> = emptyList(),
     val proactiveLead: ProactiveConversationLeadUi? = null,

@@ -148,7 +148,6 @@ internal fun iconForTool(toolId: String): ImageVector = when (toolId) {
     "ask_user" -> Icons.Rounded.ChatBubble
     "expert_manage" -> Icons.Rounded.AdminPanelSettings
     "update_plan" -> Icons.Rounded.EditNote
-    "update_goal" -> Icons.Rounded.Flag
     "read_file", "stat_file" -> Icons.Rounded.Description
     "write_file", "edit_file" -> Icons.Rounded.EditNote
     "list_directory", "glob_files", "grep_files" -> Icons.Rounded.FolderOpen

@@ -82,7 +82,6 @@ import io.github.mangi.eta.ui.model.ProactiveDispatchUi
 import io.github.mangi.eta.ui.model.ProactiveHomeCallbacks
 import io.github.mangi.eta.ui.model.ProactivePendingActionUi
 import io.github.mangi.eta.ui.model.QuietDeskFocusOverviewUi
-import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_GOAL
 import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_NORMAL
 import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_PLAN
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
@@ -1187,18 +1186,13 @@ internal class AgentAppState(
         if (selectedConversationId != null) persistConversations()
     }
 
-    /** 会话运行模式循环：0=普通、1=计划、2=目标。 */
+    /** 会话运行模式循环：0=普通、1=计划。旧会话的 runMode=2 在此归一为计划上限之外的值时会被钳制。 */
     fun updateRunMode(newMode: Int) {
         // 值域保护：三态只有 0/1/2。越界值会让 chip 文案落到 else 分支、面板判定也错位。
-        val mode = newMode.coerceIn(AGENT_RUN_MODE_NORMAL, AGENT_RUN_MODE_GOAL)
+        val mode = newMode.coerceIn(AGENT_RUN_MODE_NORMAL, AGENT_RUN_MODE_PLAN)
         if (homeState.runMode == mode) return
-        // 从普通切走＝新开一轮，旧计划清单必须清空；PLAN↔GOAL 之间交叉切换是同一轮，
         // 清单继续沿用，不清空。
-        // 目标三件套（描述/步骤/验收条件）都不随模式切换清空：它是用户对本会话终点的
-        // 设定，重新切回目标时还要用。旧实现在这里清 goalSteps/goalCriteria，
-        // 用户手动保存的目标只要模式循环点过普通再回目标，验收条件就没了
         // （真机复现「保存不回显、编辑为空」的一条路径）。
-        // 真正要作废旧目标时由用户点面板叉号，或模型在新一轮 update_goal 覆盖。
         // planMode 不再单独存：它由 runMode 派生，这里只改 runMode 一份事实，
         // 运行时读到的 planMode 自然跟着变（之前两份各存一份，这就是切了不生效的根因）。
         if (homeState.runMode == AGENT_RUN_MODE_NORMAL) {
@@ -1214,7 +1208,7 @@ internal class AgentAppState(
         if (selectedConversationId != null) persistConversations()
     }
 
-    /** 兼容保留：会话框开关（二态）也写普通/计划，目标模式由 [updateRunMode] 三态循环走。 */
+    /** 兼容保留：会话框开关（二态）写普通/计划。 */
     fun updatePlanMode(enabled: Boolean) {
         updateRunMode(if (enabled) AGENT_RUN_MODE_PLAN else AGENT_RUN_MODE_NORMAL)
     }
@@ -1233,71 +1227,6 @@ internal class AgentAppState(
         if (selectedConversationId != null) persistConversations()
     }
 
-    /**
-     * 用户在目标面板里手改目标：目标描述与验收条件一起写回当前会话。
-     *
-     * 手改是用户意图，优先级高于模型上一轮 update_goal 的快照：这里直接覆盖，
-     * 不写 updateTimestamp——改的是面板内容，不是新消息，别让会话在列表里往上跳。
-     */
-    fun updateGoal(goalText: String, criteriaLines: List<String>) {
-        // 归一/校验/合并验收状态走 applyManualGoalEdit 纯函数（单测锁定）；
-        // 无效编辑返回 null 不落库，弹窗侧已把保存按钮锁在「两者齐全」上。
-        val edited = io.github.mangi.eta.ui.model.applyManualGoalEdit(
-            homeState, goalText, criteriaLines,
-        ) ?: return
-        if (edited === homeState) return
-        val text = edited.goalText
-        if (selectedConversationId == null) {
-            // 还没发送过的新会话没有会话行：旧实现只改内存 homeState 且不落库，
-            // 切走/重启后刚保存的目标就没了。保存目标是明确的持久化意图，
-            // 这里直接分配会话 id 落库，标题用目标首段（用户在列表里能认出这条会话）。
-            val conversationId = allocateConversationId()
-            selectedConversationId = conversationId
-            conversationTitles = conversationTitles + (conversationId to text.take(24))
-            conversationPaneState = conversationPaneState.copy(
-                recentOpenedIds = recentOpenedIds,
-                selectedConversationId = conversationId,
-            )
-        }
-        // 直写内存真源再落库：不经 updateConversation 的占位保护分支——
-        // 那条分支按 messages 是否为空决定接住哪些字段，手动保存目标时
-        // 消息为空，占位会话的旧状态可能把刚保存的目标盖回去（面板占位、
-        // 再开编辑为空）。目标三件套以用户刚保存的值为准，消息/历史不动：
-        // 已有会话条目时只替换目标字段，新会话则整份写入。
-        val conversationId = selectedConversationId
-        if (conversationId == null) {
-            homeState = edited
-        } else {
-            val existing = conversationsById[conversationId]
-            val merged = if (existing == null) {
-                edited
-            } else {
-                existing.copy(
-                    runMode = edited.runMode,
-                    goalText = edited.goalText,
-                    goalSteps = edited.goalSteps,
-                    goalCriteria = edited.goalCriteria,
-                )
-            }
-            conversationsById = conversationsById + (conversationId to merged)
-            homeState = merged
-            conversationPaneState = conversationPaneState.copy(
-                selectedConversationId = conversationId,
-            )
-        }
-        persistConversations()
-        refreshConversationSummaries()
-    }
-
-    /** 目标面板右上角叉号：清掉目标描述与目标步骤，保留 runMode——面板切回「尚未设定」。 */
-    fun clearGoal() {
-        if (homeState.goalText.isEmpty() && homeState.goalSteps.isEmpty() && homeState.goalCriteria.isEmpty()) return
-        updateCurrentConversation(
-            homeState.copy(goalText = "", goalSteps = emptyList(), goalCriteria = emptyList()),
-            updateTimestamp = false,
-        )
-        if (selectedConversationId != null) persistConversations()
-    }
 
     /**
      * 聊天内切换同时改当前会话绑定与默认模型；默认模型供新会话和系统助手入口使用。
@@ -3165,10 +3094,6 @@ internal class AgentAppState(
         // 那一刻 homeState 可能已经切到别的会话（或正在收排队消息），开关就被读成 false。
         // 重写回复与压缩不是用户新开的一轮，不参与 plan。
         val planModeForRun = state.planMode && operation == AgentRuntimeWire.OP_CHAT
-        // 目标模式同理取派发时的快照，且与计划模式互斥。planMode 现在由 runMode 直接派生
-        // （get() = runMode == 1），两者不可能同真；保留互斥判断只为兼容旧快照，口径仍以计划优先。
-        val goalModeForRun =
-            state.runMode == AGENT_RUN_MODE_GOAL && !planModeForRun && operation == AgentRuntimeWire.OP_CHAT
         // 发送即绑定：会话记住本轮实际使用的模型，回落到默认模型时也随之更新。
         val runModelId = state.effectiveModelId
 
@@ -3286,23 +3211,12 @@ internal class AgentAppState(
                         prompt = prompt,
                         config = config.copy(supportsSearchSuggestions = true),
                         planMode = planModeForRun,
-                        goalMode = goalModeForRun,
-                        // 目标闸门要的「本轮开跑前目标是否已经成立」：目标与验收条件都有才算成立。
-                        // 只有目标、没有验收条件仍是半成品，闸门继续挡，逼模型补齐（对齐 Nexo）。
-                        goalEstablished = state.goalText.isNotBlank() && state.goalCriteria.isNotEmpty(),
-                        // 目标原文快照随 run 下发：Runtime 每 run 注入系统段，压缩后不丢。
-                        // 只在目标模式填，避免普通/计划 run 白占 Binder 预算。
-                        goalText = if (goalModeForRun) state.goalText else "",
-                        goalCriteriaJson = if (goalModeForRun) {
-                            PlanStepsCodec.encode(state.goalCriteria)
-                        } else {
-                            ""
-                        },
-                        goalStepsJson = if (goalModeForRun) {
-                            PlanStepsCodec.encode(state.goalSteps)
-                        } else {
-                            ""
-                        },
+                        // 目标模式入口已删除：运行时协议字段保留兼容，UI 恒传关闭/空。
+                        goalMode = false,
+                        goalEstablished = false,
+                        goalText = "",
+                        goalCriteriaJson = "",
+                        goalStepsJson = "",
                         images = modelImages,
                         history = history,
                         handoff = AgentRuntimeWire.EntryHandoff(
@@ -3792,43 +3706,8 @@ internal class AgentAppState(
                     updateConversation(id, existing.copy(planSteps = steps), updateTimestamp = false)
                 }
             }
-            is AgentEvent.GoalUpdated -> conversationIdForRun(runId)?.let { id ->
-                // 目标与步骤分开比对：只改步骤时不能把 goal_text 也写一遍（会推进 updatedAt 之外
-                // 的语义，也让「目标是否变化」无从判断）。空 goal 视为无效快照，直接丢弃——
-                // 运行时侧已拦过一次，这里再兜一层，避免把面板标题写成空串。
-                val goalText = event.goal.trim()
-                if (goalText.isEmpty()) return@let
-                val steps = PlanStepsCodec.decode(event.stepsJson)
-                val existing = conversationsById[id] ?: return@let
-                // 空 criteriaJson＝本轮没带验收条件（模型漏参数或旧运行时），保留面板现值；
-                // 只有显式空数组才是「用户/模型要清空」。
-                val criteria = if (event.criteriaJson.isBlank()) {
-                    existing.goalCriteria
-                } else {
-                    PlanStepsCodec.decode(event.criteriaJson)
-                }
-                // 普通模式下模型自己建了目标（Nexo 的自动升级）：把会话切到目标模式，
-                // 用户不必先手动点按钮；已经手动选过计划/目标的会话不在这里被改动。
-                val nextRunMode = if (event.escalateToGoal && existing.runMode == AGENT_RUN_MODE_NORMAL) {
-                    AGENT_RUN_MODE_GOAL
-                } else {
-                    existing.runMode
-                }
-                if (existing.goalText != goalText || existing.goalSteps != steps ||
-                    existing.goalCriteria != criteria || existing.runMode != nextRunMode
-                ) {
-                    updateConversation(
-                        id,
-                        existing.copy(
-                            goalText = goalText,
-                            goalSteps = steps,
-                            goalCriteria = criteria,
-                            runMode = nextRunMode,
-                        ),
-                        updateTimestamp = false,
-                    )
-                }
-            }
+            // 目标模式入口已删除：旧运行时 GoalUpdated 事件不再订阅，避免自动升级或回写目标状态。
+            is AgentEvent.GoalUpdated -> Unit
             is AgentEvent.RunStarted -> if (runId in stopRequestedRunIds) scope.launch(Dispatchers.IO) {
                 AgentRuntimeClient(appContext, AndroidAgentLogger).cancelRun(runId)
             }

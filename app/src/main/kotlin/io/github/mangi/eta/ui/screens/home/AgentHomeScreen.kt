@@ -97,16 +97,9 @@ internal fun AgentHomeScreen(
             proactiveCallbacks = state.proactiveCallbacks,
             planSteps = state.planSteps,
             runMode = state.runMode,
-            goalSteps = state.goalSteps,
-            goalText = state.goalText,
-
-            goalCriteria = state.goalCriteria,
             onPlanModeChange = { enabled -> onAction(AgentHomeAction.PlanModeChanged(enabled)) },
             onRunModeChange = { mode -> onAction(AgentHomeAction.RunModeChanged(mode)) },
             onClearPlan = { onAction(AgentHomeAction.ClearPlan) },
-            onClearGoal = { onAction(AgentHomeAction.ClearGoal) },
-
-            onGoalEdited = { goal, criteria -> onAction(AgentHomeAction.GoalEdited(goal, criteria)) },
             pendingImages = state.pendingImages,
             pendingFileReferences = state.pendingFileReferences,
             pendingSkillRefs = state.pendingSkillRefs,

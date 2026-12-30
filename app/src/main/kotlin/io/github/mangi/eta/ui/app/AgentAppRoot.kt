@@ -640,9 +640,6 @@ fun AgentAppRoot(
                                 is AgentHomeAction.PlanModeChanged -> agentState.updatePlanMode(action.enabled)
                                 is AgentHomeAction.RunModeChanged -> agentState.updateRunMode(action.runMode)
                                 is AgentHomeAction.ClearPlan -> agentState.clearPlan()
-                                is AgentHomeAction.ClearGoal -> agentState.clearGoal()
-
-                                is AgentHomeAction.GoalEdited -> agentState.updateGoal(action.goalText, action.criteriaLines)
                                 AgentHomeAction.CompactContext -> agentState.compactCurrentContext()
                                 is AgentHomeAction.ModelSelected -> agentState.selectModel(action.modelId)
                                 is AgentHomeAction.OpenConversation -> agentState.selectConversation(action.conversationKey)

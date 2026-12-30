@@ -29,8 +29,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -100,11 +98,7 @@ private val StepIndexMinWidth = 20.dp
  * 位置：贴在输入框上方（同一列内、输入栏之上），不是浮在屏幕顶部也不是盖住会话。
  * 用户始终能同时看到「待办」和「输入框」，两者是一条连续的底部区域。
  *
- * 两种模式共用这一个面板，靠 [goal] 切换语义而不是复制一份组件：
- * 计划模式传 null（标题「任务待办」，右上角叉号清计划清单）；
- * 目标模式传目标描述（标题换成目标那一句、下面再挂一行进度），叉号清目标。
- * 复制一份的好处只有「互不影响」，代价是折叠动画、嵌套滑动拦截、高度上限这些
- * 反复调过的细节要维护两遍——这正是把两种模式做成同一个面板的原因。
+ * 计划模式任务清单面板（标题「任务待办」，右上角叉号清计划清单）。
  *
  * 标题固定，状态不写进标题：
  * 进度胶囊给总账（0/8 完成），行内的「进行中」胶囊给当前那一步，
@@ -116,9 +110,6 @@ private val StepIndexMinWidth = 20.dp
  * 版式：卡片纵向顺序是「展开列表 → 1dp 分隔线 → 标题行」，标题行坐最下面。
  * 面板底部对齐输入框，因此标题行位置固定，列表变长只向上生长。
  *
- * 目标模式的一个例外：还没有步骤但已有目标时也要出面板——用户选了目标，
- * 模型可能还在第一轮思考，「目标已经钉住」本身就是要立刻可见的反馈，
- * 不能因为 steps 为空就把整张卡藏掉。这种状态下只出标题行，不画展开箭头。
  */
 @Composable
 internal fun AgentPlanPanel(
@@ -126,29 +117,13 @@ internal fun AgentPlanPanel(
     isRunning: Boolean,
     modifier: Modifier = Modifier,
     expandedKey: String? = null,
-    /** 目标模式的目标描述；null＝计划模式（标题用「任务待办」）。 */
-    goal: String? = null,
-    /** 目标模式：还没设定目标也要出面板——面板本身就是「写下目标」的入口。 */
-    goalMode: Boolean = false,
-    /** 目标模式验收条件：与步骤同构，done 逐条打勾。 */
-    criteria: List<PlanStepUi> = emptyList(),
-    /** 右上角叉号：清空本会话的任务清单（计划模式）或目标（目标模式）。默认非空，保证按钮始终在。 */
     onClear: () -> Unit = {},
-    /** 标题行铅笔：打开目标编辑弹窗，改目标描述与验收条件。 */
-    onEditGoal: () -> Unit = {},
 ) {
-    val goalText = goal?.trim().orEmpty()
-    val hasGoal = goalText.isNotEmpty()
     // 计划模式：没有步骤就没有内容可画，直接不出（不画空态提示卡）。
-    // 目标模式是唯一例外：面板本身就是「写下目标」的入口，空着也必须出现，
-    // 否则选了目标模式却一张卡都看不到，连标题行的铅笔都点不到（2026-12-14 用户反馈）。
-    if (!hasGoal && steps.isEmpty() && !goalMode) return
-    // 目标在、步骤还没来：只有标题行可画，箭头没有可展开的东西，收起它。
+    if (steps.isEmpty()) return
     val hasSteps = steps.isNotEmpty()
     var expanded by rememberSaveable(expandedKey) { mutableStateOf(false) }
-    // 可展开内容不再只算步骤：目标模式下「目标正文 + 验收条件」本身就够一屏，
-    // 没有步骤时也要能展开看，否则折叠后这些内容永远看不见（2026-12-14 用户反馈「无法完全折叠」）。
-    val expandable = hasSteps || hasGoal || (goalMode && criteria.isNotEmpty())
+    val expandable = hasSteps
     val planScrollState = rememberScrollState()
     // 拦截面板的嵌套滑动：面板可滚时全部自己吃掉；到顶/到底后也不再往下传，
     // 避免会话列表被面板的滑动带着跑。
@@ -195,8 +170,6 @@ internal fun AgentPlanPanel(
     val maxExpandedHeight = minOf(PlanExpandedMaxHeight, screenHeight * PlanExpandedMaxScreenRatio)
     val done = steps.count { it.isDone }
     val state = planPanelState(steps, isRunning)
-    // 目标正文最多两行：标题行是常驻的，目标写成一段就会把输入框顶下去。
-    val goalLines = remember(goalText) { if (goalText.length > 40) 2 else 1 }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -211,30 +184,6 @@ internal fun AgentPlanPanel(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // 顺序：内容在上、标题行在下；展开区里的内容随展开/收起进出。
-        // 面板停在输入框上沿，整张卡是底部对齐的，标题行作为最后一个子项被钉在原地：
-        // 列表长高时只往上顶，标题行不动，视线锚点始终贴着输入框。
-        // 反过来（标题在前）一展开就会把标题推离输入框，折叠／展开两次视线都要重新找位置。
-        // 目标还没写时，这行入口必须常驻（折叠态也得看得见），不能塞进展开区。
-        if (goalMode && !hasGoal) {
-            // 目标还没写：卡片只剩一个标题和图标，用户看不出这里能点（2026-12-14 用户反馈「目标为空」）。
-            // 给一行弱色入口，点整行就打开编辑弹窗，和标题行铅笔同一动作。
-            Text(
-                text = stringResource(R.string.chat_goal_empty_set),
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onEditGoal() }
-                    .padding(vertical = 2.dp),
-            )
-        }
         AnimatedVisibility(
             visible = expanded && expandable,
             // 从下沿往上铺，收起时也从下沿往下缩。默认的 Top 方向在底部停靠的布局里
@@ -262,44 +211,6 @@ internal fun AgentPlanPanel(
                     .verticalScroll(planScrollState),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // 顺序：目标 → 验收条件 → 步骤。全部收在展开区里，
-                // 折叠态只留标题行一行摘要，卡片高度不随内容膨胀（2026-12-14 用户反馈）。
-                // 目标正文：展开区最上面（列表之上）。顺序是「目标 → 验收条件 → 步骤」，
-                // 因为目标是这张卡存在的理由，步骤只是它的拆解；反过来读起来像「一堆待办在追一个没人说的目标」。
-                // 目标正文放在展开区最上面：折叠态的信息由标题行那一行摘要承担。
-                if (hasGoal) {
-                    Text(
-                        text = goalText,
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        maxLines = goalLines,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (goalMode && hasGoal && criteria.isEmpty()) {
-                    // 目标有了、验收条件一条都没有（旧数据或模型只给了目标）：给可点入口补齐。
-                    // Nexo 里不存在这种状态——目标建立时 completion_criteria 就必须非空。
-                    Text(
-                        text = stringResource(R.string.chat_goal_criteria_add),
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { onEditGoal() }
-                            .padding(vertical = 2.dp),
-                    )
-                }
-                // 验收条件排在目标之下、步骤之上：先看「要交付什么」，再看「怎么算通过」，最后才是推进步骤。
-                if (goalMode && criteria.isNotEmpty()) {
-                    GoalCriteriaSection(criteria = criteria)
-                }
                 // 序号按步骤在计划里的原始位置给（index + 1），已完成的行保留原号、
                 // 不重新编号：用户对照上面的消息记录时序号才对得上，不会因为做完一步就跳号。
                 steps.forEachIndexed { index, step ->
@@ -367,56 +278,26 @@ internal fun AgentPlanPanel(
             ) {
                 // 标题图标用「空心选中复选框」：方框描边、勾是描边，不填底色。
                 // 不用实心 CheckBox——标题行是常驻装饰，实心色块会和右侧的主色进度胶囊抢视觉。
-                // 目标模式换成「目标/准星」语义的图标，并把着色改成第三色，和计划胶囊的主色区分开。
                 Icon(
-                    imageVector = if (goalMode) Icons.Outlined.Flag else Icons.Outlined.CheckBox,
+                    imageVector = Icons.Outlined.CheckBox,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
-                    tint = if (goalMode) {
-                        MiuixTheme.colorScheme.onTertiaryContainer
-                    } else {
-                        MiuixTheme.colorScheme.primary
-                    },
+                    tint = MiuixTheme.colorScheme.primary,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (goalMode) {
-                        stringResource(R.string.chat_goal_title)
-                    } else {
-                        stringResource(R.string.chat_plan_title_tasks)
-                    },
+                    text = stringResource(R.string.chat_plan_title_tasks),
                     style = MiuixTheme.textStyles.headline2,
                     fontWeight = FontWeight.SemiBold,
                     color = MiuixTheme.colorScheme.onSurface,
                     maxLines = 1,
                 )
-                // 目标模式且还没有步骤：没有可统计的总账，进度胶囊会显示 0/0，读起来像 bug。
                 if (hasSteps) {
                     Spacer(modifier = Modifier.width(10.dp))
                     ProgressBadge(done = done, total = steps.size)
                 }
-                // run 已结束但验收没全过：标题行显式标未完成 x/y，折叠态也看得见，
-                // 不能让模型一句「已完成」把没验收的条目盖过去。跳过视为已了结不计。
-                if (goalMode && !isRunning && criteria.isNotEmpty() &&
-                    criteria.any { !it.isSettled }
-                ) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(
-                            R.string.chat_goal_criteria_unfinished,
-                            criteria.count { it.isDone },
-                            criteria.size,
-                        ),
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = MiuixTheme.colorScheme.error,
-                        maxLines = 1,
-                    )
-                }
                 if (!expanded) {
-                    // 折叠态只留一行摘要：目标模式显示目标本身（这轮到底在冲什么），
-                    // 计划模式显示当前步骤。去掉「有步骤才显示」的限制——目标模式下
-                    // 就算还没拆步，折叠后也要让人看见目标（2026-12-14 用户反馈）。
-                    val summary = if (goalMode && hasGoal) goalText else planFocusStep(steps)?.text
+                    val summary = planFocusStep(steps)?.text
                     summary?.let { text ->
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -443,18 +324,10 @@ internal fun AgentPlanPanel(
                 )
                 Spacer(modifier = Modifier.width(2.dp))
             }
-            if (goalMode) {
-                PlanHeaderIconButton(
-                    icon = Icons.Outlined.Edit,
-                    contentDescription = stringResource(R.string.chat_goal_edit),
-                    onClick = onEditGoal,
-                )
-                Spacer(modifier = Modifier.width(2.dp))
-            }
             PlanHeaderIconButton(
                 icon = Icons.Rounded.Close,
                 contentDescription = stringResource(
-                    if (goalMode) R.string.chat_goal_clear else R.string.chat_plan_clear,
+                    R.string.chat_plan_clear,
                 ),
                 onClick = onClear,
             )
@@ -465,7 +338,6 @@ internal fun AgentPlanPanel(
 /**
  * 标题行右侧的图标按钮：图形本身 20dp，外面套 [HeaderIconTouchTarget] 的触控区。
  *
- * 之前的写法只有 `20dp + padding(3dp)` ≈ 26dp 的点击范围，低于 48dp 最小触控目标，
  * 手感上是「看得见但按不中」；这里把图形与点击范围分开，
  * 图标仍是 20dp 保持设计图的视觉比例，变大的只是那圈可点区域。
  */
@@ -605,105 +477,6 @@ private fun PlanStepRow(
                     },
                 )
             }
-        }
-    }
-}
-
-/**
- * 验收条件区块：小标题 + 逐条勾选。
- *
- * 不复用步骤列表的行：步骤有「进行中」这一档，验收条件只有「通过 / 没通过」两态；
- * 借 PlanPanelState 渲染会让未验收的条目被画成「执行中」，语义直接错位。
- * 高度封顶并内部滚动，条数多时不把输入框顶出屏幕。
- */
-@Composable
-private fun GoalCriteriaSection(criteria: List<PlanStepUi>) {
-    val passed = criteria.count { it.isDone }
-    val criteriaScrollState = rememberScrollState()
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = stringResource(R.string.chat_goal_criteria_title),
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.chat_goal_criteria_progress, passed, criteria.size),
-                style = MiuixTheme.textStyles.footnote2,
-                color = if (passed == criteria.size) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        }
-        Column(
-            modifier = Modifier
-                .heightIn(max = 150.dp)
-                .verticalScroll(criteriaScrollState),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            criteria.forEachIndexed { index, item -> GoalCriteriaRow(index = index + 1, item = item) }
-        }
-    }
-}
-
-/** 一条验收条件：通过＝实心点 + 降色，未通过＝空心环 + 正文色；受阻/跳过带文字标。 */
-@Composable
-private fun GoalCriteriaRow(index: Int, item: PlanStepUi) {
-    val passed = item.isDone
-    val markerColor = when {
-        passed -> MiuixTheme.colorScheme.primary
-        item.isBlocked -> MiuixTheme.colorScheme.error
-        else -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
-    }
-    val textColor = if (passed || item.isSkipped) {
-        MiuixTheme.colorScheme.onSurfaceVariantSummary
-    } else {
-        MiuixTheme.colorScheme.onSurface
-    }
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Text(
-            text = "$index.",
-            modifier = Modifier.widthIn(min = StepIndexMinWidth),
-            style = MiuixTheme.textStyles.body2,
-            color = textColor,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            softWrap = false,
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Box(
-            modifier = Modifier
-                .padding(top = 5.dp)
-                .size(10.dp)
-                .clip(CircleShape)
-                .then(
-                    if (passed) {
-                        Modifier.background(markerColor)
-                    } else {
-                        Modifier.squircleBorder(width = 1.5.dp, color = markerColor, cornerRadius = 5.dp)
-                    },
-                ),
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = item.text,
-            modifier = Modifier.weight(1f),
-            style = MiuixTheme.textStyles.body2,
-            color = textColor,
-        )
-        if (item.isBlocked || item.isSkipped) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = stringResource(
-                    if (item.isBlocked) R.string.chat_plan_step_blocked
-                    else R.string.chat_plan_step_skipped,
-                ),
-                style = MiuixTheme.textStyles.footnote2,
-                color = if (item.isBlocked) {
-                    MiuixTheme.colorScheme.error
-                } else {
-                    MiuixTheme.colorScheme.onSurfaceVariantSummary
-                },
-            )
         }
     }
 }

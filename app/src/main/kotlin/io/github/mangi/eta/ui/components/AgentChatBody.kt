@@ -133,7 +133,6 @@ import io.github.mangi.eta.ui.model.ToolAccessUiState
 import io.github.mangi.eta.ui.model.ToolToggleItem
 import io.github.mangi.eta.ui.model.AgentContextUsageUi
 import io.github.mangi.eta.ui.model.PlanStepUi
-import io.github.mangi.eta.ui.model.AGENT_RUN_MODE_GOAL
 import io.github.mangi.eta.ui.model.ProactiveConversationLeadUi
 import io.github.mangi.eta.ui.model.ProactiveDispatchUi
 import io.github.mangi.eta.ui.model.ProactiveHomeCallbacks
@@ -213,19 +212,9 @@ internal fun AgentChatBody(
     runMode: Int,
     /** 计划清单：不给默认值——漏传会直接编译失败，而不是静默让面板永远不显示。 */
     planSteps: List<io.github.mangi.eta.ui.model.PlanStepUi>,
-    /** 目标模式步骤清单；与 [planSteps] 同构。 */
-    goalSteps: List<io.github.mangi.eta.ui.model.PlanStepUi> = emptyList(),
-    /** 目标模式验收条件：逐条「怎么算完成」，可在目标面板里手动编辑。 */
-    goalCriteria: List<io.github.mangi.eta.ui.model.PlanStepUi> = emptyList(),
-    /** 目标模式的目标描述：面板标题换语义、正文常驻；空串＝还没设定目标。 */
-    goalText: String = "",
     onPlanModeChange: (Boolean) -> Unit = {},
     onRunModeChange: (Int) -> Unit = {},
     onClearPlan: () -> Unit,
-    /** 目标面板叉号：清目标描述与目标步骤；与 [onClearPlan] 分开，两个面板清的是两份数据。 */
-    onClearGoal: () -> Unit = {},
-    /** 目标编辑弹窗保存：目标描述与验收条件一起回写当前会话。 */
-    onGoalEdited: (String, List<String>) -> Unit = { _, _ -> },
     pendingImages: List<PendingImageUi>,
     pendingFileReferences: List<PendingFileReferenceUi>,
     pendingSkillRefs: List<SkillReferenceUi> = emptyList(),
@@ -483,13 +472,8 @@ internal fun AgentChatBody(
             reasoningCapabilities = reasoningCapabilities,
             runMode = runMode,
             planSteps = planSteps,
-            goalSteps = goalSteps,
-            goalText = goalText,
-
-            goalCriteria = goalCriteria,
             onRunModeChange = onRunModeChange,
             onClearPlan = onClearPlan,
-            onClearGoal = onClearGoal,
             pendingImages = pendingImages,
             pendingFileReferences = pendingFileReferences,
             pendingSkillRefs = pendingSkillRefs,
@@ -652,19 +636,9 @@ private fun AgentChatScaffold(
     runMode: Int,
     /** 计划清单：不给默认值——漏传会直接编译失败，而不是静默让面板永远不显示。 */
     planSteps: List<io.github.mangi.eta.ui.model.PlanStepUi>,
-    /** 目标模式步骤清单。 */
-    /** 目标模式的目标描述：面板标题换语义、正文常驻；空串＝还没设定目标。 */
-    goalText: String = "",
-    goalSteps: List<io.github.mangi.eta.ui.model.PlanStepUi> = emptyList(),
-    /** 目标模式验收条件：逐条「怎么算完成」，可在目标面板里手动编辑。 */
-    goalCriteria: List<io.github.mangi.eta.ui.model.PlanStepUi> = emptyList(),
     onPlanModeChange: (Boolean) -> Unit = {},
     onRunModeChange: (Int) -> Unit = {},
     onClearPlan: () -> Unit,
-    /** 目标面板叉号：清目标描述与目标步骤；与 [onClearPlan] 分开，两个面板清的是两份数据。 */
-    onClearGoal: () -> Unit = {},
-    /** 目标编辑弹窗保存：目标描述与验收条件一起回写当前会话。 */
-    onGoalEdited: (String, List<String>) -> Unit = { _, _ -> },
     pendingImages: List<PendingImageUi>,
     pendingFileReferences: List<PendingFileReferenceUi>,
     pendingSkillRefs: List<SkillReferenceUi> = emptyList(),
@@ -786,14 +760,10 @@ private fun AgentChatScaffold(
                 availableReasoningEfforts = availableReasoningEfforts,
                 reasoningCapabilities = reasoningCapabilities,
                 planSteps = planSteps,
-                goalSteps = goalSteps,
-                goalText = goalText,
 
-                goalCriteria = goalCriteria,
                 runMode = runMode,
                 onRunModeChange = onRunModeChange,
                 onClearPlan = onClearPlan,
-                onClearGoal = onClearGoal,
                 pendingImages = pendingImages,
                 pendingFileReferences = pendingFileReferences,
             pendingSkillRefs = pendingSkillRefs,
@@ -1733,19 +1703,9 @@ private fun AgentChatBottomBar(
     runMode: Int,
     /** 计划清单：不给默认值——漏传会直接编译失败，而不是静默让面板永远不显示。 */
     planSteps: List<io.github.mangi.eta.ui.model.PlanStepUi>,
-    /** 目标模式步骤清单。 */
-    /** 目标模式的目标描述：面板标题换语义、正文常驻；空串＝还没设定目标。 */
-    goalText: String = "",
-    goalSteps: List<io.github.mangi.eta.ui.model.PlanStepUi> = emptyList(),
-    /** 目标模式验收条件：逐条「怎么算完成」，可在目标面板里手动编辑。 */
-    goalCriteria: List<io.github.mangi.eta.ui.model.PlanStepUi> = emptyList(),
     onPlanModeChange: (Boolean) -> Unit = {},
     onRunModeChange: (Int) -> Unit = {},
     onClearPlan: () -> Unit,
-    /** 目标面板叉号：清目标描述与目标步骤；与 [onClearPlan] 分开，两个面板清的是两份数据。 */
-    onClearGoal: () -> Unit = {},
-    /** 目标编辑弹窗保存：目标描述与验收条件一起回写当前会话。 */
-    onGoalEdited: (String, List<String>) -> Unit = { _, _ -> },
     pendingImages: List<PendingImageUi>,
     pendingFileReferences: List<PendingFileReferenceUi>,
     pendingSkillRefs: List<SkillReferenceUi> = emptyList(),
@@ -1804,9 +1764,7 @@ private fun AgentChatBottomBar(
     onAttachSkillReference: (skillId: String, name: String) -> Unit = { _, _ -> },
     onAttachMcpReference: (serverId: String, name: String) -> Unit = { _, _ -> },
 ) {
-    // 目标编辑弹窗状态放在底部栏：面板与弹窗同源，切会话时随组合一起销毁，
     // 不会把「上一个会话的编辑中草稿」带到新会话。
-    var goalEditorVisible by remember(draftKey) { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1930,27 +1888,12 @@ private fun AgentChatBottomBar(
             // 为什么能放回 bottomBar：面板自带高度上限 + 内部滚动，展开态不会把槽位撑爆；
             // 面板里的手势被 nestedScroll 锁在自己身上，不会再带着消息列表一起滚。
             AgentPlanPanel(
-                steps = if (runMode == AGENT_RUN_MODE_GOAL) goalSteps else planSteps,
+                steps = planSteps,
                 isRunning = isStreaming,
                 expandedKey = draftKey,
-                goalMode = runMode == AGENT_RUN_MODE_GOAL,
-                goal = goalText,
-                criteria = goalCriteria,
-                onClear = if (runMode == AGENT_RUN_MODE_GOAL) onClearGoal else onClearPlan,
-                onEditGoal = { goalEditorVisible = true },
+                onClear = onClearPlan,
                 modifier = Modifier.padding(bottom = 6.dp),
             )
-            if (goalEditorVisible) {
-                AgentGoalEditorDialog(
-                    initialGoal = goalText,
-                    initialCriteria = goalCriteria,
-                    onDismiss = { goalEditorVisible = false },
-                    onSave = { text, criteria ->
-                        goalEditorVisible = false
-                        onGoalEdited(text, criteria)
-                    },
-                )
-            }
             AgentChatInputBar(
                 input = input,
                 draftKey = draftKey,
