@@ -229,4 +229,31 @@ class ScheduledTaskRepositoryClaimTest {
         assertEquals(ScheduledTaskRunStatus.RUNNING, after.lastStatus)
         assertEquals(scheduledFor + intervalMs, after.nextRunAt)
     }
+
+    @Test
+    fun finishIsIdempotentAndStartedDoesNotOverwriteTerminalOrNotified() = runBlocking {
+        val task = intervalTask("finish-idempotent")
+        val scheduledFor = task.nextRunAt!!
+        val claimed = ScheduledTaskRepository.claimScheduledOccurrence(
+            task = task, scheduledForAt = scheduledFor, nowMs = scheduledFor, context = context,
+        )!!
+        val failed = ScheduledTaskRun(
+            id = claimed.runId, taskId = task.id,
+            triggerSource = ScheduledTaskTriggerSource.SCHEDULE,
+            scheduledForAt = scheduledFor, startedAt = scheduledFor,
+            finishedAt = scheduledFor + 1_000L,
+            status = ScheduledTaskRunStatus.FAILED, summary = "boom", notified = true,
+        )
+        ScheduledTaskRepository.recordRunFinished(failed, advanceSchedule = true, nowMs = scheduledFor + 1_000L, rescheduleAlarm = false, context = context)
+        // 重复 finish：不重复计数、不覆盖 notified、不推进排期。
+        ScheduledTaskRepository.recordRunFinished(failed.copy(notified = false), advanceSchedule = true, nowMs = scheduledFor + 2_000L, rescheduleAlarm = false, context = context)
+        // 迟到的 recordRunStarted：列级更新带 WHERE status='running'，覆盖不了终态。
+        ScheduledTaskRepository.recordRunStarted(failed.copy(status = ScheduledTaskRunStatus.RUNNING, finishedAt = null, notified = false), context = context)
+        val run = ScheduledTaskRepository.getRun(claimed.runId, context)!!
+        assertEquals(ScheduledTaskRunStatus.FAILED, run.status)
+        assertTrue(run.notified)
+        val after = ScheduledTaskRepository.getTask(task.id, context)!!
+        assertEquals(1, after.consecutiveFailures)
+        assertEquals(scheduledFor + intervalMs, after.nextRunAt)
+    }
 }

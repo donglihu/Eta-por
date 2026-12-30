@@ -2,6 +2,8 @@ package io.github.mangi.eta.data.db
 
 import androidx.room.Dao
 import androidx.room.Query
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -128,6 +130,30 @@ internal interface ScheduledTaskDao {
 
     @Upsert
     suspend fun upsertRun(entity: ScheduledTaskRunEntity)
+
+    /** 首次落库用：已存在（claim 已插入）则忽略，绝不整行覆盖终态/notified。 */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertRunIgnore(entity: ScheduledTaskRunEntity): Long
+
+    /**
+     * recordRunStarted 补字段：只更新仍在 running 的行，且不写 status/finished_at/notified，
+     * 迟到的 started 回调覆盖不了已落的终态与通知标记。
+     */
+    @Query(
+        "UPDATE scheduled_task_runs SET trigger_source = :triggerSource, " +
+            "scheduled_for_at = :scheduledForAt, started_at = :startedAt, summary = :summary, " +
+            "archive_conversation_key = :archiveConversationKey, model_label = :modelLabel " +
+            "WHERE id = :runId AND status = 'running'"
+    )
+    suspend fun updateRunStartedFields(
+        runId: String,
+        triggerSource: String,
+        scheduledForAt: Long?,
+        startedAt: Long,
+        summary: String,
+        archiveConversationKey: String?,
+        modelLabel: String,
+    ): Int
 
     @Query(
         "DELETE FROM scheduled_task_runs WHERE task_id = :taskId AND id NOT IN (" +

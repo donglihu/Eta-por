@@ -202,18 +202,18 @@ internal object ScheduledTaskRunner {
         // claim 路径复用 claim 事务已落库的 RUNNING 记录 id，不重复插入；手动触发新建。
         val runId = claimedRunId ?: "sched-${UUID.randomUUID()}"
 
-        // 若上次运行仍在进行，记为跳过并推进下次排期，防止重叠并发。
+        // 入口重叠：与占坑落败/锁屏延期/FGS 被拒统一——同 runId 写 SKIPPED 终态、
+        // 不推进排期（claim 路径排期已在 claim 时推进；手动触发本就不推进）。
         if (activeExecutions.contains(task.id)) {
-            if (advanceSchedule) {
-                recordSkipped(
-                    context = context,
-                    task = task,
-                    triggerSource = triggerSource,
-                    scheduledForAt = scheduledForAt,
-                    reason = context.getString(R.string.scheduled_skip_overlap_running),
-                    claimedRunId = claimedRunId,
-                )
-            }
+            recordSkipped(
+                context = context,
+                task = task,
+                triggerSource = triggerSource,
+                scheduledForAt = scheduledForAt,
+                reason = context.getString(R.string.scheduled_skip_overlap_running),
+                runId = runId,
+                claimed = claimedRunId != null,
+            )
             return false
         }
 
@@ -229,8 +229,10 @@ internal object ScheduledTaskRunner {
                 triggerSource = triggerSource,
                 scheduledForAt = scheduledForAt,
                 reason = reason,
-                claimedRunId = claimedRunId,
+                runId = runId,
+                claimed = claimedRunId != null,
             )
+            // 先落 SKIPPED 终态，再发通知。
             ScheduledTaskNotificationManager.notifyGuiReadyForUser(context, task, reason)
             return false
         }
@@ -256,7 +258,8 @@ internal object ScheduledTaskRunner {
                     triggerSource = triggerSource,
                     scheduledForAt = scheduledForAt,
                     reason = context.getString(R.string.scheduled_skip_fgs_denied),
-                    claimedRunId = claimedRunId,
+                    runId = runId,
+                    claimed = claimedRunId != null,
                 )
                 return false
             }
@@ -339,7 +342,8 @@ internal object ScheduledTaskRunner {
                     triggerSource = triggerSource,
                     scheduledForAt = scheduledForAt,
                     reason = context.getString(R.string.scheduled_skip_overlap_running),
-                    claimedRunId = claimedRunId,
+                    runId = runId,
+                    claimed = claimedRunId != null,
                 )
             }
             return false
@@ -570,8 +574,9 @@ internal object ScheduledTaskRunner {
     }
 
     /**
-     * 记一条 skipped。claim 路径复用 claim 时已落库的 RUNNING 记录 id，将其转为
-     * SKIPPED 终态（排期已在 claim 时推进，finish 不再二次推进）；未 claim 时新建记录。
+     * 四处跳过路径（入口重叠/占坑落败/锁屏延期/FGS 被拒）统一入口：以本次执行的
+     * [runId] 写 SKIPPED 终态——claim 路径即 claim 事务已落库的 RUNNING 记录转终态，
+     * 手动路径即 launchExecution 生成的 runId；不推进排期。调用方须先落终态再发通知。
      */
     private suspend fun recordSkipped(
         context: Context,
@@ -579,11 +584,12 @@ internal object ScheduledTaskRunner {
         triggerSource: ScheduledTaskTriggerSource,
         scheduledForAt: Long?,
         reason: String,
-        claimedRunId: String? = null,
+        runId: String,
+        claimed: Boolean,
     ) {
         val nowMs = System.currentTimeMillis()
         val skippedRun = ScheduledTaskRun(
-            id = claimedRunId ?: "sched-skip-${UUID.randomUUID()}",
+            id = runId,
             taskId = task.id,
             triggerSource = triggerSource,
             scheduledForAt = scheduledForAt,
@@ -595,7 +601,7 @@ internal object ScheduledTaskRunner {
         )
         ScheduledTaskRepository.recordRunFinished(
             run = skippedRun,
-            advanceSchedule = claimedRunId != null,
+            advanceSchedule = claimed,
             nowMs = nowMs,
             context = context,
         )

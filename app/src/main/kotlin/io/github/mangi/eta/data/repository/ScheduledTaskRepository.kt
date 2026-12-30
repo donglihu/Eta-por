@@ -329,7 +329,20 @@ internal object ScheduledTaskRepository {
         val db = database(context)
         val d = db.scheduledTaskDao()
         db.withTransaction {
-            d.upsertRun(run.toEntity())
+            // 契约：claim 的 RUNNING 记录以 claim 事务生成的 runId 为准；这里先 INSERT OR
+            // IGNORE（手动触发首次落库），再列级补字段且带 WHERE status='running'，
+            // 不整行 upsert，避免覆盖终态与 notified 列。
+            d.insertRunIgnore(run.toEntity())
+            val e = run.toEntity()
+            d.updateRunStartedFields(
+                runId = e.id,
+                triggerSource = e.triggerSource,
+                scheduledForAt = e.scheduledForAt,
+                startedAt = e.startedAt,
+                summary = e.summary,
+                archiveConversationKey = e.archiveConversationKey,
+                modelLabel = e.modelLabel,
+            )
             d.markTaskRunStarted(run.taskId, run.startedAt)
         }
     }
@@ -357,6 +370,15 @@ internal object ScheduledTaskRepository {
         val db = database(context)
         val d = db.scheduledTaskDao()
         val commit = db.withTransaction {
+            // 幂等：同一 runId 已落终态时重复 finish 直接返回快照，不重复计数、
+            // 不覆盖 notified/终态。排期推进只发生在 claim（以 scheduledForAt 为锚
+            // CAS 推进），finish 永不推进，故重复 finish 对排期天然幂等。
+            val existingRun = d.getRun(run.id)
+            if (existingRun != null && existingRun.status != ScheduledTaskRunStatus.RUNNING.wireValue) {
+                val task = d.getTask(run.taskId)?.toDomain()
+                    ?: return@withTransaction null
+                return@withTransaction FinishedRunCommit(task = task, autoDisabledNow = false)
+            }
             d.upsertRun(run.toEntity())
             d.trimRuns(run.taskId, keepCount = 100)
             val current = d.getTask(run.taskId)?.toDomain()
