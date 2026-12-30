@@ -505,46 +505,34 @@ class AgentToolGroupsTest {
     }
 
     @Test
-    fun planGoalCrossModeCallsGetModeGuidanceInsteadOfGenericNotAvailable() {
-        // 目标/普通模式目录声明 update_goal：调 update_plan 必须指路回 update_goal。
-        val planInGoal = AgentToolGroupCatalog.resolveRoundEntry(
-            "update_plan", declaredNames = setOf("update_goal", "ask_user"),
-        ).rejection!!
-        assertEquals("PLAN_MODE_OFF", planInGoal.code)
-        assertTrue(planInGoal.message.contains("update_goal"))
-        assertTrue(planInGoal.message.contains("不要再调 update_plan"))
-
-        // 计划模式目录声明 update_plan：调 update_goal 必须指路回 update_plan。
-        val goalInPlan = AgentToolGroupCatalog.resolveRoundEntry(
-            "update_goal", declaredNames = setOf("update_plan", "ask_user"),
-        ).rejection!!
-        assertEquals("GOAL_MODE_OFF", goalInPlan.code)
-        assertTrue(goalInPlan.message.contains("update_plan"))
-        assertTrue(goalInPlan.message.contains("不要再调 update_goal"))
-
-        // 组加载档（带 session）同一套说法，不能退回通用「不在目录里」。
-        val session = AgentToolGroupSession()
-        val withSession = AgentToolGroupCatalog.resolveRoundEntry(
-            "update_plan", declaredNames = setOf("update_goal"), session = session,
-        ).rejection!!
-        assertEquals("PLAN_MODE_OFF", withSession.code)
-        assertTrue(withSession.message.contains("update_goal"))
-
-        // 两个都没声明（子代理等禁用清单工具的入口）：直接推进，不输出清单。
-        val neither = AgentToolGroupCatalog.resolveRoundEntry(
+    fun planModeOffAndRemovedGoalToolCallsAreRejected() {
+        // 非计划模式调 update_plan：明确指路，不退回通用「不在目录里」。
+        val planOff = AgentToolGroupCatalog.resolveRoundEntry(
             "update_plan", declaredNames = setOf("ask_user"),
         ).rejection!!
-        assertEquals("PLAN_MODE_OFF", neither.code)
-        assertTrue(neither.message.contains("不要输出计划清单"))
+        assertEquals("PLAN_MODE_OFF", planOff.code)
+        assertTrue(planOff.message.contains("不要输出计划清单"))
 
-        // 经 tool_call 转发计划/目标工具：不能说「直接调用即可」
-        // （对方模式下目录里没有它），要指路到目录里声明的另一个。
+        // 组加载档（带 session）同一套说法。
+        val session = AgentToolGroupSession()
+        val withSession = AgentToolGroupCatalog.resolveRoundEntry(
+            "update_plan", declaredNames = setOf("ask_user"), session = session,
+        ).rejection!!
+        assertEquals("PLAN_MODE_OFF", withSession.code)
+
+        // 已删除的 update_goal 硬调：不在目录，按未知/不可用工具拒绝。
+        val removedGoal = AgentToolGroupCatalog.resolveRoundEntry(
+            "update_goal", declaredNames = setOf("update_plan", "ask_user"),
+        ).rejection!!
+        assertEquals("TOOL_NOT_AVAILABLE", removedGoal.code)
+
+        // 经 tool_call 转发 update_plan：不能说「直接调用即可」，它只在计划模式声明。
         val forwarded = AgentToolGroupCatalog.resolve(
-            toolCall(AgentToolGroupCatalog.CALL, """{"tool":"update_plan","arguments":"{}"}"""),
+            toolCall(AgentToolGroupCatalog.CALL, "{\"tool\":\"update_plan\",\"arguments\":\"{}\"}"),
             openedGroups = setOf("screen"),
         ) as AgentToolGroupCatalog.EffectiveCall.Rejected
         assertEquals("TOOL_NOT_DEFERRED", forwarded.code)
-        assertTrue(forwarded.message.contains("update_goal"))
+        assertTrue(forwarded.message.contains("计划模式"))
     }
 
     @Test

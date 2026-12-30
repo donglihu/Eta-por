@@ -129,42 +129,32 @@ class AgentRuntimeWireTest {
     }
 
     /**
-     * 目标模式跨进程：请求里的 goalMode 与 planMode 各自独立存活，老发送方缺键时按关闭处理；
-     * 目标事件 goal_updated 带目标正文与步骤 JSON 往返，缺键不抛。
+     * 旧发送方 bundle 里残留的目标模式字段（goal_mode 等）必须被忽略，
+     * planMode 照常存活，旧 runMode=2 会话不崩、按普通/计划语义运行。
      */
     @Test
-    fun goalModeRequestAndGoalEventRoundTripIndependentlyOfPlanMode() {
+    fun legacyGoalFieldsInBundleAreIgnored() {
         val config = AgentModelClient.ModelConfig(
             baseUrl = "https://example.invalid", apiKey = "fixture", model = "fixture", systemPrompt = "",
             contextWindow = 900_000,
             reasoningEffort = ReasoningEffort.OFF,
         )
-        for ((planMode, goalMode) in listOf(false to true, true to false, true to true, false to false)) {
-            val request = AgentRuntimeWire.RunRequest(
-                runId = "run-mode",
-                prompt = "继续",
-                config = config,
-                images = emptyList(),
-                planMode = planMode,
-                goalMode = goalMode,
-            )
-            val bundle = AgentRuntimeWire.toLegacyBundle(request)
-            val restored = AgentRuntimeWire.runRequestFromBundle(bundle)
-            assertEquals(planMode, restored.planMode)
-            assertEquals(goalMode, restored.goalMode)
-            // 老发送方不带 goal_mode 键：不能把计划位误读成目标位。
-            bundle.remove("goal_mode")
-            assertEquals(false, AgentRuntimeWire.runRequestFromBundle(bundle).goalMode)
-        }
-
-        val event = AgentEvent.GoalUpdated(goal = "交付目标模式", stepsJson = """[{"text":"落码","status":"done"}]""")
-        val restoredEvent = AgentRuntimeWire.eventFromBundle(AgentRuntimeWire.eventToBundle(event))
-        assertEquals(event, restoredEvent)
-
-        val bare = AgentRuntimeWire.eventToBundle(event)
-        bare.remove("goal")
-        bare.remove("steps_json")
-        assertEquals(AgentEvent.GoalUpdated(goal = "", stepsJson = ""), AgentRuntimeWire.eventFromBundle(bare))
+        val request = AgentRuntimeWire.RunRequest(
+            runId = "legacy-goal",
+            prompt = "继续",
+            config = config,
+            images = emptyList(),
+            planMode = true,
+        )
+        val bundle = AgentRuntimeWire.toLegacyBundle(request)
+        bundle.putBoolean("goal_mode", true)
+        bundle.putBoolean("goal_established", true)
+        bundle.putString("goal_text", "旧目标")
+        bundle.putString("goal_criteria_json", "[]")
+        bundle.putString("goal_steps_json", "[]")
+        val restored = AgentRuntimeWire.runRequestFromBundle(bundle)
+        assertEquals(true, restored.planMode)
+        assertEquals(request, restored)
     }
 
     @Test

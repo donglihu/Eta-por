@@ -267,23 +267,6 @@ internal sealed interface AgentEvent {
         override fun toLogLine(): String = "plan_updated chars=${stepsJson.length}"
     }
 
-    /**
-     * 目标快照：目标模式下由 `update_goal` 产出；只在界面进程落库。
-     *
-     * 与 [PlanUpdated] 分开而不是复用：目标描述要单独落 `goal_text` 列，
-     * 计划清单没有这一位；合并会让计划事件多带一个永远为空的字段。
-     */
-    data class GoalUpdated(
-        val goal: String,
-        val stepsJson: String,
-        /** 验收条件 JSON：与步骤同构（text + status），旧运行时不带这个字段。 */
-        val criteriaJson: String = "",
-        /** 普通模式下模型自己建了目标：界面据此把会话切到目标模式（对齐 Nexo 的自动升级）。 */
-        val escalateToGoal: Boolean = false,
-    ) : AgentEvent {
-        override fun toLogLine(): String = "goal_updated goal_chars=${goal.length} chars=${stepsJson.length}"
-    }
-
     data class RunFinished(
         val round: Int,
         val contentChars: Int

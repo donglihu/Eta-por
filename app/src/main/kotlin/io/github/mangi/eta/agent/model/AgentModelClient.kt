@@ -12,8 +12,6 @@ import io.github.mangi.eta.agent.roleplay.RoleplayRunContext
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import io.github.mangi.eta.agent.tool.AgentToolRequirements
-import io.github.mangi.eta.agent.tool.GoalModePolicy
-import io.github.mangi.eta.agent.tool.GoalRunContext
 import io.github.mangi.eta.agent.tool.PlanApprovalOutcome
 import io.github.mangi.eta.agent.tool.PlanListNormalizer
 import io.github.mangi.eta.agent.tool.PlanModePolicy
@@ -132,13 +130,6 @@ internal object AgentModelClient {
         /** `update_plan` 是否可用：只有主会话的计划面板算数，子代理与复盘不得覆盖它。 */
         planToolsEnabled: Boolean = true,
         /**
-         * `update_goal` 是否可用：与 [planToolsEnabled] 同理，只有主会话的目标面板算数。
-         *
-         * 目标模式与计划模式是两个开关位：这里独立，避免「子代理关了计划工具」连带
-         * 把主会话的目标工具也关掉（或反过来）。
-         */
-        goalToolsEnabled: Boolean = true,
-        /**
          * 是否允许按组延迟加载工具。
          *
          * **默认 false（API 层保守）**：只有「主 run」这一个调用点显式打开
@@ -178,11 +169,6 @@ internal object AgentModelClient {
          * MCP schema 不再每轮全量进请求，只有已打开的 `mcp:<server>` 组才下发。
          */
         mcpProjection: McpToolProjection? = null,
-        /**
-         * 开跑时已成立的目标快照（目标模式主 run 由 Runtime 传入）：原文+criteria+当前步骤
-         * 每 run 注入系统段，压缩不丢。null 表示本 run 无目标可注入。
-         */
-        goalContext: GoalRunContext? = null,
         /**
          * 「批准后执行」确认通道：非 null 时计划清单提交后暂停发确认卡等用户选择，
          * 批准前副作用工具被计划闸门挡住。null（默认）＝交清单即执行的历史行为；
@@ -465,31 +451,7 @@ internal object AgentModelClient {
         }
         // 目录先算一次：技能索引要按「本 run 真正下发的工具名」判定，
         // 所以 messages 必须等目录算完再建（系统提示是前缀开头，不能建两次）。
-        // 目标闸门：目标模式下本轮还没有「目标 + 验收条件」时，除 update_goal 外一律拒绝。
-        // 对齐 Nexo 的建目标流程——GOAL 模式下先 status，没有目标就归纳用户意图 create，
-        // 且 completion_criteria 必须非空；只靠提示词会出现「选了目标模式但面板一直空」。
-        // 目标原文段只渲染一次：首轮组装、系统段计数、能力变化重建三处必须用同一份字节，
-        // 否则 systemCount 对不上、压缩/裁剪的保护边界会错位。
-        val goalContextText = if (initialCapabilities.goalMode && !rewriteReply && !compactOnly) {
-            goalContext?.render().orEmpty()
-        } else {
-            ""
-        }
-        val goalGateActive = initialCapabilities.goalMode && goalToolsEnabled && !rewriteReply && !compactOnly
-        val goalGate = io.github.mangi.eta.agent.tool.GoalGate(
-            active = goalGateActive,
-            established = initialCapabilities.goalEstablished,
-        )
-        // 目录侧判据：目标没建立时只下发工作流工具（见 initialTools 处的注释）。
-        fun goalBootstrapActive(): Boolean = goalGateActive && !goalGate.isReleased
-        // 对齐 Nexo 的 workflow 工具层：GOAL 模式还没建目标时，目录里**只暴露 update_goal**。
-        // 之前只是「拒绝其它工具」，模型仍然看得见满屏工具，会先去 tools_use_group 捞别的，
-        // 把建目标这件事一直往后拖（2026-12-14 用户截图：先 tools_use_group → terminal 被拒 → tools_search）。
-        // 目录级只留工作流工具，模型除了写目标无路可走。
-        fun goalBootstrapTools(): JSONArray = JSONArray().also { AgentGoalToolCatalog.appendTo(it) }
-        fun applyGoalBootstrap(tools: JSONArray): JSONArray =
-            if (goalBootstrapActive()) goalBootstrapTools() else tools
-        val initialTools = applyGoalBootstrap(toolsFor(initialCapabilities))
+        val initialTools = toolsFor(initialCapabilities)
         val initialToolNames = toolNames(initialTools)
         val messages = AgentPromptBuilder.buildInitialMessages(
             config,
@@ -505,14 +467,12 @@ internal object AgentModelClient {
             virtualScreenFallbackEnabled = initialCapabilities.virtualScreenFallbackEnabled,
             customization = customization,
             planMode = initialCapabilities.planMode,
-            goalMode = initialCapabilities.goalMode,
             jailbreak = jailbreak,
             expert = activeExpert,
             toolGroupLoading = groupLoadingEnabled,
             groupIndex = groupIndex,
             availableToolNames = initialToolNames,
             extraSystemContext = extraSystemContext,
-            goalContext = goalContextText,
         )
         if (rewriteReply) {
             messages.put(messages.length() - 1, AgentConversationCodec.userTextMessage(
@@ -531,7 +491,7 @@ internal object AgentModelClient {
         val transcript = JSONArray()
         // 旧 history 中的无效消息可能在组装时被跳过，系统边界不能由 history 条数倒推。
         val systemCount = AgentPromptBuilder.buildSystemMessages(
-            config, skillContext, memoryContext, initialCapabilities.rootAvailable, roleplayContext, executionContext, initialCapabilities.virtualScreenEnabled, initialCapabilities.virtualScreenFallbackEnabled, customization, initialCapabilities.planMode, initialCapabilities.goalMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, initialToolNames, extraSystemContext, goalContextText,
+            config, skillContext, memoryContext, initialCapabilities.rootAvailable, roleplayContext, executionContext, initialCapabilities.virtualScreenEnabled, initialCapabilities.virtualScreenFallbackEnabled, customization, initialCapabilities.planMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, initialToolNames, extraSystemContext,
         ).length()
         val tools = initialTools
         // 只在请求侧丢最老轮次：数据库与界面一条不删；系统提示、记忆与当前输入永不裁。
@@ -566,12 +526,6 @@ internal object AgentModelClient {
         fun toolsForRound(): JSONArray {
             val capabilities = capabilitiesProvider()
             roundRuntimeInspectorEnabled = capabilities.runtimeInspectorEnabled
-            // 目标刚被收下：目录要从「只有 update_goal」恢复成完整目录，否则这一轮
-            // 模型拿到目标后仍然只有工作流工具可用，等于把任务卡死在建目标这一步。
-            if (!goalBootstrapActive() && toolNames(publishedTools) == setOf(GoalModePolicy.GOAL_TOOL_NAME)) {
-                publishedTools = toolsFor(capabilities)
-                return publishedTools
-            }
             if (capabilities.rootAvailable != promptRootAvailable ||
                 capabilities.virtualScreenEnabled != promptVirtualScreenEnabled ||
                 capabilities.virtualScreenFallbackEnabled != promptVirtualScreenFallbackEnabled) {
@@ -579,7 +533,7 @@ internal object AgentModelClient {
                 // 重建时技能索引判据要跟「这一轮下发的目录」走：Root 授权变化可能让
                 // skills_read 一起进出目录，拿首轮的名字集合会把索引和目录重新拆开。
                 val systemMessages = AgentPromptBuilder.buildSystemMessages(
-                    config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext, executionContext, capabilities.virtualScreenEnabled, capabilities.virtualScreenFallbackEnabled, customization, capabilities.planMode, capabilities.goalMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, toolNames(nextTools), extraSystemContext, goalContextText,
+                    config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext, executionContext, capabilities.virtualScreenEnabled, capabilities.virtualScreenFallbackEnabled, customization, capabilities.planMode, jailbreak, activeExpert, groupLoadingEnabled, groupIndex, toolNames(nextTools), extraSystemContext,
                 )
                 for (index in 0 until systemMessages.length()) {
                     messages.put(index, systemMessages.getJSONObject(index))
@@ -588,7 +542,7 @@ internal object AgentModelClient {
                 promptVirtualScreenEnabled = capabilities.virtualScreenEnabled
                 promptVirtualScreenFallbackEnabled = capabilities.virtualScreenFallbackEnabled
                 publishedTools = nextTools
-                return applyGoalBootstrap(publishedTools)
+                return publishedTools
             }
             val published = toolNames(publishedTools)
             val added = toolsFor(capabilities).let { fresh ->
@@ -597,7 +551,7 @@ internal object AgentModelClient {
             if (added.isNotEmpty()) {
                 publishedTools = JSONArray(publishedTools.toString()).also { merged -> added.forEach(merged::put) }
             }
-            return applyGoalBootstrap(publishedTools)
+            return publishedTools
         }
         // 计划闸门：Plan 模式下，本轮提交计划清单之前不许动副作用工具。
         // 只在「plan 模式 + 主会话 + 正常对话」时生效；重写回复、压缩、子代理都不参与。
@@ -647,18 +601,8 @@ internal object AgentModelClient {
                         ToolResult(
                             AgentToolErrorEnvelope.json(
                                 "PLAN_MODE_OFF",
-                                if (initialCapabilities.goalMode) {
-                                    "本次运行是目标模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
-                                        "改用 ${GoalModePolicy.GOAL_TOOL_NAME} 提交目标、验收条件与步骤，" +
-                                        "不要再调 ${PlanModePolicy.PLAN_TOOL_NAME}。"
-                                } else if (goalToolsEnabled) {
-                                    "本次运行未启用计划模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
-                                        "直接按用户要求推进任务，不要输出计划清单；" +
-                                        "如确需长程目标清单，可用目录里声明的 ${GoalModePolicy.GOAL_TOOL_NAME}。"
-                                } else {
-                                    "本次运行未启用计划模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
-                                        "直接按用户要求推进任务，不要输出计划清单，也不要用文字代替清单。"
-                                },
+                                "本次运行未启用计划模式，${PlanModePolicy.PLAN_TOOL_NAME} 未执行；" +
+                                    "直接按用户要求推进任务，不要输出计划清单，也不要用文字代替清单。",
                             ),
                         )
                     } else {
@@ -745,46 +689,6 @@ internal object AgentModelClient {
                             }
                         }
                     }
-                } else if (call.name == GoalModePolicy.GOAL_TOOL_NAME) {
-                    // 与 update_plan 同两道门，但各自独立判定：目标模式不参与计划闸门，
-                    // 所以这里不能借用 planGate 的 accepted 语义，只做「谁有权写这块面板」的校验。
-                    if (!goalToolsEnabled) {
-                        ToolResult(
-                            AgentToolErrorEnvelope.json(
-                                GoalModePolicy.CODE_GOAL_TOOL_DISABLED,
-                                GoalModePolicy.goalToolDisabledMessage(),
-                            ),
-                        )
-                    } else if (initialCapabilities.planMode && !initialCapabilities.goalMode) {
-                        // 目录侧本就不声明 update_goal（计划/目标互斥），这里是硬调的兜底：
-                        // 与 update_plan 的 PLAN_MODE_OFF 对称，指路回计划工具。
-                        ToolResult(
-                            AgentToolErrorEnvelope.json(
-                                GoalModePolicy.CODE_GOAL_MODE_OFF,
-                                "本次运行是计划模式，${GoalModePolicy.GOAL_TOOL_NAME} 未执行；" +
-                                    "改用 ${PlanModePolicy.PLAN_TOOL_NAME} 提交完整计划清单并回写状态，" +
-                                    "不要再调 ${GoalModePolicy.GOAL_TOOL_NAME}。",
-                            ),
-                        )
-                    } else {
-                        // 普通模式下模型也可能自己建目标（对齐 Nexo 的 goal_manage(create)）：
-                        // 这里放行，并在事件里标 escalate，由界面把会话切到目标模式。
-                        val published = publishGoal(call, onEvent, escalateToGoal = !initialCapabilities.goalMode)
-                        // 只有真收下（goal 与 criteria 都合法）才放闸；参数不合法要继续挡，
-                        // 否则模型会拿一个半成品目标换到全量工具权限。
-                        val accepted = runCatching { JSONObject(published.content) }
-                            .getOrNull()?.optBoolean("ok") == true
-                        if (accepted) goalGate.onGoalAccepted()
-                        published
-                    }
-                } else if (!goalGate.allowsTool(call.name)) {
-                    // 目标模式首步：先把终点钉住，别先动手（与计划闸门同一个思路）。
-                    ToolResult(
-                        AgentToolErrorEnvelope.json(
-                            GoalModePolicy.CODE_GOAL_REQUIRED_FIRST,
-                            GoalModePolicy.goalRequiredFirstMessage(call.name),
-                        ),
-                    )
                 } else if (!planGate.allowsTool(call.name)) {
                     // Plan 模式首步：先给清单，别先动手；清单已交但未批准时换批准文案，
                     // 否则模型会以为清单没交成、反复重交刷确认卡。
@@ -951,96 +855,6 @@ internal object AgentModelClient {
                     "message",
                     "计划已更新并显示在会话框上方；按计划清单继续推进。" +
                         (result.notice?.let { "注意：$it。" } ?: ""),
-                )
-                .toString(),
-        )
-    }
-
-    /**
-     * `update_goal` 的执行体：与 [publishPlan] 同构，只校验、归一与广播，不落库。
-     *
-     * 与计划的差别只有两处，都是目标模式自己的语义：
-     * 1. `goal` 是必填的一句话终点，缺了就整条拒绝——没有目标的「目标清单」等于普通待办；
-     * 2. `steps` 可以缺席（只改目标不改步骤），缺席时下发空清单由界面按「尚未拆步」展示。
-     */
-    private fun publishGoal(
-        call: ToolCall,
-        onEvent: (AgentEvent) -> Unit,
-        /** 本 run 原本不是目标模式：事件落地后由界面升级会话模式。 */
-        escalateToGoal: Boolean = false,
-    ): ToolResult {
-        val root = runCatching { JSONObject(call.argumentsJson) }.getOrNull()
-        if (root == null) {
-            return ToolResult(
-                AgentToolErrorEnvelope.json("GOAL_ARGS_INVALID", "目标参数不是合法 JSON，目标未更新"),
-            )
-        }
-        val goal = root.optString("goal")
-            .ifBlank { root.optString("text") }
-            .trim()
-            .take(GoalModePolicy.MAX_GOAL_TEXT_CHARS)
-        if (goal.isEmpty()) {
-            return ToolResult(
-                AgentToolErrorEnvelope.json(
-                    "GOAL_TEXT_MISSING",
-                    "缺少 goal（一句话写清最终交付结果与验收标准），目标未更新",
-                ),
-            )
-        }
-        val steps = root.optJSONArray("steps") ?: root.optJSONObject("goal")?.optJSONArray("steps")
-        // 与计划清单同一归一口径：去重、封顶、状态归一，丢弃量回告模型。
-        val stepsResult = PlanListNormalizer.normalize(
-            array = steps,
-            maxItems = GoalModePolicy.MAX_GOAL_STEPS,
-            maxTextChars = MAX_PLAN_STEP_CHARS,
-            textKeys = listOf("text", "step"),
-        )
-        val normalized = stepsResult.items
-        val payload = normalized.toString()
-        // 验收条件与步骤同构：文本 + 可选状态。用户手填时状态留空＝尚未验收，
-        // 模型回写时必须原样带回已完成的条目标记，否则一次更新会把验收进度清零。
-        // 对齐 Nexo：每次建/改目标都必须连验收条件一起提交（没有判据的目标不允许存在），
-        // 所以这里不再有「没带就保留旧值」的分支——少了 criteria 直接在上面判空里拒绝。
-        val criteriaArray = root.optJSONArray("criteria")
-        val criteriaResult = PlanListNormalizer.normalize(
-            array = criteriaArray,
-            maxItems = GoalModePolicy.MAX_GOAL_CRITERIA,
-            maxTextChars = GoalModePolicy.MAX_GOAL_CRITERION_CHARS,
-            textKeys = listOf("text", "criterion"),
-        )
-        val criteria = criteriaResult.items
-        // 对齐 Nexo 的 goal_manage(create)：建/更新目标必须同时给出验收条件，
-        // 否则「完成」没有可核对的判据，模型很容易把「做了一部分」当成做完。
-        if (criteria.length() == 0) {
-            return ToolResult(
-                AgentToolErrorEnvelope.json(
-                    GoalModePolicy.CODE_GOAL_CRITERIA_REQUIRED,
-                    GoalModePolicy.goalCriteriaRequiredMessage(),
-                ),
-            )
-        }
-        onEvent(
-            AgentEvent.GoalUpdated(
-                goal = goal,
-                stepsJson = payload,
-                criteriaJson = criteria.toString(),
-                escalateToGoal = escalateToGoal,
-            ),
-        )
-        val notices = listOfNotNull(
-            stepsResult.notice?.let { "步骤：$it" },
-            criteriaResult.notice?.let { "验收条件：$it" },
-        )
-        return ToolResult(
-            JSONObject().put("ok", true).put("goal", goal).put("count", normalized.length())
-                .put("steps", normalized)
-                .put("criteria", criteria)
-                .put("truncated_count", stepsResult.truncated + criteriaResult.truncated)
-                .put("duplicate_count", stepsResult.duplicatesDropped + criteriaResult.duplicatesDropped)
-                .put(
-                    "message",
-                    "目标已更新并显示在会话框上方；按目标与验收条件继续推进。" +
-                        if (notices.isEmpty()) "" else "注意：" + notices.joinToString("；") + "。",
                 )
                 .toString(),
         )

@@ -201,9 +201,9 @@ class AgentToolCatalogTest {
             browserTools = true,
             capabilities = AgentToolCapabilities(rootAvailable = true, planMode = false),
         ).toolNames()
-        // 普通模式不声明 update_plan，但会声明 update_goal（对齐 Nexo：聊天里可自建目标并升级）。
+        // 普通对话既不声明 update_plan，也不声明已删除的 update_goal。
         assertFalse("非计划模式不得声明 update_plan", "update_plan" in off)
-        assertTrue("普通模式要能自建目标", "update_goal" in off)
+        assertFalse("普通模式不得声明 update_goal", "update_goal" in off)
 
         val on = AgentToolCatalog.build(
             terminalTools = true,
@@ -211,48 +211,10 @@ class AgentToolCatalogTest {
             capabilities = AgentToolCapabilities(rootAvailable = true, planMode = true),
         )
         assertTrue("计划模式必须声明 update_plan", "update_plan" in on.toolNames())
-        // 计划开关只该增删 update_plan；普通模式自带的 update_goal 在计划模式要被拿掉。
-        assertEquals(on.toolNames().toSet() - "update_plan", off.toSet() - "update_goal")
+        // 计划开关只该增删 update_plan。
+        assertEquals(on.toolNames().toSet() - "update_plan", off.toSet())
+        assertFalse("计划模式不得声明 update_goal", "update_goal" in on.toolNames())
         assertTrue(on.function("update_plan").getString("description").contains("只有本轮启用计划模式时才使用它"))
-    }
-
-    /**
-     * 目标清单工具只在启用目标模式时声明；与计划工具各自独立，不因开关互相带出。
-     *
-     * 回归背景：`update_goal` 若在非目标模式声明，模型会照描述写目标清单，
-     * 目标面板就在普通会话里冒出来——和 2026-11-22 的 `update_plan` 是同一类问题。
-     */
-    @Test
-    fun goalToolIsDeclaredOnlyWhenGoalModeEnabled() {
-        val off = AgentToolCatalog.build(
-            terminalTools = true,
-            browserTools = true,
-            capabilities = AgentToolCapabilities(rootAvailable = true, goalMode = false),
-        ).toolNames()
-        // 普通模式也声明 update_goal：Nexo 的 goal_manage(create) 同样允许在聊天里建目标并升级模式。
-        assertTrue("普通模式也应能自建目标", "update_goal" in off)
-
-        val on = AgentToolCatalog.build(
-            terminalTools = true,
-            browserTools = true,
-            capabilities = AgentToolCapabilities(rootAvailable = true, goalMode = true),
-        )
-        assertTrue("目标模式必须声明 update_goal", "update_goal" in on.toolNames())
-        // 普通模式与目标模式的工具集合相同：update_goal 两边都声明，差异只在运行时语义
-        // （目标模式强制首轮建目标、普通模式允许自建后自动升级）。
-        assertEquals(on.toolNames().toSet(), off.toSet())
-
-        val goalFunction = on.function("update_goal")
-        assertEquals(setOf("goal"), goalFunction.getJSONObject("parameters").requiredNames())
-
-        // 两条通道互不串味：目标模式不声明 update_plan，计划模式不声明 update_goal。
-        val planOnly = AgentToolCatalog.build(
-            terminalTools = true,
-            browserTools = true,
-            capabilities = AgentToolCapabilities(rootAvailable = true, planMode = true),
-        ).toolNames()
-        assertFalse("计划模式不得声明 update_goal", "update_goal" in planOnly)
-        assertFalse("目标模式不得声明 update_plan", "update_plan" in on.toolNames())
     }
 
     private fun JSONArray.toolNames(): List<String> =

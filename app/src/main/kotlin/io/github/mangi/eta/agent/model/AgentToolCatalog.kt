@@ -32,10 +32,6 @@ internal object AgentToolCatalog {
             // 这不是 2026-11-18「不按 plan 阶段硬过滤」的反悔：那条讲的是**阶段**（同一轮
             // 里交清单前后工具目录不变），这里过滤的是**开关**（本 run 压根不是计划 run）。
             if (capabilities.planMode) AgentPlanToolCatalog.appendTo(tools)
-            // 目标清单：目标模式直接声明；普通模式也声明，让模型能像 Nexo 的 goal_manage(create)
-            // 那样在长程任务里自己建目标——运行侧收到目标后会把本会话升级成目标模式。
-            // 计划模式不声明：两个清单互斥，计划 run 里冒出目标面板会让两套口径打架。
-            if (capabilities.goalMode || !capabilities.planMode) AgentGoalToolCatalog.appendTo(tools)
             AgentContextAppToolCatalog.appendTo(tools)
             AgentContextAppToolCatalog.appendAppFunctions(
                 tools = tools,

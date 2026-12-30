@@ -231,10 +231,11 @@ class AgentModelClientLoopTest {
     }
 
     @Test
-    fun planGoalCrossModeCallsAreGuidedToTheDeclaredTool() {
+    fun planModeGateWorksAndRemovedGoalToolIsRejected() {
         fun runOnce(
             capabilities: AgentToolCapabilities,
             toolName: String,
+            arguments: String = "{}",
         ): Pair<List<String>, String> {
             val executed = mutableListOf<String>()
             var lastMessages = ""
@@ -242,7 +243,7 @@ class AgentModelClientLoopTest {
                 { _, _ ->
                     assistant(
                         finishReason = "tool_calls",
-                        toolCalls = listOf(toolCall("cross-1", toolName, "{}")),
+                        toolCalls = listOf(toolCall("cross-1", toolName, arguments)),
                     )
                 },
                 { request, _ ->
@@ -255,29 +256,36 @@ class AgentModelClientLoopTest {
                 capabilitiesProvider = { capabilities },
                 toolExecutor = AgentModelClient.ToolExecutor { call ->
                     executed += call.name
-                    AgentModelClient.ToolResult("""{"ok":true}""")
+                    AgentModelClient.ToolResult("{\"ok\":true}")
                 },
             )
             return executed to lastMessages
         }
 
-        // 目标模式调 update_plan：不执行，指路 update_goal。
-        val (goalExecuted, goalMessages) = runOnce(
-            AgentToolCapabilities(rootAvailable = false, goalMode = true, goalEstablished = true),
+        // 普通对话硬调 update_plan：不执行，PLAN_MODE_OFF。
+        val (normalExecuted, normalMessages) = runOnce(
+            AgentToolCapabilities(rootAvailable = false),
             "update_plan",
         )
-        assertEquals(emptyList<String>(), goalExecuted)
-        assertTrue(goalMessages.contains("PLAN_MODE_OFF"))
-        assertTrue(goalMessages.contains("改用 update_goal"))
+        assertEquals(emptyList<String>(), normalExecuted)
+        assertTrue(normalMessages.contains("PLAN_MODE_OFF"))
 
-        // 计划模式调 update_goal：不执行，指路 update_plan。
+        // 计划模式硬调已删除的 update_goal：不在目录，不执行。
         val (planExecuted, planMessages) = runOnce(
             AgentToolCapabilities(rootAvailable = false, planMode = true),
             "update_goal",
         )
         assertEquals(emptyList<String>(), planExecuted)
-        assertTrue(planMessages.contains("GOAL_MODE_OFF"))
-        assertTrue(planMessages.contains("改用 update_plan"))
+        assertTrue(planMessages.contains("TOOL_NOT_AVAILABLE"))
+
+        // 计划模式提交清单：闸门放行并广播，update_plan 本身不落到外部执行器。
+        val (gateExecuted, gateMessages) = runOnce(
+            AgentToolCapabilities(rootAvailable = false, planMode = true),
+            "update_plan",
+            "{\"steps\":[{\"text\":\"第一步\",\"status\":\"in_progress\"}]}",
+        )
+        assertEquals(emptyList<String>(), gateExecuted)
+        assertTrue(gateMessages.contains("计划已更新"))
     }
 
     @Test

@@ -911,14 +911,11 @@ internal object AgentToolErrorEnvelope {
 
     /** 按错误码给默认 retryable/next_step；调用方有更准的说法时显式传入覆盖。 */
     fun defaultsFor(code: String): Pair<Boolean, String> = when (code) {
-        "INVALID_TOOL_ARGUMENTS", "INVALID_ARGUMENT", "PLAN_ARGS_INVALID", "GOAL_ARGS_INVALID",
-        "PLAN_STEPS_MISSING", "PLAN_STEPS_EMPTY", "GOAL_TEXT_MISSING",
-        "GOAL_ACCEPTANCE_CRITERIA_REQUIRED" ->
+        "INVALID_TOOL_ARGUMENTS", "INVALID_ARGUMENT", "PLAN_ARGS_INVALID",
+        "PLAN_STEPS_MISSING", "PLAN_STEPS_EMPTY" ->
             true to "按 message 逐项修正参数后重新调用同一工具；不要原样重发。"
         "PLAN_REQUIRED_FIRST" ->
             true to "先调用 update_plan 提交计划清单，再调用其它工具。"
-        "GOAL_REQUIRED_FIRST" ->
-            true to "先调用目标工具钉住目标与验收条件，再调用其它工具。"
         "UNKNOWN_TOOL", "TOOL_NOT_AVAILABLE", "AMBIGUOUS_MCP_TOOL" ->
             true to "改用本轮目录已声明的工具名（message 里的相近名可参考）后重试；不要猜名字，" +
                 "也不要为此切换工具档。"
@@ -932,12 +929,12 @@ internal object AgentToolErrorEnvelope {
             true to "重新提交完整参数后再调用；不要续写上一次的截断参数。"
         "RESOURCE_BUSY" ->
             true to "等待 retry_after_ms 后同参数重试一次；仍忙就换路径或告知用户。"
-        "PLAN_MODE_OFF", "GOAL_MODE_OFF" ->
-            true to "按 message 指明的当前模式工具改用 update_goal/update_plan，不要原样重发被拒的那个。"
+        "PLAN_MODE_OFF" ->
+            true to "不要原样重发被拒的那个；直接按用户要求推进任务。"
         "TOOL_DISABLED" ->
             false to "该工具已被关闭，不要重试；告知用户在工具能力页打开，或改用其它可用工具。"
         "TOOL_NOT_ALLOWED_BY_EXPERT", "TOOL_NOT_ALLOWED_BY_POLICY", "REVIEW_TOOL_DENIED",
-        "PLAN_TOOL_DISABLED", "GOAL_TOOL_DISABLED" ->
+        "PLAN_TOOL_DISABLED" ->
             false to "当前模式/策略不允许该调用，不要重试或换名绕过；改用允许的工具或如实告知用户。"
         "TOOL_GROUP_EMPTY", "MCP_TOOL_LIMIT_REACHED" ->
             false to "打开组或重试不会让该工具出现；换其它可用工具，或如实告知用户。"

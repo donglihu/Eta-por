@@ -246,12 +246,11 @@ internal object AgentToolGroupCatalog {
             )
             !deferred -> EffectiveCall.Rejected(
                 "TOOL_NOT_DEFERRED",
-                if (resolvedTool == "update_plan" || resolvedTool == "update_goal") {
-                    // 计划/目标工具按模式二选一声明：说「直接调用即可」在对方模式下是错的，
-                    // 目录里压根没有它。指路到本轮真正声明的那个。
-                    "$resolvedTool 是常驻工具，不要经 $CALL 转发；它只在对应模式下声明" +
-                        "（计划模式 update_plan / 目标模式 update_goal），" +
-                        "若本轮目录里没有它，改用目录里声明的另一个，不要原样重试"
+                if (resolvedTool == "update_plan") {
+                    // 计划工具只在计划模式声明：说「直接调用即可」在非计划模式下是错的，
+                    // 目录里压根没有它。
+                    "$resolvedTool 是常驻工具，不要经 $CALL 转发；它只在计划模式下声明，" +
+                        "若本轮目录里没有它，不要原样重试"
                 } else {
                     "$resolvedTool 属于常驻组，直接调用即可，不要经 $CALL 转发"
                 },
@@ -410,11 +409,11 @@ internal object AgentToolGroupCatalog {
                 "$canonical 已在工具能力页关闭，本轮未执行；需要时先在该页重新打开，下一轮生效"
             expertAllowed?.invoke(canonical) == false -> "TOOL_NOT_ALLOWED_BY_EXPERT" to
                 "$canonical 不在当前专家的工具集内，本轮未执行；要放宽请修改专家定义或取消召唤"
-            // 计划/目标工具按模式二选一声明（见 AgentToolCatalog）：对方模式下调它，
-            // 通用「不在目录里」只会让模型再猜一轮。按本轮实际声明的那个明确指路，
+            // 计划工具只在计划模式声明（见 AgentToolCatalog）：非计划模式下调它，
+            // 通用「不在目录里」只会让模型再猜一轮。明确指路，
             // 且必须排在 session 分支之前——组加载开/关两档都要给同一套说法。
-            canonical == "update_plan" || canonical == "update_goal" ->
-                planGoalModeGuidance(canonical, declaredNames)
+            canonical == "update_plan" ->
+                planModeGuidance()
             session != null -> notAvailableMessage(canonical, session.view, session.openedGroups())
             else -> {
                 val suggestions = similarNames(canonical, declaredNames)
@@ -430,27 +429,10 @@ internal object AgentToolGroupCatalog {
         return RoundEntry(canonical, EffectiveCall.Rejected(code, message))
     }
 
-    /**
-     * 计划/目标工具跨模式调用的指路文案。
-     *
-     * 判据只看本轮目录实际声明了哪个：声明了对方工具 = 当前是对方模式，改用它；
-     * 两个都没声明 = 本入口禁用清单工具（如子代理），直接推进、不要输出清单。
-     * 不双声明两个工具：两块面板互斥是既有设计（见 AgentToolCatalog 注释）。
-     */
-    private fun planGoalModeGuidance(tool: String, declaredNames: Set<String>): Pair<String, String> = when {
-        tool == "update_plan" && "update_goal" in declaredNames -> "PLAN_MODE_OFF" to
-            "当前不是计划模式（本轮目录声明的是 update_goal），update_plan 不在目录里、本次未执行。" +
-                "改用 update_goal 提交目标、验收条件与步骤；不要再调 update_plan，也不要用文字代替清单。"
-        tool == "update_plan" -> "PLAN_MODE_OFF" to
+    private fun planModeGuidance(): Pair<String, String> =
+        "PLAN_MODE_OFF" to
             "update_plan 未在本轮目录声明（计划模式未开启或本入口禁用计划工具），本次未执行。" +
-                "直接按用户要求推进任务，不要输出计划清单，也不要用文字代替清单。"
-        "update_plan" in declaredNames -> "GOAL_MODE_OFF" to
-            "当前是计划模式（本轮目录声明的是 update_plan），update_goal 不在目录里、本次未执行。" +
-                "改用 update_plan 提交完整计划清单并回写状态；不要再调 update_goal。"
-        else -> "GOAL_MODE_OFF" to
-            "update_goal 未在本轮目录声明（目标模式未开启或本入口禁用目标工具），本次未执行。" +
-                "直接按用户要求推进任务，不要输出目标清单，也不要用文字代替清单。"
-    }
+            "直接按用户要求推进任务，不要输出计划清单，也不要用文字代替清单。"
 
     private fun mcpTargetProblem(match: AgentToolGroupView.McpMatch?): Pair<String, String>? = when (match) {
         AgentToolGroupView.McpMatch.OmittedByLimit -> "MCP_TOOL_LIMIT_REACHED" to

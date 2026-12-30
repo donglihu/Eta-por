@@ -56,8 +56,6 @@ internal object AgentPromptBuilder {
         virtualScreenFallbackEnabled: Boolean = false,
         customization: PromptCustomization = PromptCustomization(),
         planMode: Boolean = false,
-        /** 目标模式：注入「先定目标再推进」的约束；与 [planMode] 互斥。 */
-        goalMode: Boolean = false,
         /** 破甲模式：独立于自定义提示词，置顶注入；默认关闭。 */
         jailbreak: PromptJailbreak = PromptJailbreak(),
         /** 召唤的专家：定义会话的身份与方法论，紧跟破甲/计划段之后注入；默认无专家。 */
@@ -69,8 +67,6 @@ internal object AgentPromptBuilder {
         /** 本 run 真正下发到目录里的工具名；见 [buildSystemMessages] 的同名参数。 */
         availableToolNames: Set<String>? = null,
         extraSystemContext: String = "",
-        /** 本 run 开跑时已成立的目标原文+criteria+当前步骤（GoalRunContext.render）；空串不注入。 */
-        goalContext: String = "",
     ): JSONArray {
         val messages = buildSystemMessages(
             config = config,
@@ -83,14 +79,12 @@ internal object AgentPromptBuilder {
             virtualScreenFallbackEnabled = virtualScreenFallbackEnabled,
             customization = customization,
             planMode = planMode,
-            goalMode = goalMode,
             jailbreak = jailbreak,
             expert = expert,
             toolGroupLoading = toolGroupLoading,
             groupIndex = groupIndex,
             availableToolNames = availableToolNames,
             extraSystemContext = extraSystemContext,
-            goalContext = goalContext,
         )
         val chatOnly = LocalToolProfileStore.current(config.providerId, config.model) == LocalToolProfile.CHAT
         history.forEach { item ->
@@ -120,8 +114,6 @@ internal object AgentPromptBuilder {
         customization: PromptCustomization = PromptCustomization(),
         /** Plan 模式：系统提示尾部追加约束；执行边界不在此，改由审批闸门 + 提示词自约束负责。 */
         planMode: Boolean = false,
-        /** 目标模式：系统提示尾部追加目标约束；与 [planMode] 互斥，两者同真时以计划为准。 */
-        goalMode: Boolean = false,
         /** 破甲模式：置顶为第一条 system，只影响主代理，不参与 roleplay 与自定义提示词的版本语义。 */
         jailbreak: PromptJailbreak = PromptJailbreak(),
         /** 召唤的专家：身份与方法论，紧跟破甲/计划段之后；只影响主代理。 */
@@ -147,11 +139,6 @@ internal object AgentPromptBuilder {
         availableToolNames: Set<String>? = null,
         /** 外部入口追加的系统段（无人值守定时任务的运行契约与任务记事本）；见 [buildInitialMessages]。 */
         extraSystemContext: String = "",
-        /**
-         * 已成立目标的原文段（目标 + criteria + 当前步骤），每 run 注入系统段。
-         * 系统段在压缩与历史裁剪时原样保留，目标不会随摘要一起丢；空串表示本 run 无目标。
-         */
-        goalContext: String = "",
     ): JSONArray {
         val messages = JSONArray()
         val custom = customization.takeIf { it.active }
@@ -372,11 +359,6 @@ internal object AgentPromptBuilder {
         var ordered = messages
         expert?.takeIf { it.isActivePrompt() }?.let { active -> ordered = insertSystemFirst(ordered, expertBody(active, skillContext, skillToolsAvailable)) }
         if (planMode) ordered = insertSystemFirst(ordered, PLAN_MODE_INSTRUCTION)
-        // 目标模式与计划模式互斥：两者同时为真只可能是调用方把 runMode 写错，
-        // 这时保留计划段（更严格的执行边界），不再叠加第二段清单约束，免得模型两套口径打架。
-        // 目标原文段紧贴目标约束段之下：约束讲规则、原文给事实，两段都进系统段抗压缩。
-        if (goalContext.isNotBlank()) ordered = insertSystemFirst(ordered, goalContext)
-        if (goalMode && !planMode) ordered = insertSystemFirst(ordered, GOAL_MODE_INSTRUCTION)
         if (jailbreak.active) ordered = insertSystemFirst(ordered, jailbreakBody(jailbreak))
         return ordered
     }
@@ -559,28 +541,4 @@ internal object AgentPromptBuilder {
             io.github.mangi.eta.agent.tool.PlanModePolicy.PLAN_TOOL_NAME + " 更新清单再动手，" +
             "清单出来之前只允许只读查询。"
 
-    /**
-     * 目标模式的约束提示（**提示词级，不是工具级**）。
-     *
-     * 与 [PLAN_MODE_INSTRUCTION] 的差别只有一处，但这一处决定了两个模式不能共用一个布尔：
-     * 计划模式要求「先交清单再动手」，运行侧用计划闸门硬拦副作用工具；
-     * 目标模式不设这个前置条件——用户选目标是要 agent 自己把长任务推到终点，
-     * 先交清单会把第一轮卡在只读区。这里约束的是「目标要写死、进度要回写、不许偷换终点」。
-     */
-    internal val GOAL_MODE_INSTRUCTION: String =
-        "【目标模式：先钉住目标与验收条件，再按目标推进】\n" +
-            "1. 本轮第一步调用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
-            " 建立目标：没有目标就归纳用户的意图，用 goal 写成一句话的交付结果（保留关键约束，不要照抄聊天记录、不要复述过程），" +
-            "用 criteria 把「怎么算完成」一条一句单列（1–30 条，每条不超过 500 字），再给出推进步骤。\n" +
-            "2. 目标与验收条件都收下之前，除 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
-            " 以外的工具一律被运行侧拒绝（GOAL_REQUIRED_FIRST）；criteria 为空会被直接拒绝（GOAL_ACCEPTANCE_CRITERIA_REQUIRED）。" +
-            "这两条是硬约束，不要试图绕过，补全后重新提交。\n" +
-            "3. 已有目标且目标成立时不要再重复声明终点，直接推进；目标需要修订时用同一个工具整体重交（含 criteria，原样带回已完成标记）。\n" +
-            "4. 每开始、完成、受阻或跳过一步都用 " + io.github.mangi.eta.agent.tool.GoalModePolicy.GOAL_TOOL_NAME +
-            " 回写全量步骤、criteria 与状态，让用户随时看到进度；" +
-            "状态五种：pending / in_progress / done / blocked（受阻）/ skipped（明确跳过）。" +
-            "criteria 未全部 done 时不得宣称目标完成，收尾要说明还差哪几条。\n" +
-            "5. 目标只按用户的要求确定：不要自行缩小范围、替换终点，也不要把「做了一部分」当成完成。\n" +
-            "6. 遇到目标本身不可行或与用户新指令冲突，先停下说明并更新目标，不要悄悄改口径；用户补充新指令＝新的一轮，先核对目标是否仍成立。\n" +
-            "7. 不得把「目标已列出」说成「已经完成」；完成与否以验收条件逐条对照实际结果后再说。"
 }

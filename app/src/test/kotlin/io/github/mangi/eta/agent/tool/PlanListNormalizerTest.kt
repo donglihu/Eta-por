@@ -47,7 +47,7 @@ class PlanListNormalizerTest {
     }
 
     @Test
-    fun criteriaDedupeAndCapUseSamePath() {
+    fun dedupeAndCapUseSamePath() {
         val array = JSONArray().also { criteria ->
             repeat(35) { index ->
                 criteria.put(JSONObject().put("text", "判据 $index").put("status", "blocked"))
@@ -56,11 +56,11 @@ class PlanListNormalizerTest {
         }
         val result = PlanListNormalizer.normalize(
             array = array,
-            maxItems = GoalModePolicy.MAX_GOAL_CRITERIA,
-            maxTextChars = GoalModePolicy.MAX_GOAL_CRITERION_CHARS,
+            maxItems = 30,
+            maxTextChars = 500,
             textKeys = listOf("text", "criterion"),
         )
-        assertEquals(GoalModePolicy.MAX_GOAL_CRITERIA, result.items.length())
+        assertEquals(30, result.items.length())
         assertEquals(1, result.duplicatesDropped)
         assertEquals(5, result.truncated)
         assertEquals(PlanStepStatus.DONE, result.items.getJSONObject(0).getString("status"))

@@ -130,7 +130,7 @@ internal class AgentRuntimeRunExecutor(
             "perf.run.begin",
             "runId=${request.runId.take(12)} op=${request.operation} " +
                 "history=${request.history.size} prompt=${request.prompt.length} " +
-                "images=${request.images.size} plan=${request.planMode} goal=${request.goalMode}",
+                "images=${request.images.size} plan=${request.planMode}",
         )
 
         /** 准备阶段各节点的单调时钟起点：只看相邻两行的差值就能定位慢在哪一步。 */
@@ -490,9 +490,6 @@ internal class AgentRuntimeRunExecutor(
                 capabilitiesProvider = {
                 AgentToolCapabilities.capture(appContext).copy(
                     planMode = request.planMode,
-                    // 子代理不继承目标模式：目标面板属于主会话，子代理拿 goalMode 会去调
-                    // update_goal 抢主会话的终点。它只按派活方的 prompt 推进。
-                    goalMode = false,
                 )
             },
                 configForOverride = { modelId, effort ->
@@ -707,15 +704,6 @@ internal class AgentRuntimeRunExecutor(
                 mcpOriginalToolNames = mcpSnapshot.originalToolNames(),
                 mcpOmittedToolNames = mcpSnapshot.omittedToolNames,
                 mcpProjection = if (mcpExposureDeferred) mcpSnapshot else null,
-                // 目标原文每 run 注入系统段：只在目标模式主 run 传，压缩/裁剪不丢。
-                goalContext = if (request.goalMode && request.operation == AgentRuntimeWire.OP_CHAT) {
-                    io.github.mangi.eta.agent.tool.GoalRunContext.fromJson(
-                        goal = request.goalText,
-                        criteriaJson = request.goalCriteriaJson,
-                        stepsJson = request.goalStepsJson,
-                    )
-                } else {
-                    null
                 },
                 // 「批准后执行」默认关（设置显式开启才传确认通道）：开启后计划清单
                 // 提交即暂停发确认卡（复用 ask_user 的卡与回灌），用户确认才放闸。
@@ -752,8 +740,6 @@ internal class AgentRuntimeRunExecutor(
                 executor.capabilitiesForRun(
                     AgentToolCapabilities.capture(appContext).copy(
                         planMode = request.planMode,
-                        goalMode = request.goalMode,
-                        goalEstablished = request.goalEstablished,
                     ),
                 )
             },

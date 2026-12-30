@@ -581,7 +581,7 @@ internal class AgentLoop(
         // 自动开组回路：模型按真名直调未打开组的工具是最常见的失败模式，
         // 以前回 TOOL_GROUP_NOT_OPEN 让它先开组、下一轮再调，白付一整轮模型往返。
         // 组加载只是 schema 预算机制、不是授权边界：目标工具在本轮语料内
-        // （目录裁剪后的可调用集合）时直接开组并同轮执行，后续计划/目标闸门、
+        // （目录裁剪后的可调用集合）时直接开组并同轮执行，后续计划闸门、
         // 专家/策略白名单、能力码、审批卡照常按真名把关。
         var autoOpenedGroup: String? = null
         entry.rejection?.let { rejection ->
