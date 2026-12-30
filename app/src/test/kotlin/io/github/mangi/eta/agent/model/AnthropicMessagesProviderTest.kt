@@ -632,6 +632,10 @@ class AnthropicMessagesProviderTest {
         }
         server.start()
         try {
+            // 全量单测并行 fork 后类批次重排：共享 OkHttp 连接池里可能留有上一台
+            // 已关闭测试服务器的旧连接，临时端口被复用时会被误复用且不透明重试已关，
+            // 造成与断言无关的偶发失败。每台测试服务器前先清池隔离。
+            AgentHttpClient.modelClient.connectionPool.evictAll()
             block("http://127.0.0.1:${server.address.port}")
         } finally {
             server.stop(0)
