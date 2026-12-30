@@ -3211,12 +3211,6 @@ internal class AgentAppState(
                         prompt = prompt,
                         config = config.copy(supportsSearchSuggestions = true),
                         planMode = planModeForRun,
-                        // 目标模式入口已删除：运行时协议字段保留兼容，UI 恒传关闭/空。
-                        goalMode = false,
-                        goalEstablished = false,
-                        goalText = "",
-                        goalCriteriaJson = "",
-                        goalStepsJson = "",
                         images = modelImages,
                         history = history,
                         handoff = AgentRuntimeWire.EntryHandoff(
@@ -3706,8 +3700,6 @@ internal class AgentAppState(
                     updateConversation(id, existing.copy(planSteps = steps), updateTimestamp = false)
                 }
             }
-            // 目标模式入口已删除：旧运行时 GoalUpdated 事件不再订阅，避免自动升级或回写目标状态。
-            is AgentEvent.GoalUpdated -> Unit
             is AgentEvent.RunStarted -> if (runId in stopRequestedRunIds) scope.launch(Dispatchers.IO) {
                 AgentRuntimeClient(appContext, AndroidAgentLogger).cancelRun(runId)
             }

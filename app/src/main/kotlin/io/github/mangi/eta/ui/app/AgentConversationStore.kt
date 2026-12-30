@@ -619,8 +619,9 @@ internal object AgentConversationStore {
      * 用户看到的就是「本来就开着计划，升级后变普通，还点不回计划」。这里反向补一次。
      */
     private fun normalizeRunMode(runMode: Int, planMode: Boolean): Int = when {
-        runMode != AGENT_RUN_MODE_NORMAL -> runMode
-        planMode -> AGENT_RUN_MODE_PLAN
+        // 目标模式已删除：旧会话 run_mode=2（及其它越界值）归一为普通，旧 goal_* 数据忽略不删。
+        runMode == AGENT_RUN_MODE_PLAN -> AGENT_RUN_MODE_PLAN
+        runMode == AGENT_RUN_MODE_NORMAL && planMode -> AGENT_RUN_MODE_PLAN
         else -> AGENT_RUN_MODE_NORMAL
     }
 
