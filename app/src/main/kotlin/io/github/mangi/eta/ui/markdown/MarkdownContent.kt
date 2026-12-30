@@ -73,6 +73,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
+import io.github.mangi.eta.ui.components.MaxBoundedDimensionPx
+import io.github.mangi.eta.ui.components.bounded
 import io.github.mangi.eta.ui.components.boundedMaxDimension
 import io.github.mangi.eta.ui.components.StatusSuccess
 import io.github.mangi.eta.ui.components.StatusWarning
@@ -187,10 +189,7 @@ private fun Modifier.collapseUntilRevealStarted(
     }
     return layout { measurable, constraints ->
         val placeable = measurable.measure(
-            constraints.copy(
-                maxWidth = boundedMaxDimension(constraints.maxWidth, 100_000),
-                maxHeight = boundedMaxDimension(constraints.maxHeight, 100_000),
-            ),
+            constraints.bounded(MaxBoundedDimensionPx, MaxBoundedDimensionPx),
         )
         if (startedState.value) {
             layout(placeable.width, placeable.height) {
@@ -705,7 +704,8 @@ private fun MarkdownTableBlock(block: MarkdownTable, scope: MarkdownRenderScope)
             .fillMaxWidth()
             .collapseUntilRevealStarted(scope.reveal, block.firstRevealKey(), hideWhenKeyNull = true),
     ) {
-        val availableWidth = constraints.maxWidth
+        // 无界宽度时 maxWidth=Int.MAX_VALUE：先钳到安全上限，避免列宽扩张到病理尺寸。
+        val availableWidth = boundedMaxDimension(constraints.maxWidth, MaxBoundedDimensionPx)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -777,7 +777,7 @@ private fun MarkdownTableBlock(block: MarkdownTable, scope: MarkdownRenderScope)
                 if (next != grid) grid = next
                 layout(
                     boundedMaxDimension(widths.sum(), availableWidth),
-                    boundedMaxDimension(heights.sum(), 100_000),
+                    boundedMaxDimension(heights.sum(), MaxBoundedDimensionPx),
                 ) {
                     var y = 0
                     for (row in 0 until rowCount) {

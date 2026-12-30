@@ -59,7 +59,7 @@ internal object AgentToolDirectory {
                 if (AgentToolAvailability.isToolEnabled(name, disabledTools)) tools.put(tool)
             }
         }
-        val policyTools = policy.filterTools(tools)
+        val policyTools = policy.filterTools(tools, capabilities.runtimeInspectorEnabled)
         val selected = if (restrictedToolNames == null) {
             policyTools
         } else JSONArray().also { filtered ->

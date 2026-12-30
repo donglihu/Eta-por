@@ -811,7 +811,10 @@ internal object AgentModelClient {
                         "TOOL_NOT_ALLOWED_BY_EXPERT",
                         "该工具不在当前专家的工具集内，未执行；要放宽请改专家定义或取消召唤",
                     ))
-                } else if (!toolPolicy.allows(call.name) && !isOpenedMcpTool(call.name)) {
+                } else if (!toolPolicy.allows(
+                        call.name,
+                        capabilitiesProvider().runtimeInspectorEnabled,
+                    ) && !isOpenedMcpTool(call.name)) {
                     ToolResult(AgentToolErrorEnvelope.json(
                         "TOOL_NOT_ALLOWED_BY_POLICY", "该工具不在本次工具白名单中，未执行",
                     ))

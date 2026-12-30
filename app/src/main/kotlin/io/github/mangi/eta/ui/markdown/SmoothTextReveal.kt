@@ -24,6 +24,8 @@ import androidx.compose.ui.node.invalidateMeasurement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Constraints
+import io.github.mangi.eta.ui.components.MaxBoundedDimensionPx
+import io.github.mangi.eta.ui.components.bounded
 import io.github.mangi.eta.ui.components.boundedMaxDimension
 import java.text.BreakIterator
 import java.util.Locale
@@ -330,16 +332,14 @@ internal class SmoothTextRevealNode(
         constraints: Constraints,
     ): MeasureResult {
         val placeable = measurable.measure(
-            constraints.copy(
-                maxWidth = boundedMaxDimension(constraints.maxWidth, 100_000),
-                maxHeight = boundedMaxDimension(constraints.maxHeight, 100_000),
-            ),
+            constraints.bounded(MaxBoundedDimensionPx, MaxBoundedDimensionPx),
         )
         val visibleHeight = state.visibleHeightPx().coerceAtMost(placeable.height)
         cachedVisibleHeight = visibleHeight
+        val boundedMaxHeight = boundedMaxDimension(constraints.maxHeight, MaxBoundedDimensionPx)
         val measuredHeight = visibleHeight.coerceIn(
-            constraints.minHeight,
-            boundedMaxDimension(constraints.maxHeight, 100_000),
+            constraints.minHeight.coerceAtMost(boundedMaxHeight),
+            boundedMaxHeight,
         )
         return layout(placeable.width, measuredHeight) {
             placeable.place(0, 0)

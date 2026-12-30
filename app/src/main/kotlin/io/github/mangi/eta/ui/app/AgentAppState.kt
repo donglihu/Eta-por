@@ -1240,20 +1240,13 @@ internal class AgentAppState(
      * 不写 updateTimestamp——改的是面板内容，不是新消息，别让会话在列表里往上跳。
      */
     fun updateGoal(goalText: String, criteriaLines: List<String>) {
-        // 对齐 Nexo 的 OwnerGoalEdit 口径：目标 1–1200 字；验收条件 1–30 条、每条 ≤500 字；
-        // 两边都按 trim + 去空 + 去重归一。任一不满足即视为无效编辑，不落库
-        // （弹窗侧已把保存按钮锁在「两者齐全」上，这里是数据层兜底）。
-        val policy = io.github.mangi.eta.agent.tool.GoalModePolicy
-        val text = goalText.trim().take(policy.MAX_GOAL_TEXT_CHARS)
-        val lines = criteriaLines
-            .map { line -> line.trim().take(policy.MAX_GOAL_CRITERION_CHARS) }
-            .filter(String::isNotEmpty)
-            .distinct()
-            .take(policy.MAX_GOAL_CRITERIA)
-        if (text.isEmpty() || lines.size < policy.MIN_GOAL_CRITERIA) return
-        // 合并而不是覆盖：弹窗只交文本，已经核对通过的条目由文本匹配保留状态。
-        val normalized = io.github.mangi.eta.ui.model.mergeGoalCriteria(lines, homeState.goalCriteria)
-        if (homeState.goalText == text && homeState.goalCriteria == normalized) return
+        // 归一/校验/合并验收状态走 applyManualGoalEdit 纯函数（单测锁定）；
+        // 无效编辑返回 null 不落库，弹窗侧已把保存按钮锁在「两者齐全」上。
+        val edited = io.github.mangi.eta.ui.model.applyManualGoalEdit(
+            homeState, goalText, criteriaLines,
+        ) ?: return
+        if (edited === homeState) return
+        val text = edited.goalText
         if (selectedConversationId == null) {
             // 还没发送过的新会话没有会话行：旧实现只改内存 homeState 且不落库，
             // 切走/重启后刚保存的目标就没了。保存目标是明确的持久化意图，
@@ -1266,10 +1259,32 @@ internal class AgentAppState(
                 selectedConversationId = conversationId,
             )
         }
-        updateCurrentConversation(
-            homeState.copy(goalText = text, goalCriteria = normalized),
-            updateTimestamp = false,
-        )
+        // 直写内存真源再落库：不经 updateConversation 的占位保护分支——
+        // 那条分支按 messages 是否为空决定接住哪些字段，手动保存目标时
+        // 消息为空，占位会话的旧状态可能把刚保存的目标盖回去（面板占位、
+        // 再开编辑为空）。目标三件套以用户刚保存的值为准，消息/历史不动：
+        // 已有会话条目时只替换目标字段，新会话则整份写入。
+        val conversationId = selectedConversationId
+        if (conversationId == null) {
+            homeState = edited
+        } else {
+            val existing = conversationsById[conversationId]
+            val merged = if (existing == null) {
+                edited
+            } else {
+                existing.copy(
+                    runMode = edited.runMode,
+                    goalText = edited.goalText,
+                    goalSteps = edited.goalSteps,
+                    goalCriteria = edited.goalCriteria,
+                )
+            }
+            conversationsById = conversationsById + (conversationId to merged)
+            homeState = merged
+            conversationPaneState = conversationPaneState.copy(
+                selectedConversationId = conversationId,
+            )
+        }
         persistConversations()
         refreshConversationSummaries()
     }

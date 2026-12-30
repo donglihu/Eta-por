@@ -42,8 +42,12 @@ internal fun AgentGoalEditorDialog(
     onDismiss: () -> Unit,
     onSave: (String, List<String>) -> Unit,
 ) {
-    var goal by remember { mutableStateOf(initialGoal) }
-    var criteriaText by remember { mutableStateOf(initialCriteria.joinToString("\n") { it.text }) }
+    // remember 必须带初始值作 key：弹窗内容若被 WindowDialog 保留在组合里，
+    // 无 key 时第二次打开仍是上次的空草稿，表现为「保存后再开编辑为空」。
+    var goal by remember(initialGoal) { mutableStateOf(initialGoal) }
+    var criteriaText by remember(initialCriteria) {
+        mutableStateOf(initialCriteria.joinToString("\n") { it.text })
+    }
     // 对齐 Nexo 的编辑校验：目标与验收条件必须同时有效（目标非空、验收条件 ≥1 条），
     // 否则「完成」没有可核对的判据，保存按钮保持不可用。
     val criteriaLines = remember(criteriaText) {

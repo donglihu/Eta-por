@@ -89,15 +89,33 @@ class AgentToolDirectoryDisabledToolsTest {
         ).names()
         assertTrue("list_mcp_servers" in names)
         assertTrue("manage_mcp_servers" in names)
-        // capabilities() 未开透视开关：全部开放档下照常声明，执行侧再返回开启指引
-        // （白名单档仍可由用户清单决定是否开放，不进编排豁免集）。
+        // capabilities() 未开透视开关：全部开放档下照常声明，执行侧再返回开启指引。
         assertTrue("runtime_inspect" in directory(disabledTools = emptySet()).names())
+        // 开关关 + 旧白名单不含 runtime_inspect：仍被白名单滤掉（不进编排豁免集）。
+        assertFalse("runtime_inspect" in names)
+    }
+
+    @Test
+    fun `runtime inspect survives stale allow list when inspector switch on`() {
+        // 真机回归：开关开、screen 组清单可见，但旧白名单没有 runtime_inspect，
+        // 目录构建期被 filterTools 滤掉，tools_search 语料随之无命中。
+        // 开关即显式授权：白名单档 + 开关开时必须进目录（进而进搜索语料）。
+        val names = directory(
+            disabledTools = emptySet(),
+            policy = AgentToolPolicy(mode = ToolPolicyMode.ALLOW_LIST, allowedTools = emptySet()),
+            capabilities = capabilities(runtimeInspectorEnabled = true),
+        ).names()
+        assertTrue("runtime_inspect" in names)
+        // 只放行这一个：同组其它工具仍受旧白名单约束，不借开关整组放行。
+        assertFalse("observe_screen" in names)
+        assertFalse("tap" in names)
     }
 
     private fun directory(
         disabledTools: Set<String>,
         additionalTools: JSONArray? = null,
         policy: AgentToolPolicy = AgentToolPolicy(),
+        capabilities: AgentToolCapabilities = capabilities(),
     ): JSONArray =
         AgentToolDirectory.build(
             terminalTools = true,
@@ -109,7 +127,7 @@ class AgentToolDirectoryDisabledToolsTest {
             skillGitHubInstall = true,
             memoryTools = true,
             memoryWritable = true,
-            capabilities = capabilities(),
+            capabilities = capabilities,
             localWebSearch = true,
             localProfile = LocalToolProfile.FULL,
             policy = policy,
@@ -120,8 +138,12 @@ class AgentToolDirectoryDisabledToolsTest {
     private fun baseNames(): Set<String> = directory(disabledTools = emptySet()).names()
 
     /** planMode=true 才会声明 update_plan；Root 与无障碍全给，避免能力投影提前把工具筛掉。 */
-    private fun capabilities(): AgentToolCapabilities =
-        AgentToolCapabilities(rootAvailable = true, planMode = true)
+    private fun capabilities(runtimeInspectorEnabled: Boolean = false): AgentToolCapabilities =
+        AgentToolCapabilities(
+            rootAvailable = true,
+            planMode = true,
+            runtimeInspectorEnabled = runtimeInspectorEnabled,
+        )
 
     private fun toolSchema(name: String): JSONObject = JSONObject()
         .put("type", "function")

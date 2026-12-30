@@ -1341,8 +1341,9 @@ private fun ThinkingTailWindow(
                 // unbounded 会把 Int.MAX_VALUE 高度传给 Markdown 子级；
                 // 封顶测量高度（远超尾窗可见行数），防 Size(w x MAX) 崩溃。
                 .layout { measurable, constraints ->
-                    val capped = constraints.copy(
-                        maxHeight = boundedMaxDimension(constraints.maxHeight, 100_000),
+                    val capped = constraints.bounded(
+                        fallbackWidth = MaxBoundedDimensionPx,
+                        fallbackHeight = MaxBoundedDimensionPx,
                     )
                     val placeable = measurable.measure(capped)
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }

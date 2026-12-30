@@ -22,8 +22,25 @@ internal data class AgentToolPolicy(
     val allowedTools: Set<String> = emptySet(),
     val version: Int = 0,
 ) {
-    fun allows(toolName: String): Boolean =
-        mode == ToolPolicyMode.ALLOW_ALL || toolName in allowedTools || toolName in ALWAYS_ALLOWED
+    fun allows(toolName: String): Boolean = allows(toolName, runtimeInspectorEnabled = false)
+
+    /**
+     * [runtimeInspectorEnabled] 为设置页「应用运行时透视」开关的本轮快照。
+     *
+     * runtime_inspect 在 screen 延迟组里，旧白名单清单没有这个名字时会被
+     * [filterTools] 在目录构建期静默滤掉：tools_search 语料取自裁剪后目录，
+     * 于是搜索无命中、tool_call 报不在本轮目录（真机复现，开关开也调不到）。
+     * 开关本身就是用户对这个只读透视工具的显式授权，与 MCP 管理工具进
+     * ALWAYS_ALLOWED 同理：开关开时目录与执行侧都放行，不再要求白名单里
+     * 另有一份名字；开关关时照常声明（全部开放档）或被白名单滤掉，
+     * 执行侧返回 RUNTIME_INSPECTOR_DISABLED 指引开启。逐工具禁用与
+     * Root 要求仍在目录/执行侧把关，不靠这里拦。
+     */
+    fun allows(toolName: String, runtimeInspectorEnabled: Boolean): Boolean =
+        mode == ToolPolicyMode.ALLOW_ALL || toolName in allowedTools ||
+            toolName in ALWAYS_ALLOWED ||
+            (runtimeInspectorEnabled && toolName == RUNTIME_INSPECT_TOOL)
+
 
     /**
      * 白名单模式下被「无条件放行」的工具。
@@ -40,13 +57,13 @@ internal data class AgentToolPolicy(
     // 编排/交互类工具的唯一豁免集合；成员与理由见 ExpertOrchestrationTools（同源单测锁定）。
     internal val ALWAYS_ALLOWED: Set<String> = ExpertOrchestrationTools.ALWAYS_ALLOWED
 
-    fun filterTools(tools: JSONArray): JSONArray {
+    fun filterTools(tools: JSONArray, runtimeInspectorEnabled: Boolean = false): JSONArray {
         if (mode == ToolPolicyMode.ALLOW_ALL) return tools
         val filtered = JSONArray()
         for (index in 0 until tools.length()) {
             val schema = tools.optJSONObject(index) ?: continue
             val name = schema.optJSONObject("function")?.optString("name").orEmpty()
-            if (name.isNotEmpty() && (allows(name) || name in ALWAYS_ALLOWED)) filtered.put(schema)
+            if (name.isNotEmpty() && allows(name, runtimeInspectorEnabled)) filtered.put(schema)
         }
         return filtered
     }
@@ -62,6 +79,8 @@ internal data class AgentToolPolicy(
         .put("version", version)
 
     companion object {
+        const val RUNTIME_INSPECT_TOOL = "runtime_inspect"
+
         fun decode(raw: String?): AgentToolPolicy =
             if (raw.isNullOrBlank()) {
                 AgentToolPolicy()

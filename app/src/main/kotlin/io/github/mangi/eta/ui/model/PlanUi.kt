@@ -140,3 +140,29 @@ internal fun mergeGoalCriteria(
         .take(io.github.mangi.eta.agent.tool.GoalModePolicy.MAX_GOAL_CRITERIA)
         .map { text -> byText[text] ?: PlanStepUi(text = text) }
 }
+
+/**
+ * 用户手动保存目标（面板弹窗）的数据层口径：归一 + 校验 + 合并验收状态。
+ *
+ * 返回 null 表示无效编辑（目标为空或验收条件不足一条），调用方不落库；
+ * 返回新状态时 goalText/goalCriteria 已是面板应立即回显的值。
+ * 抽成纯函数是为了让「未发送新对话保存后不回显」这类回归有单测锁定：
+ * 保存路径只负责分配会话 id 与持久化，不再各自拼一份归一逻辑。
+ */
+internal fun applyManualGoalEdit(
+    state: AgentChatHomeUiState,
+    goalText: String,
+    criteriaLines: List<String>,
+): AgentChatHomeUiState? {
+    val policy = io.github.mangi.eta.agent.tool.GoalModePolicy
+    val text = goalText.trim().take(policy.MAX_GOAL_TEXT_CHARS)
+    val lines = criteriaLines
+        .map { line -> line.trim().take(policy.MAX_GOAL_CRITERION_CHARS) }
+        .filter(String::isNotEmpty)
+        .distinct()
+        .take(policy.MAX_GOAL_CRITERIA)
+    if (text.isEmpty() || lines.size < policy.MIN_GOAL_CRITERIA) return null
+    val normalized = mergeGoalCriteria(lines, state.goalCriteria)
+    if (state.goalText == text && state.goalCriteria == normalized) return state
+    return state.copy(goalText = text, goalCriteria = normalized)
+}
