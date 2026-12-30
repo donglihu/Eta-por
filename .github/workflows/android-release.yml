@@ -108,9 +108,20 @@ jobs:
             )
             echo "本片 ${#args[@]} 个参数"
           fi
+          set -o pipefail
           ./gradlew --no-daemon --no-configuration-cache --continue \
             "-Peta.buildMetadata=${GITHUB_SHA::7}" \
-            :app:testDebugUnitTest "${args[@]}"
+            :app:testDebugUnitTest "${args[@]}" 2>&1 | tee /tmp/gradle.log
+
+      - name: 输出编译错误标注（临时分支诊断）
+        if: always() && matrix.shard == 0
+        run: |
+          if [ -f /tmp/gradle.log ]; then
+            grep -E '^e: |^w: .*error|FAILED|What went wrong|Could not|Unresolved reference' /tmp/gradle.log | head -40 | while IFS= read -r line; do
+              esc=$(printf '%s' "$line" | sed 's/%/%25/g' | cut -c1-480)
+              echo "::error::${esc}"
+            done
+          fi
 
       - name: 对比失败基线
         if: always()
