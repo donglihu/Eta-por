@@ -202,9 +202,10 @@ internal object ScheduledTaskRunner {
         // claim 路径复用 claim 事务已落库的 RUNNING 记录 id，不重复插入；手动触发新建。
         val runId = claimedRunId ?: "sched-${UUID.randomUUID()}"
 
-        // 入口重叠：与占坑落败/锁屏延期/FGS 被拒统一——同 runId 写 SKIPPED 终态、
-        // 不推进排期（claim 路径排期已在 claim 时推进；手动触发本就不推进）。
+        // 入口重叠：手动触发直接返回 AlreadyRunning，不写记录、不污染 last_status；
+        // 已 claim 的排期则把 claim 的 RUNNING 记录转 SKIPPED 终态（不推进排期）。
         if (activeExecutions.contains(task.id)) {
+            if (claimedRunId == null) return false
             recordSkipped(
                 context = context,
                 task = task,
@@ -309,7 +310,7 @@ internal object ScheduledTaskRunner {
                     nowMs = finishedAt,
                     context = context,
                 )
-                if (commit != null) {
+                if (commit != null && !commit.alreadyTerminal) {
                     ScheduledTaskNotificationManager.notifyFailureOrAutoDisabled(
                         context = context,
                         task = commit.task,
@@ -334,8 +335,9 @@ internal object ScheduledTaskRunner {
             job.cancel()
             if (needForegroundLease) AgentExecutionService.release(leaseId)
             releaseWakeLockSafely(wakeLock)
-            if (advanceSchedule) {
-                // 已 claim 的排期把 claim 记录转 SKIPPED，不再二次推进排期。
+            if (claimedRunId != null) {
+                // 已 claim 的排期把 claim 记录转 SKIPPED，不再二次推进排期；
+                // 手动占坑落败不写记录、直接 AlreadyRunning，不污染 last_status。
                 recordSkipped(
                     context = context,
                     task = task,
@@ -391,7 +393,7 @@ internal object ScheduledTaskRunner {
                 nowMs = finishedAt,
                 context = context,
             )
-            if (commit != null) {
+            if (commit != null && !commit.alreadyTerminal) {
                 ScheduledTaskNotificationManager.notifyFailureOrAutoDisabled(
                     context = context,
                     task = commit.task,
@@ -545,25 +547,24 @@ internal object ScheduledTaskRunner {
         )
         // 终态单写：看门狗超时/取消/迟到结果竞争时只有第一个能落终态与发通知。
         if (execution != null && !execution.terminalGate.tryClaim()) return
-        val notified = when {
-            shouldNotifySuccess -> ScheduledTaskNotificationManager.notifyResult(
+        // 先落终态、commit 非空且非重复 finish 后才发通知；notified 列随后
+        // 用 markNotified 列级回填，未送达保持 false。
+        val commit = ScheduledTaskRepository.recordRunFinished(
+            run = finalRun,
+            advanceSchedule = advanceSchedule,
+            nowMs = finishedAt,
+            context = context,
+        )
+        if (commit != null && !commit.alreadyTerminal && shouldNotifySuccess) {
+            val notified = ScheduledTaskNotificationManager.notifyResult(
                 context = context,
                 task = task,
                 run = finalRun,
                 summaryText = summary,
             )
-            status.countsAsFailure -> false // 失败通知在提交熔断判定后统一发送，避免连发两条。
-            else -> false
+            if (notified) ScheduledTaskRepository.markNotified(runId, context)
         }
-
-        val committedRun = finalRun.copy(notified = notified)
-        val commit = ScheduledTaskRepository.recordRunFinished(
-            run = committedRun,
-            advanceSchedule = advanceSchedule,
-            nowMs = finishedAt,
-            context = context,
-        )
-        if (commit != null && status.countsAsFailure) {
+        if (commit != null && !commit.alreadyTerminal && status.countsAsFailure) {
             ScheduledTaskNotificationManager.notifyFailureOrAutoDisabled(
                 context = context,
                 task = commit.task,

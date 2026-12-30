@@ -141,7 +141,7 @@ internal object ScheduledTaskRepository {
                     status = ScheduledTaskRunStatus.RUNNING,
                 ).toEntity()
             )
-            d.markTaskRunStarted(task.id, nowMs)
+            d.markTaskRunStarted(task.id, runId, nowMs)
             ClaimedOccurrence(runId = runId, nextRunAt = nextRunAt)
         }
     }
@@ -343,7 +343,7 @@ internal object ScheduledTaskRepository {
                 archiveConversationKey = e.archiveConversationKey,
                 modelLabel = e.modelLabel,
             )
-            d.markTaskRunStarted(run.taskId, run.startedAt)
+            d.markTaskRunStarted(run.taskId, run.id, run.startedAt)
         }
     }
 
@@ -354,8 +354,9 @@ internal object ScheduledTaskRepository {
      * 排期推进只发生在 claim 时：已 claim 的 finish 绝不二次推进 next_run_at
      * （INTERVAL 周期不再等于运行时长+间隔，DAILY/CRON 不吞排期），也不整行覆盖
      * enabled/next_run_at/memo——运行期间用户改期不会被 finish 回滚。
-     * [advanceSchedule] 仅保留语义标记：true 表示本次是已 claim 的排期运行
-     * （ONCE 完成且未被改期时停用），false 表示手动试跑（不触碰排期与启用状态）。
+     * [advanceSchedule] 仅作 ONCE 停用标记（不推进排期，推进只发生在 claim）：
+     * true 表示本次是已 claim 的排期运行（ONCE 完成且未被改期时停用），
+     * false 表示手动试跑（不触碰排期与启用状态）。
      *
      * 返回更新后的任务快照（含是否触发了自动熔断）。
      */
@@ -377,9 +378,12 @@ internal object ScheduledTaskRepository {
             if (existingRun != null && existingRun.status != ScheduledTaskRunStatus.RUNNING.wireValue) {
                 val task = d.getTask(run.taskId)?.toDomain()
                     ?: return@withTransaction null
-                return@withTransaction FinishedRunCommit(task = task, autoDisabledNow = false)
+                return@withTransaction FinishedRunCommit(task = task, autoDisabledNow = false, alreadyTerminal = true)
             }
-            d.upsertRun(run.toEntity())
+            // 列级 finish：无记录时首次插入（手动 skip 等），已有 running 记录只更新
+            // 终态列，不抹 archiveConversationKey/modelLabel/notified。
+            d.insertRunIgnore(run.toEntity())
+            d.updateRunFinishedFields(run.id, run.finishedAt, run.status.wireValue, run.summary)
             d.trimRuns(run.taskId, keepCount = 100)
             val current = d.getTask(run.taskId)?.toDomain()
                 ?: return@withTransaction null
@@ -432,6 +436,11 @@ internal object ScheduledTaskRepository {
             resolveContext(context)?.let { ScheduledTaskAlarmScheduler.syncNextAlarm(it) }
         }
         return commit
+    }
+
+    /** 通知发送成功后列级回填 notified；未调用则保持 false（表示未确认送达）。 */
+    suspend fun markNotified(runId: String, context: Context? = null) {
+        dao(context).markNotified(runId)
     }
 
     /**
@@ -494,6 +503,8 @@ internal object ScheduledTaskRepository {
     data class FinishedRunCommit(
         val task: ScheduledTask,
         val autoDisabledNow: Boolean,
+        /** true 表示该 run 此前已落终态、本次为重复 finish：调用方不得重复通知。 */
+        val alreadyTerminal: Boolean = false,
     )
 
     private fun resolveContext(context: Context?): Context? =

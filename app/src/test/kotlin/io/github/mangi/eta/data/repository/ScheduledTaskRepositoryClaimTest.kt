@@ -244,9 +244,14 @@ class ScheduledTaskRepositoryClaimTest {
             finishedAt = scheduledFor + 1_000L,
             status = ScheduledTaskRunStatus.FAILED, summary = "boom", notified = true,
         )
-        ScheduledTaskRepository.recordRunFinished(failed, advanceSchedule = true, nowMs = scheduledFor + 1_000L, rescheduleAlarm = false, context = context)
-        // 重复 finish：不重复计数、不覆盖 notified、不推进排期。
-        ScheduledTaskRepository.recordRunFinished(failed.copy(notified = false), advanceSchedule = true, nowMs = scheduledFor + 2_000L, rescheduleAlarm = false, context = context)
+        val first = ScheduledTaskRepository.recordRunFinished(failed, advanceSchedule = true, nowMs = scheduledFor + 1_000L, rescheduleAlarm = false, context = context)
+        assertFalse(first!!.alreadyTerminal)
+        // notified 只由 markNotified 列级回填，finish 本身不写。
+        assertFalse(ScheduledTaskRepository.getRun(claimed.runId, context)!!.notified)
+        ScheduledTaskRepository.markNotified(claimed.runId, context)
+        // 重复 finish：alreadyTerminal 标记，不重复计数、不覆盖 notified、不推进排期。
+        val dup = ScheduledTaskRepository.recordRunFinished(failed.copy(notified = false), advanceSchedule = true, nowMs = scheduledFor + 2_000L, rescheduleAlarm = false, context = context)
+        assertTrue(dup!!.alreadyTerminal)
         // 迟到的 recordRunStarted：列级更新带 WHERE status='running'，覆盖不了终态。
         ScheduledTaskRepository.recordRunStarted(failed.copy(status = ScheduledTaskRunStatus.RUNNING, finishedAt = null, notified = false), context = context)
         val run = ScheduledTaskRepository.getRun(claimed.runId, context)!!

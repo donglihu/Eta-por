@@ -33,12 +33,16 @@ internal interface ScheduledTaskDao {
     @Query("UPDATE scheduled_tasks SET next_run_at = :nextRunAt WHERE id = :taskId AND enabled = 1 AND next_run_at = :scheduledForAt")
     suspend fun claimScheduledOccurrence(taskId: String, scheduledForAt: Long, nextRunAt: Long?): Int
 
-    /** claim/启动时只写运行状态列，不整行覆盖 memo/排期/enabled。 */
+    /**
+     * claim/启动时只写运行状态列，不整行覆盖 memo/排期/enabled；
+     * 且仅当该 run 仍为 running 时才写，迟到 started 不把已终态任务打回 running。
+     */
     @Query(
         "UPDATE scheduled_tasks SET last_run_at = :startedAt, last_status = 'running', updated_at = :startedAt " +
-            "WHERE id = :taskId"
+            "WHERE id = :taskId AND EXISTS (SELECT 1 FROM scheduled_task_runs " +
+            "WHERE id = :runId AND status = 'running')"
     )
-    suspend fun markTaskRunStarted(taskId: String, startedAt: Long)
+    suspend fun markTaskRunStarted(taskId: String, runId: String, startedAt: Long)
 
     /** finish/skip 只写结果状态列；next_run_at 已由 claim 推进，这里绝不二次推进或覆盖用户改期。 */
     @Query(
@@ -154,6 +158,20 @@ internal interface ScheduledTaskDao {
         archiveConversationKey: String?,
         modelLabel: String,
     ): Int
+
+    /**
+     * finish 列级更新：只写终态列且仅 running 行可转终态，不抹
+     * archive_conversation_key/model_label/notified（notified 由 markNotified 回填）。
+     */
+    @Query(
+        "UPDATE scheduled_task_runs SET finished_at = :finishedAt, status = :status, " +
+            "summary = :summary WHERE id = :runId AND status = 'running'"
+    )
+    suspend fun updateRunFinishedFields(runId: String, finishedAt: Long?, status: String, summary: String): Int
+
+    /** 通知成功后列级回填 notified，不整行覆盖。 */
+    @Query("UPDATE scheduled_task_runs SET notified = 1 WHERE id = :runId")
+    suspend fun markNotified(runId: String): Int
 
     @Query(
         "DELETE FROM scheduled_task_runs WHERE task_id = :taskId AND id NOT IN (" +
