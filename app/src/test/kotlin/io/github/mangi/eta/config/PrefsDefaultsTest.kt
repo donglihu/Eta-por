@@ -118,6 +118,7 @@ class PrefsDefaultsTest {
                 // hook 侧 Prefs.isEnabled 才读得到（见 Prefs.isEnabled 的 localAgent ?: remote 分支）。
                 Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED,
                 Prefs.Keys.AGENT_RUNTIME_INSPECTOR_ENABLED,
+                Prefs.Keys.AGENT_PLAN_APPROVAL_REQUIRED,
             Prefs.Keys.OVERLAY_FLUID_DOWNGRADE,
             ),
             Prefs.Keys.LOCAL_AGENT_KEYS,
