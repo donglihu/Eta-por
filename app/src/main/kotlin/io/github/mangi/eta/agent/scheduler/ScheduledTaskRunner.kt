@@ -26,7 +26,6 @@ import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import io.github.mangi.eta.data.repository.ScheduledTaskRepository
 import io.github.mangi.eta.ui.MainActivity
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -57,22 +56,23 @@ internal object ScheduledTaskRunner {
         val job: Job,
         val timedOut: AtomicBoolean = AtomicBoolean(false),
         val userCancelled: AtomicBoolean = AtomicBoolean(false),
+        val terminalGate: ScheduledTerminalGate = ScheduledTerminalGate(),
     )
 
-    private val activeByTaskId = ConcurrentHashMap<String, ActiveExecution>()
+    private val activeExecutions = ScheduledExecutionRegistry<ActiveExecution>()
 
     init {
         // reconcile 据此排除进程内活 run，不误标失败、不覆盖已 claim 的排期。
-        ScheduledTaskRepository.activeTaskIdsProvider = { activeByTaskId.keys.toSet() }
+        ScheduledTaskRepository.activeTaskIdsProvider = { activeExecutions.taskIds() }
     }
     private val _activeTaskIds = MutableStateFlow<Set<String>>(emptySet())
     val activeTaskIds: StateFlow<Set<String>> = _activeTaskIds.asStateFlow()
 
-    fun isTaskRunning(taskId: String): Boolean = activeByTaskId.containsKey(taskId)
+    fun isTaskRunning(taskId: String): Boolean = activeExecutions.contains(taskId)
 
     /** 取消某个正在运行的定时任务，并同步通知 AgentRuntimeService 停止模型流与工具资源。 */
     fun cancelRunningTask(context: Context, taskId: String): Boolean {
-        val active = activeByTaskId[taskId] ?: return false
+        val active = activeExecutions.get(taskId) ?: return false
         active.userCancelled.set(true)
         val appContext = context.applicationContext
         scope.launch {
@@ -203,7 +203,7 @@ internal object ScheduledTaskRunner {
         val runId = claimedRunId ?: "sched-${UUID.randomUUID()}"
 
         // 若上次运行仍在进行，记为跳过并推进下次排期，防止重叠并发。
-        if (activeByTaskId.containsKey(task.id)) {
+        if (activeExecutions.contains(task.id)) {
             if (advanceSchedule) {
                 recordSkipped(
                     context = context,
@@ -268,7 +268,7 @@ internal object ScheduledTaskRunner {
         ) * 1000L
         val wakeLock = acquireBoundedWakeLock(context, timeoutMs + 30_000L)
 
-        val job = scope.launch {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val execution = executionJobHolder[0]
             try {
                 executeInternal(
@@ -299,6 +299,7 @@ internal object ScheduledTaskRunner {
                     summary = reason.take(300),
                     notified = false,
                 )
+                if (execution != null && !execution.terminalGate.tryClaim()) return@launch
                 val commit = ScheduledTaskRepository.recordRunFinished(
                     run = failedRun,
                     advanceSchedule = advanceSchedule,
@@ -315,7 +316,8 @@ internal object ScheduledTaskRunner {
                 }
             } finally {
                 ScheduledTaskRunReportRegistry.clear(runId)
-                activeByTaskId.remove(task.id)
+                // remove(key, value)：只删自己的条目，落败者/迟到清理删不掉胜者。
+                execution?.let { activeExecutions.release(task.id, it) }
                 publishActiveTasks()
                 if (needForegroundLease) AgentExecutionService.release(leaseId)
                 releaseWakeLockSafely(wakeLock)
@@ -323,14 +325,27 @@ internal object ScheduledTaskRunner {
         }
         val active = ActiveExecution(taskId = task.id, runId = runId, job = job)
         executionJobHolder[0] = active
-        val previous = activeByTaskId.putIfAbsent(task.id, active)
-        if (previous != null) {
+        // 先占坑成功再 start：手动与闹钟并发双触发时只有一个能启动执行，
+        // 落败者的 LAZY job 从未运行，其 finally 不会误删胜者条目/重复释放 lease。
+        if (!activeExecutions.claim(task.id, active)) {
             job.cancel()
             if (needForegroundLease) AgentExecutionService.release(leaseId)
             releaseWakeLockSafely(wakeLock)
+            if (advanceSchedule) {
+                // 已 claim 的排期把 claim 记录转 SKIPPED，不再二次推进排期。
+                recordSkipped(
+                    context = context,
+                    task = task,
+                    triggerSource = triggerSource,
+                    scheduledForAt = scheduledForAt,
+                    reason = context.getString(R.string.scheduled_skip_overlap_running),
+                    claimedRunId = claimedRunId,
+                )
+            }
             return false
         }
         publishActiveTasks()
+        job.start()
         return true
     }
 
@@ -365,6 +380,7 @@ internal object ScheduledTaskRunner {
                 summary = message,
                 notified = false,
             )
+            if (execution != null && !execution.terminalGate.tryClaim()) return
             val commit = ScheduledTaskRepository.recordRunFinished(
                 run = failedRun,
                 advanceSchedule = advanceSchedule,
@@ -444,17 +460,31 @@ internal object ScheduledTaskRunner {
             }
         }
         val runOutcome = try {
-            AgentRuntimeClient(context, AndroidAgentLogger).run(request) { _ -> }
+            // 终态 latch 带硬上限：看门狗在 timeoutMs 发取消，再给宽限期等结果；
+            // 宽限期仍无终态则客户端脱离返回，下面本地写 TIMEOUT 终态，
+            // 迟到结果无人接收、终态门也已关闭，按 runId 忽略，任务不再永久卡 RUNNING。
+            AgentRuntimeClient(context, AndroidAgentLogger).run(
+                request,
+                terminalTimeoutMs = timeoutMs + TERMINAL_GRACE_MS,
+            ) { _ -> }
         } finally {
             watchdog.cancel()
         }
-        if (runOutcome is AgentRuntimeClient.RunOutcome.Detached) {
-            ScheduledTaskRunReportRegistry.clear(runId)
-            activeByTaskId.remove(task.id)
-            publishActiveTasks()
-            return
+        // Detached 也必须补终态：超时脱离记 TIMEOUT、用户取消记 CANCELLED、
+        // 其余脱离记 FAILED，走与正常完成相同的终态提交路径，不再留 RUNNING 僵尸。
+        val runResult = when (runOutcome) {
+            is AgentRuntimeClient.RunOutcome.Completed -> runOutcome.result
+            AgentRuntimeClient.RunOutcome.Detached -> AgentRuntimeWire.RunResult(
+                runId = runId,
+                ok = false,
+                content = "",
+                error = if (execution?.timedOut?.get() == true) {
+                    context.getString(R.string.scheduled_run_timeout_summary, task.timeoutSeconds)
+                } else {
+                    "Agent Runtime 执行已脱离，未返回终态"
+                },
+            )
         }
-        val runResult = (runOutcome as AgentRuntimeClient.RunOutcome.Completed).result
 
         val finishedAt = System.currentTimeMillis()
         val reported = ScheduledTaskRunReportRegistry.consume(runId)
@@ -509,6 +539,8 @@ internal object ScheduledTaskRunner {
             archiveConversationKey = archiveKey,
             modelLabel = modelLabel,
         )
+        // 终态单写：看门狗超时/取消/迟到结果竞争时只有第一个能落终态与发通知。
+        if (execution != null && !execution.terminalGate.tryClaim()) return
         val notified = when {
             shouldNotifySuccess -> ScheduledTaskNotificationManager.notifyResult(
                 context = context,
@@ -671,7 +703,10 @@ internal object ScheduledTaskRunner {
         }
     }
 
+    /** 看门狗发取消后等待运行时终态的宽限期；超时本地写 TIMEOUT 收尾。 */
+    private const val TERMINAL_GRACE_MS = 30_000L
+
     private fun publishActiveTasks() {
-        _activeTaskIds.value = activeByTaskId.keys.toSet()
+        _activeTaskIds.value = activeExecutions.taskIds()
     }
 }

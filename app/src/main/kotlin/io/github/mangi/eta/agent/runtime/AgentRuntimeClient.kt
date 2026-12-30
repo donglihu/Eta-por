@@ -54,8 +54,15 @@ internal class AgentRuntimeClient(
         data object Unavailable : CompletedRunsQuery
     }
 
+    /**
+     * [terminalTimeoutMs] 非空时终态 latch 带上限：到期仍无结果/断连则按
+     * [RunOutcome.Detached] 返回（观察者脱离，不自动取消运行时 run；
+     * 需要硬超时收尾的调用方应先自行 cancelRun 再写本地终态）。
+     * 迟到结果到达时 mailbox 已关闭，会被丢弃。
+     */
     fun run(
         request: AgentRuntimeWire.RunRequest,
+        terminalTimeoutMs: Long? = null,
         onEvent: (AgentEvent) -> Unit
     ): RunOutcome {
         val resultLatch = CountDownLatch(1)
@@ -96,8 +103,14 @@ internal class AgentRuntimeClient(
             preparedImagesRef.set(preparedImages)
             msg.data = AgentRuntimeWire.toBundle(request, preparedImages.images, context.cacheDir)
             AgentWireText.send(serviceMessenger, msg)
-            // 最终结果或 Binder 断连负责唤醒；正常长任务不因客户端等待时长被取消。
-            resultLatch.await()
+            // 最终结果或 Binder 断连负责唤醒；未设上限时正常长任务不因等待时长被取消。
+            val arrived = if (terminalTimeoutMs != null) {
+                resultLatch.await(terminalTimeoutMs, TimeUnit.MILLISECONDS)
+            } else {
+                resultLatch.await()
+                true
+            }
+            if (!arrived) return RunOutcome.Detached
             return RunOutcome.Completed(resultRef.get()?.let(AgentRuntimeWire::runResultFromBundle) ?: AgentRuntimeWire.RunResult("", false, "", "Agent Runtime 未返回结果"))
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -269,6 +282,7 @@ internal class AgentRuntimeClient(
     fun attachRun(
         runId: String,
         onReplay: ((List<AgentEvent>) -> Unit)? = null,
+        terminalTimeoutMs: Long? = null,
         onEvent: (AgentEvent) -> Unit,
     ): AttachOutcome {
         if (runId.isBlank()) return AttachOutcome.NotActive
@@ -308,7 +322,13 @@ internal class AgentRuntimeClient(
             if (!attachLatch.await(RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 return AttachOutcome.Unavailable
             }
-            terminalLatch.await()
+            val terminalArrived = if (terminalTimeoutMs != null) {
+                terminalLatch.await(terminalTimeoutMs, TimeUnit.MILLISECONDS)
+            } else {
+                terminalLatch.await()
+                true
+            }
+            if (!terminalArrived) return AttachOutcome.Unavailable
             resultRef.get()?.let { return AttachOutcome.Completed(AgentRuntimeWire.runResultFromBundle(it)) }
             return if (attachedRef.get() == false) {
                 AttachOutcome.NotActive

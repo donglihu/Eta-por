@@ -101,6 +101,32 @@ class AgentRuntimeClientDetachTest {
         }
     }
 
+    @Test
+    fun terminalLatchTimeoutDetachesInsteadOfWaitingForever() {
+        val serviceThread = HandlerThread("fake-runtime-silent").apply { start() }
+        try {
+            val serviceMessenger = Messenger(object : Handler(serviceThread.looper) {
+                override fun handleMessage(msg: Message) = Unit // 永不回终态
+            })
+            val leaseClosed = AtomicBoolean(false)
+            val client = AgentRuntimeClient(
+                context = RuntimeEnvironment.getApplication(),
+                logger = noOpLogger,
+                acquireLease = {
+                    AgentRuntimeConnection.Lease(serviceMessenger) { leaseClosed.set(true) }
+                },
+            )
+            val startedAt = System.currentTimeMillis()
+            val outcome = client.run(sampleRequest("run-timeout-1"), terminalTimeoutMs = 200L) { }
+            val elapsed = System.currentTimeMillis() - startedAt
+            assertEquals(AgentRuntimeClient.RunOutcome.Detached, outcome)
+            assertTrue(leaseClosed.get())
+            assertTrue("latch 超时应在上限附近返回，实际 ${elapsed}ms", elapsed < 3_000)
+        } finally {
+            serviceThread.quitSafely()
+        }
+    }
+
     private fun sampleRequest(runId: String) = AgentRuntimeWire.RunRequest(
         runId = runId,
         prompt = "继续执行",
