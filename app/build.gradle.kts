@@ -187,7 +187,7 @@ android {
             it.maxHeapSize = "4g"
             // 每 60 个测试类重开一个测试 JVM：Robolectric 每个 SDK 沙箱是一个常驻 ClassLoader，
             // 不会自动释放；按批重开既回收沙箱，也把单个 JVM 的堆峰值压住。
-            it.forkEvery = 25L
+            it.forkEvery = 60L
             // CI runner 4核：2个测试JVM并行（各4GiB堆，runner 16GiB）缩短全量时长
             it.maxParallelForks = 2
             // 全量正常约 16 分钟；30 分钟超时让挂死快速失败并留 started 现场，
