@@ -704,7 +704,6 @@ internal class AgentRuntimeRunExecutor(
                 mcpOriginalToolNames = mcpSnapshot.originalToolNames(),
                 mcpOmittedToolNames = mcpSnapshot.omittedToolNames,
                 mcpProjection = if (mcpExposureDeferred) mcpSnapshot else null,
-                },
                 // 「批准后执行」默认关（设置显式开启才传确认通道）：开启后计划清单
                 // 提交即暂停发确认卡（复用 ask_user 的卡与回灌），用户确认才放闸。
                 planApprovalRequester = if (
