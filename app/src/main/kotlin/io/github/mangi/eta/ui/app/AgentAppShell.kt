@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +59,8 @@ import io.github.mangi.eta.ui.components.ConversationSidePaneScaffold
 import io.github.mangi.eta.ui.components.MiuixBackButton
 import io.github.mangi.eta.ui.components.RoleplayChatUi
 import io.github.mangi.eta.ui.components.TopBarBackdrop
+import io.github.mangi.eta.ui.components.TopLayerHost
+import io.github.mangi.eta.ui.components.TopLayerState
 import io.github.mangi.eta.ui.components.captureForTopBar
 import io.github.mangi.eta.ui.components.rememberTopBarBackdrop
 import io.github.mangi.eta.ui.components.topBarContainerColor
@@ -213,6 +216,11 @@ internal fun AgentAppShell(
         }
     }
 
+    // 顶层弹层宿主：侧栏会话行三点等菜单经 TopLayer 提升到这里渲染。
+    // 此前从未接线，弹窗退化为行内小宿主，GlassDropdownPopup 在无界高度下测量直接崩
+    // （Size(912 x 2147483647) out of range，2026-12-31 真机复现）。
+    val topLayerState = remember { TopLayerState() }
+    CompositionLocalProvider(LocalTopLayer provides topLayerState) {
     Box(modifier = modifier.fillMaxSize()) {
         if (conversationPaneState != null && currentRoute is AppRoute.Home) {
             ConversationSidePaneScaffold(
@@ -251,6 +259,9 @@ internal fun AgentAppShell(
             pageContent()
         }
 
+        // 顶层弹层：盖住页面与侧栏，宿主为全窗口有界尺寸。
+        TopLayerHost(topLayerState)
+
         // 新手引导层：必须在 Box 的最末尾，才能盖住页面、侧栏与工作区。
         // Dialog 是独立 window，天然在这层之上，不需要额外处理。
         OnboardingHost(
@@ -262,6 +273,7 @@ internal fun AgentAppShell(
             },
             navigatorOpen = navigatorOpen,
         )
+    }
     }
 }
 

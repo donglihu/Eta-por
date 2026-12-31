@@ -22,6 +22,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
+import io.github.mangi.eta.ui.app.LocalGlassPageBackdrop
+import io.github.mangi.eta.ui.app.LocalGlassSceneBackdrop
 import io.github.mangi.eta.ui.app.LocalTopLayer
 import top.yukonga.miuix.kmp.window.LocalWindowComponentFrame
 import top.yukonga.miuix.kmp.window.WindowComponentFrame
@@ -50,7 +52,21 @@ internal fun TopLayer(content: @Composable BoxScope.() -> Unit) {
         return
     }
     val entry = remember { TopLayerEntry() }
-    SideEffect { entry.content = content }
+    // 内容在宿主处执行，调用点的玻璃 backdrop 不会自动跟过去；捕获后在宿主处重新 provide，
+    // 否则页面级弹窗会丢采样、退化为不透明填充。
+    val sceneBackdrop = LocalGlassSceneBackdrop.current
+    val pageBackdrop = LocalGlassPageBackdrop.current
+    SideEffect {
+        entry.content = {
+            val scope = this
+            CompositionLocalProvider(
+                LocalGlassSceneBackdrop provides sceneBackdrop,
+                LocalGlassPageBackdrop provides pageBackdrop,
+            ) {
+                content.invoke(scope)
+            }
+        }
+    }
     DisposableEffect(layer, entry) {
         layer.entries += entry
         onDispose { layer.entries -= entry }
@@ -82,10 +98,14 @@ internal fun TopLayerHost(
     }
     CompositionLocalProvider(LocalWindowComponentFrame provides popupFrame) {
         Box(modifier = modifier.fillMaxSize()) {
+            // 内层必须 fillMaxSize：弹窗（如 GlassDropdownPopup）用宿主尺寸做放置与尺寸计算，
+            // 宿主若只包内容/只有一行高，可用高度会被算成无界或负数直接崩（Size out of range）。
             Box(
-                modifier = Modifier.onSizeChanged { size ->
-                    currentOnActiveOverlayChanged(size.width > 0 && size.height > 0)
-                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { size ->
+                        currentOnActiveOverlayChanged(size.width > 0 && size.height > 0)
+                    },
             ) {
                 state.entries.forEach { entry ->
                     key(entry) { entry.content(this) }
