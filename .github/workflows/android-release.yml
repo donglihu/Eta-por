@@ -73,6 +73,17 @@ jobs:
       - name: 配置构建环境
         uses: ./.github/actions/setup-build
 
+      # Robolectric 运行时才从 Maven 拉 android-all-instrumented 工件到 ~/.m2，
+      # 拉取抖动会让整片 classMethod 假失败（2026-12-31 连挂三轮）。缓存该目录，
+      # 首次成功拉取后后续运行不再依赖网络。四分片并行存缓存，先到者胜、其余跳过。
+      - name: 缓存 Robolectric 工件
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-
+
       # --continue：某个测试类失败也把其余跑完，一次拿到完整失败清单，省一轮往返。
       # 仓库里有一批与本功能无关的既有失败（Robolectric shadow、测试 JVM 内存、
       # 语音与 Provider 断言漂移等）。它们记在 test-baseline.txt 里：
