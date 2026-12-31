@@ -142,14 +142,18 @@ jobs:
                       baseline.add(line)
 
           failed = []
+          details = {}
           total = 0
           for f in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):
               root = ET.parse(f).getroot()
               cls = root.get("name", "")
               total += int(root.get("tests", 0))
               for tc in root.iter("testcase"):
-                  if list(tc.iter("failure")) or list(tc.iter("error")):
-                      failed.append("%s.%s" % (cls, tc.get("name")))
+                  bad = list(tc.iter("failure")) + list(tc.iter("error"))
+                  if bad:
+                      name = "%s.%s" % (cls, tc.get("name"))
+                      failed.append(name)
+                      details[name] = (bad[0].get("message") or bad[0].text or "")[:400]
 
           known = sorted(n for n in failed if n in baseline)
           new = sorted(n for n in failed if n not in baseline)
@@ -175,7 +179,7 @@ jobs:
               raise SystemExit(1)
           if new:
               for n in new:
-                  print("::error::新增失败 %s" % n)
+                  print("::error::新增失败 %s :: %s" % (n, details.get(n, "").replace(chr(10), " ")))
               print("::error::%d 个新增失败，见步骤摘要" % len(new))
               raise SystemExit(1)
           print("无新增失败（既有 %d 个）" % len(known))

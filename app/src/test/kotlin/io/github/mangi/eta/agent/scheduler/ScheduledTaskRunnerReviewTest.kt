@@ -243,19 +243,21 @@ class ScheduledTaskRunnerReviewTest {
         val activeClass = Class.forName(
             "io.github.mangi.eta.agent.scheduler.ScheduledTaskRunner\$ActiveExecution"
         )
+        // 主构造器 6 参；带默认值的合成构造器参数更多，不能按参数数选。
         val constructor = activeClass.declaredConstructors
-            .maxByOrNull { it.parameterCount }!!
+            .first { it.parameterCount == 6 }
             .apply { isAccessible = true }
-        val args = constructor.parameterTypes.map { type ->
-            when {
-                type == String::class.java -> taskId
-                Job::class.java.isAssignableFrom(type) -> Job()
-                type == AtomicBoolean::class.java -> AtomicBoolean(false)
-                else -> type.getDeclaredConstructor().newInstance()
-            }
-        }.toMutableList()
-        args[1] = runId
-        val active = constructor.newInstance(*args.toTypedArray())
+        val gateClass = Class.forName(
+            "io.github.mangi.eta.agent.scheduler.ScheduledTerminalGate"
+        )
+        val active = constructor.newInstance(
+            taskId,
+            runId,
+            Job(),
+            AtomicBoolean(false),
+            AtomicBoolean(false),
+            gateClass.getDeclaredConstructor().newInstance(),
+        )
         val claim = registry.javaClass.getMethod("claim", String::class.java, Any::class.java)
         assertTrue(claim.invoke(registry, taskId, active) as Boolean)
         val releaseMethod = registry.javaClass
