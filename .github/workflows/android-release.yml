@@ -12,7 +12,6 @@ on:
   push:
     branches:
       - main
-      - claude/integration-goal-scheduler-28fc06e
     tags:
       - "v*"
     # 仅作用于分支推送，GitHub Actions 对 v* 标签推送会自动忽略 paths-ignore；
@@ -297,6 +296,3 @@ jobs:
             echo ""
             echo "未签名包，安装前需自行 apksigner 签名。"
           } >> "$GITHUB_STEP_SUMMARY"
-
-# rerun 2026-12-31 robolectric fetch flake
-# rerun 2
