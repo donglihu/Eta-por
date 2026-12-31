@@ -12,8 +12,9 @@ import io.github.mangi.eta.data.model.ProviderSourceTypes
  * 各家同款模型会撞成同一个名字，列表里分不清是谁家。拉取时把前缀补进展示名：
  * `Model X（vendor-a）`。
  *
- * 只作用于网关（源类型 CUSTOM）目录，官方服务商 ID 里的前缀是模型家族而非供应商
- * （如硅基流动 `Qwen/Qwen2.5-7B-Instruct`），保持原样。
+ * 只作用于聚合网关（源类型 CUSTOM 与本机 Magpie）目录，官方服务商 ID 里的前缀是模型家族而非供应商
+ * （如硅基流动 `Qwen/Qwen2.5-7B-Instruct`），保持原样。Magpie 同样是聚合网关，
+ * 只是源类型为 MAGPIE，此前被排除导致同名模型无后缀无法区分（2026-12-31）。
  */
 internal object ProviderPrefixedModelNames {
     private const val SUFFIX_OPEN = "（"
@@ -24,7 +25,8 @@ internal object ProviderPrefixedModelNames {
 
     private fun isAggregator(provider: ProviderSetting): Boolean =
         provider is CustomProviderSetting ||
-            ProviderSourceRegistry.resolve(provider) == ProviderSourceTypes.CUSTOM
+            ProviderSourceRegistry.resolve(provider) in
+                setOf(ProviderSourceTypes.CUSTOM, ProviderSourceTypes.MAGPIE)
 
     private fun rename(model: Model): Model {
         val displayName = format(model.displayName, model.modelId)

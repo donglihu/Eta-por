@@ -82,6 +82,34 @@ class ProviderPrefixedModelNamesTest {
     }
 
     @Test
+    fun magpieGatewayCatalogGetsProviderSuffix() {
+        // 本机 Magpie 是 OpenAiCompatible + 源类型 MAGPIE（非 Custom），此前被排除、
+        // 同名模型在选择器里无法区分供应商。
+        val magpie = OpenAiCompatibleProviderSetting(
+            id = "local-magpie",
+            name = "Magpie",
+            baseUrl = "http://127.0.0.1:3425/v1",
+            sourceType = ProviderSourceTypes.MAGPIE,
+        )
+        val renamed = ProviderPrefixedModelNames.apply(
+            magpie,
+            listOf(
+                model("codearts/GLM-5.3-Flash", "GLM-5.3-Flash"),
+                model("loomy/GLM-5.3-Flash", "GLM-5.3-Flash"),
+                model("glm-5.3-flash", "GLM-5.3-Flash"),
+            ),
+        )
+        assertEquals(
+            listOf("GLM-5.3-Flash（codearts）", "GLM-5.3-Flash（loomy）", "GLM-5.3-Flash"),
+            renamed.map { it.displayName },
+        )
+        assertEquals(
+            listOf("codearts/GLM-5.3-Flash", "loomy/GLM-5.3-Flash", "glm-5.3-flash"),
+            renamed.map { it.modelId },
+        )
+    }
+
+    @Test
     fun officialProviderKeepsModelFamilyPrefix() {
         val siliconflow = OpenAiCompatibleProviderSetting(
             id = "builtin-siliconflow",
